@@ -19,7 +19,7 @@ CX = CZ = 0.064
 FLOOR, R, RIM, WALL = 0.012, 0.038, 0.097, 0.006
 
 sc = M.init_scene()
-C.camera(C.sim_to_blender((CX, 0.17, CZ + 0.46)), C.sim_to_blender((CX, 0.064, CZ)), lens=80)
+C.camera(C.sim_to_blender((CX, 0.17, CZ + 0.58)), C.sim_to_blender((CX, 0.062, CZ)), lens=80)
 C.box("table", (CX, -0.001, CZ), (2, 0.005, 2), M.matte("table", (0.02, 0.02, 0.022)))
 glass = M.matte("mug", (0.6, 0.75, 0.85), 0.1)
 M.revolve("mug", [(0, FLOOR), (R, FLOOR), (R, RIM), (R + WALL, RIM), (R + WALL, FLOOR - 0.008)], glass, origin=(CX, 0, CZ))

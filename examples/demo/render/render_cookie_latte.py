@@ -24,7 +24,7 @@ C.box("table", (CX, -0.001, CZ), (2, 0.005, 2), M.matte("table", (0.02, 0.02, 0.
 glass = M.matte("mug", (0.6, 0.75, 0.85), 0.1)
 M.revolve("mug", [(0, FLOOR), (R, FLOOR), (R, RIM), (R + WALL, RIM), (R + WALL, FLOOR - 0.008)], glass, origin=(CX, 0, CZ))
 
-colors = {"milk": (0.8, 0.76, 0.66), "crumb": (0.3, 0.13, 0.035), "choco": (0.12, 0.045, 0.015), "cream": (0.92, 0.9, 0.86)}
+colors = {"milk": (0.8, 0.76, 0.66), "crumb": (0.3, 0.13, 0.035), "choco": (0.12, 0.045, 0.015), "cream": (0.92, 0.9, 0.86), "filling": (0.07, 0.03, 0.015)}
 surfaces = {k: M.particle_surface(k, M.matte(k, c), float(spacing)) for k, c in colors.items()}
 
 steel = M.matte("tool", (0.3, 0.33, 0.38))

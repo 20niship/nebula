@@ -1,7 +1,7 @@
 // 砕いたクッキーを入れたマグに、ミルクを注ぐ → ミルクフォーマーで混ぜる → チョコレートを注ぐ → ホイップを絞る (MLS-MPM, SI 実寸)。
 // --shot milk|froth|choco|whip を順に実行する。各ショットは前のショットの末尾状態 (state_<shot>.bin) から始まる。
-// milk は demo_cookie_crush の出力 (--crumbs) の粒子位置を欠片として使う。
-// 出力: <out>/<shot>/{milk,crumb,choco,cream}_%05d.nbp と tool.txt (frame x y z angle active)。描画はライブラリの外で行う。
+// milk は demo_cookie_crush の出力 (--crumbs の crumbs.bin) を欠片に分けてマグの底へ置く。
+// 出力: <out>/<shot>/{milk,crumb,choco,cream,filling}_%05d.nbp と tool.txt (frame x y z angle active)。描画はライブラリの外で行う。
 // 状態には位置・速度・材料だけを保存するので、ショットの境目で変形勾配 F は単位行列に戻る (流体と欠片なので見た目への影響は小さい)。
 #include "Collider.h"
 #include "Force.h"
@@ -14,22 +14,25 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <random>
 #include <set>
 
 struct Args : public argparse::Args {
   std::string& shot   = kwarg("shot", "milk | froth | choco | whip");
   std::string& out    = kwarg("out", "output root directory").set_default(std::string("out/cookie_latte"));
-  std::string& crumbs = kwarg("crumbs", "output directory of demo_cookie_crush (milk shot only)").set_default(std::string("out/cookie_crush"));
+  std::string& crumbs = kwarg("crumbs", "output directory of demo_cookie_crush (milk shot only; \"none\" = empty mug)").set_default(std::string("out/cookie_crush"));
   float& seconds      = kwarg("seconds", "shot length [s] (0 = shot default)").set_default(0.0f);
   float& fps          = kwarg("fps", "output frame rate").set_default(24.0f);
   float& spacing      = kwarg("spacing", "particle spacing [m]; must be the same for all shots").set_default(0.001f);
   float& cfl          = kwarg("cfl", "c*dt/dx").set_default(0.3f);
+  float& separation   = kwarg("separation", "minimum liquid particle distance in units of spacing (0 = off)").set_default(0.8f);
 };
 
 // マグ: 内半径 kR の円筒 (取っ手は描画側だけ)。ドメインは一辺 kDom の立方体で、中心軸は (kC, kC)
 static constexpr float kDom = 0.128f, kC = 0.064f, kFloor = 0.012f, kR = 0.038f, kRim = 0.097f, kWall = 0.006f, kTable = 0.004f;
-enum : uint32_t { MILK = 0, CRUMB, CHOCO, CREAM, NMAT };
-static const char* kMatName[NMAT] = {"milk", "crumb", "choco", "cream"};
+enum : uint32_t { MILK = 0, CRUMB, CHOCO, CREAM, FILLING, NMAT };
+static const char* kMatName[NMAT] = {"milk", "crumb", "choco", "cream", "filling"};
 
 static float mugSdf(const glm::vec3& p) {
   if(p.y >= kRim) return 1.0f;
@@ -49,45 +52,132 @@ static uint32_t asUint(float f) {
   return u;
 }
 
-// 書きかけでない .nbp の位置。読めなければ false
-static bool readNbpPositions(const std::string& path, std::vector<glm::vec3>& out) {
-  std::error_code ec;
-  const auto size = std::filesystem::file_size(path, ec);
-  if(ec) return false;
+// 乳棒で砕いた結果 (crumbs.bin) を欠片ごとに分け、向きを変えてマグの底へ 1 つずつ置く。
+// 欠片 = 壊れていないビスケットの連結成分。壊れた屑とクリームは 8 mm 角ごとの塊にする。
+// 器の中の位置のまま移すと全体が重なって 1 つの塊になるので、1 つずつ下から詰めて置く
+struct Crumbs {
+  std::vector<glm::vec3> pos;
+  std::vector<uint32_t> mat;
+};
+static Crumbs loadCrumbs(const std::string& dir, float sp) {
+  const std::string path = dir + "/crumbs.bin";
   FILE* f = std::fopen(path.c_str(), "rb");
-  if(!f) return false;
-  char magic[4];
   uint32_t n = 0;
-  glm::vec3 lo, hi;
-  float smax;
-  bool ok = std::fread(magic, 1, 4, f) == 4 && std::fread(&n, 4, 1, f) == 1 && std::fread(&lo, 4, 3, f) == 3 && std::fread(&hi, 4, 3, f) == 3 && std::fread(&smax, 4, 1, f) == 1 && size == 36u + size_t(n) * 7u;
-  std::vector<uint16_t> q(ok ? size_t(n) * 3 : 0);
-  ok = ok && std::fread(q.data(), 2, q.size(), f) == q.size();
+  float src = 0.0f;
+  if(!f || std::fread(&n, 4, 1, f) != 1 || std::fread(&src, 4, 1, f) != 1) throw std::runtime_error("cannot read " + path);
+  std::vector<glm::vec3> p(n);
+  std::vector<uint32_t> m(n);
+  for(uint32_t i = 0; i < n; i++)
+    if(std::fread(&p[i], 4, 3, f) != 3 || std::fread(&m[i], 4, 1, f) != 1) throw std::runtime_error("truncated " + path);
   std::fclose(f);
-  if(!ok) return false;
-  for(uint32_t i = 0; i < n; i++) out.push_back(lo + glm::vec3(q[3 * i], q[3 * i + 1], q[3 * i + 2]) * ((hi - lo) / 65535.0f));
-  return true;
-}
+  constexpr uint32_t kSrcCream = 4, kSrcLoose = 5; // demo_cookie_crush の材料番号
 
-// 乳棒で砕いた結果 (器: 中心 0.08, 底 0.02) をマグの底へ移し、粒子間隔の格子に間引く (塊の形は残り、重なりは出ない)
-static std::vector<glm::vec3> loadCrumbs(const std::string& dir, float sp) {
-  for(int f = 2000; f >= 0; f--) {
-    char a[512], b[512];
-    std::snprintf(a, sizeof a, "%s/biscuit_%05d.nbp", dir.c_str(), f);
-    std::snprintf(b, sizeof b, "%s/cream_%05d.nbp", dir.c_str(), f);
-    std::vector<glm::vec3> p;
-    if(!readNbpPositions(a, p) || !readNbpPositions(b, p)) continue;
-    std::printf("crumbs from frame %d\n", f);
-    std::set<std::array<int, 3>> cells;
-    for(const auto& s : p) {
-      const glm::vec3 m(kC + (s.x - 0.08f) * 0.7f, kFloor + (s.y - 0.02f) * 1.2f + 0.002f, kC + (s.z - 0.08f) * 0.7f);
-      if(std::hypot(m.x - kC, m.z - kC) < kR - sp && m.y < kRim) cells.insert({int(m.x / sp), int(m.y / sp), int(m.z / sp)});
-    }
-    std::vector<glm::vec3> out;
-    for(const auto& c : cells) out.push_back((glm::vec3(c[0], c[1], c[2]) + 0.5f) * sp);
-    return out;
+  // 連結成分 (union-find)。壊れていないビスケットだけを近傍どうしでつなぐ
+  const float link = 1.4f * src;
+  std::vector<uint32_t> parent(n);
+  for(uint32_t i = 0; i < n; i++) parent[i] = i;
+  auto find = [&](uint32_t i) {
+    while(parent[i] != i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  std::map<std::array<int, 3>, std::vector<uint32_t>> hash;
+  for(uint32_t i = 0; i < n; i++) {
+    if(m[i] >= kSrcCream) continue;
+    const glm::ivec3 c(glm::floor(p[i] / link));
+    for(int z = -1; z <= 1; z++)
+      for(int y = -1; y <= 1; y++)
+        for(int x = -1; x <= 1; x++) {
+          const auto it = hash.find({c.x + x, c.y + y, c.z + z});
+          if(it == hash.end()) continue;
+          for(uint32_t j : it->second)
+            if(glm::distance(p[i], p[j]) < link) parent[find(i)] = find(j);
+        }
+    hash[{c.x, c.y, c.z}].push_back(i);
   }
-  throw std::runtime_error("no crumbs frame in " + dir);
+  std::map<std::array<int, 4>, std::vector<uint32_t>> groups;
+  for(uint32_t i = 0; i < n; i++) {
+    if(m[i] < kSrcCream) groups[{0, int(find(i)), 0, 0}].push_back(i);
+    else {
+      const glm::ivec3 c(glm::floor(p[i] / 0.008f));
+      groups[{m[i] == kSrcLoose ? 1 : 2, c.x, c.y, c.z}].push_back(i);
+    }
+  }
+  std::vector<std::vector<uint32_t>> frags;
+  for(auto& [key, g] : groups)
+    if(g.size() >= 4) frags.push_back(std::move(g)); // それ未満は粉なので捨てる
+  std::stable_sort(frags.begin(), frags.end(), [](const auto& x, const auto& y) { return x.size() > y.size(); });
+
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> U(0.0f, 1.0f);
+  std::set<std::array<int, 3>> occupied;
+  Crumbs out;
+  for(const auto& g : frags) {
+    glm::vec3 center(0.0f);
+    for(uint32_t i : g) center += p[i] / float(g.size());
+    // 大きい欠片は寝かせ (水平軸まわりの傾きを抑える)、小さい欠片は自由に向ける
+    const float tilt = (U(rng) - 0.5f) * (g.size() > 500 ? 0.6f : 3.0f), az = 6.2832f * U(rng);
+    const glm::quat q = glm::angleAxis(6.2832f * U(rng), glm::vec3(0, 1, 0)) * glm::angleAxis(tilt, glm::vec3(std::cos(az), 0, std::sin(az)));
+    // 回した欠片をマグの粒子間隔の格子点にする。体積が変わらないよう、元の粒子に近い順に (粒子数 × 体積比) 個だけ埋める
+    std::map<std::array<int, 3>, float> near;
+    const float r = src;
+    for(uint32_t i : g) {
+      const glm::vec3 w = q * (p[i] - center);
+      const glm::ivec3 lo(glm::ceil((w - r) / sp)), hi(glm::floor((w + r) / sp));
+      for(int z = lo.z; z <= hi.z; z++)
+        for(int y = lo.y; y <= hi.y; y++)
+          for(int x = lo.x; x <= hi.x; x++) {
+            const float d = glm::distance(glm::vec3(x, y, z) * sp, w);
+            const auto it = near.try_emplace({x, y, z}, d).first;
+            it->second    = std::min(it->second, d);
+          }
+    }
+    std::vector<std::pair<float, std::array<int, 3>>> order;
+    for(const auto& [c, d] : near) order.push_back({d, c});
+    std::sort(order.begin(), order.end());
+    order.resize(std::min(order.size(), size_t(float(g.size()) * std::pow(src / sp, 3.0f) + 0.5f)));
+    std::vector<std::array<int, 3>> cells;
+    for(const auto& o : order) cells.push_back(o.second);
+    if(cells.empty()) continue;
+    int minY = 1 << 20;
+    float ext = 0.0f;
+    for(const auto& c : cells) minY = std::min(minY, c[1]), ext = std::max(ext, std::hypot(float(c[0]), float(c[2])) * sp);
+    // ランダムな水平位置をいくつか試し、一番低く置ける所に落とす
+    const float reach = std::max(0.0f, kR - ext - sp);
+    const int cx = int(kC / sp), y0 = int(std::ceil(kFloor / sp)) + 1;
+    int bestY = 1 << 20;
+    std::array<int, 3> best{};
+    for(int trial = 0; trial < 48; trial++) {
+      const float rr = reach * std::sqrt(U(rng)), a = 6.2832f * U(rng);
+      const int ox = cx + int(std::round(rr * std::cos(a) / sp)), oz = cx + int(std::round(rr * std::sin(a) / sp));
+      auto fits = [&](int oy) {
+        size_t overlap = 0;
+        const size_t allow = cells.size() / 5; // 凹凸が噛み合うぶんの重なりは許す (重なった格子点の粒子は置かない)
+        for(const auto& c : cells) {
+          const int x = c[0] + ox, y = c[1] + oy, z = c[2] + oz;
+          if(std::hypot((x + 0.5f) * sp - kC, (z + 0.5f) * sp - kC) > kR - sp) return false;
+          if(occupied.count({x, y, z}) && ++overlap > allow) return false;
+        }
+        return true;
+      };
+      const int top = std::min(bestY, int(kRim / sp) - minY);
+      for(int oy = y0 - minY; oy < top; oy++)
+        if(fits(oy)) {
+          bestY = oy;
+          best  = {ox, oy, oz};
+          break;
+        }
+    }
+    if(bestY == 1 << 20) continue; // 置けない (マグからはみ出す大きさ)
+    const uint32_t src0 = m[g[0]];
+    for(const auto& c : cells) {
+      const int x = c[0] + best[0], y = c[1] + best[1], z = c[2] + best[2];
+      if(!occupied.insert({x, y, z}).second) continue;
+      out.pos.push_back((glm::vec3(x, y, z) + 0.5f) * sp);
+      out.mat.push_back(src0 == kSrcCream ? FILLING : CRUMB);
+    }
+  }
+  std::printf("crumbs: %zu fragments, %zu particles (largest %zu source particles)\n", frags.size(), out.pos.size(), frags.empty() ? size_t(0) : frags[0].size());
+  return out;
 }
 
 struct Shot {
@@ -95,11 +185,12 @@ struct Shot {
   float seconds;
   int pour;               // 注ぐ材料 (-1 = なし)
   float radius, speed, volume; // ノズル半径 [m], 吐出速度 [m/s], 注ぐ量 [m^3]
+  float settle = 0.0f;         // 出力を始める前に流しておく時間 [s] (置いた欠片を落ち着かせる)
 };
 static const Shot kShots[] = {
-  {"milk", nullptr, 3.0f, MILK, 0.008f, 0.5f, 210e-6f},
+  {"milk", nullptr, 3.0f, MILK, 0.008f, 0.5f, 150e-6f, 0.5f},
   {"froth", "milk", 3.0f, -1, 0, 0, 0},
-  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 90e-6f},
+  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 80e-6f},
   {"whip", "choco", 3.0f, CREAM, 0.0065f, 0.3f, 80e-6f},
 };
 
@@ -135,9 +226,10 @@ int main(int argc, char* argv[]) {
     // ── 材料 ─────────────────────────────────────────────────────────────
     MaterialParams milk = presetWater(1030.0f, 5e4f);
     milk.flipOverride   = 0.6f;
-    MaterialParams crumb = presetSand(5e4f, 0.3f, 1100.0f);
-    crumb.q_cohesion     = 300.0f;
-    crumb.M_friction     = 1.0f;
+    milk.hardening      = 1.0f; // 圧力は現在の密度から (J の履歴を使うと、すき間のある形のまま固まる)
+    MaterialParams crumb = presetSand(5e4f, 0.3f, 850.0f); // 多孔質の屑は注いだ直後は浮く
+    crumb.q_cohesion     = 0.0f; // 摩擦や粘着が大きいと、置いた屑が固まって 1 枚の殻になり、注いだミルクに壁へ押し付けられる
+    crumb.M_friction     = 0.2f;
     // 沈降速度は入れない: 単一速度場では支える力がなく、欠片が底で厚み 0 の層に潰れた (実測)
     MaterialParams choco = presetMud(3e4f, 0.4f, 1150.0f); // 降伏応力の低い粘塑性体 = とろみのある液
     choco.M_friction     = 0.01f;
@@ -148,7 +240,7 @@ int main(int argc, char* argv[]) {
     cream.q_cohesion     = 500.0f;
     cream.viscosity      = 1.0f;
     crumb.flipOverride = choco.flipOverride = cream.flipOverride = 1e-6f;
-    const std::vector<MaterialParams> mats{milk, crumb, choco, cream};
+    const std::vector<MaterialParams> mats{milk, crumb, choco, cream, crumb}; // FILLING は欠片と同じ物性 (描画色だけ違う)
     float c = 0.0f;
     for(const auto& m : mats) c = std::max(c, std::sqrt((m.model == uint32_t(MaterialModel::FLUID) ? m.bulkK : m.lambda + 2.0f * m.mu) / m.rho0));
 
@@ -164,9 +256,10 @@ int main(int argc, char* argv[]) {
       if(std::fread(pos.data(), 16, n, f) != n || std::fread(vel.data(), 16, n, f) != n) throw std::runtime_error("truncated " + in);
       std::fclose(f);
     } else {
-      for(const auto& p : loadCrumbs(a.crumbs, sp)) {
-        pos.emplace_back(p, Vp);
-        vel.emplace_back(0.0f, 0.0f, 0.0f, asFloat(CRUMB));
+      const Crumbs c0 = a.crumbs == "none" ? Crumbs{} : loadCrumbs(a.crumbs, sp);
+      for(size_t i = 0; i < c0.pos.size(); i++) {
+        pos.emplace_back(c0.pos[i], Vp);
+        vel.emplace_back(0.0f, 0.0f, 0.0f, asFloat(c0.mat[i]));
       }
     }
     // 液面の高さ (絞り口の高さに使う): 粒子の y の上位 2%
@@ -193,6 +286,8 @@ int main(int argc, char* argv[]) {
     e.cellSize     = cell;
     e.maxParticles = uint32_t(pos.size()) + pourMax;
     e.setFixedPointScale(2e7f * 0.13f / (1030.0f * Vp));
+    e.separation     = a.separation * sp;
+    e.separationMask = (1u << MILK) | (1u << CHOCO);
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
     e.flip_ratio = 0.5f; // 旧速度バッファを有効にする (混合率は材料ごと)
     e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
@@ -224,8 +319,10 @@ int main(int argc, char* argv[]) {
     uint32_t poured = 0;
     bool active = false;
     std::vector<glm::vec4> mp[NMAT], mv[NMAT], np, nv;
-    for(int f = 0; f <= frames; f++) {
-      if(f > 0)
+    const int settleFrames = int(std::round(sh->settle * a.fps)); // f < 0 は出力しない静定 (t も負)
+    t                      = -float(settleFrames) * dtFrame;
+    for(int f = -settleFrames; f <= frames; f++) {
+      if(f > -settleFrames)
         for(int b = 0; b < blocks; b++) {
           const float dt = dtFrame / blocks;
           const glm::vec3 h = toolAt(a.shot, t, surface), v = (toolAt(a.shot, t + dt, surface) - h) / dt;
@@ -263,11 +360,14 @@ int main(int argc, char* argv[]) {
           ctx.submitCmd(cmd);
           t += dt;
         }
+      if(f < 0) continue;
       const uint32_t N = e.liveParticleCount();
       pos.resize(N);
       vel.resize(N);
-      ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), size_t(N) * 16);
-      ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), size_t(N) * 16);
+      if(N) { // 空のマグから始めるときのフレーム 0 は粒子が無い
+        ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), size_t(N) * 16);
+        ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), size_t(N) * 16);
+      }
       for(uint32_t m = 0; m < NMAT; m++) mp[m].clear(), mv[m].clear();
       float vmax = 0.0f, ytop[NMAT] = {}, ysum[NMAT] = {};
       uint32_t outside = 0, bad = 0;

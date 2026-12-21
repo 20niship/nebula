@@ -6,15 +6,14 @@ usage: uv run compare_tiles.py spec.json
 spec: [{"out": "cut1.jpg", "cells": [["0:64", "ref.jpg", "gen.png"], ...]}, ...]
 """
 import json
+import os
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
 W, H, BAR, SIDE = 480, 270, 26, 34
-try:
-    font = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 16)
-except OSError:
-    font = ImageFont.load_default(16)
+FONTS = ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+font = next((ImageFont.truetype(f, 16) for f in FONTS if os.path.exists(f)), None) or ImageFont.load_default(16)
 
 for cut in json.load(open(sys.argv[1])):
     cells = cut["cells"]

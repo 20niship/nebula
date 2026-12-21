@@ -28,7 +28,7 @@ C.camera(C.sim_to_blender((CX, 0.175, CZ + 0.23)), C.sim_to_blender((CX, 0.04, C
 C.box("table", (CX, -0.006, CZ), (2, 0.005, 2), M.matte("table", (0.02, 0.02, 0.022)))
 
 
-surfaces = {k: M.particle_surface(k, M.matte(k, c), spacing) for k, c in (("biscuit", (0.45, 0.22, 0.07)), ("cream", (0.75, 0.68, 0.5)))}
+surfaces = {k: M.particle_surface(k, M.matte(k, c), spacing) for k, c in (("biscuit", (0.45, 0.22, 0.07)), ("cream", (0.07, 0.03, 0.015)))}
 
 
 # 器は手前が中身を隠さないように薄い半透明

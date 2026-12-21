@@ -1,5 +1,6 @@
 // ガラスの器に入れたクッキーサンドを乳棒で砕く (MLS-MPM + NACC)。SI 単位の実寸。
 // 出力: biscuit_*.nbp / cream_*.nbp (粒子の並びは全フレーム同じ) と pestle.txt (frame, 先端球の中心, 軸の向き)。
+// 末尾の状態は crumbs.bin (demo_cookie_latte がマグへ移す欠片) に書く: u32 粒子数, f32 粒子間隔, 粒子ごとに f32×3 位置 + u32 材料番号。
 // 形状はすべて式で定義し、メッシュや画像は使わない。描画はライブラリの外で行う。
 #include "Collider.h"
 #include "Force.h"
@@ -16,7 +17,7 @@
 
 struct Args : public argparse::Args {
   std::string& out   = kwarg("out", "output directory").set_default(std::string("out/cookie_crush"));
-  int& frames        = kwarg("frames", "output frames").set_default(144);
+  int& frames        = kwarg("frames", "output frames").set_default(216);
   float& fps         = kwarg("fps", "output frame rate").set_default(24.0f);
   float& spacing     = kwarg("spacing", "particle spacing [m]").set_default(0.000625f);
   float& young       = kwarg("E", "biscuit Young's modulus [Pa] (softer than a real biscuit to keep the time step usable)").set_default(2e5f);
@@ -41,11 +42,15 @@ static float bowlSdf(const glm::vec3& p) {
 }
 
 struct Key { float t, x, y, z; };
-// 乳棒の先端の軌道: 静定 → 場所を変えて 5 回突く → 底で円を描いてすり潰す
-static glm::vec3 pestleAt(float t) {
-  const float lo = kFloor + kHeadR + 0.004f, hi = kFloor + 0.062f;
+// 乳棒を器に入れ始める時刻 [s]。参照映像 (0 s = 1:00) は 1:02 は置いてあるだけで、1:04 には乳棒が器の底まで入っている
+static constexpr float kPestleStart = 2.1f;
+// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 底で円を描いてすり潰す
+static glm::vec3 pestleAt(float time) {
+  const float lo = kFloor + kHeadR + 0.004f, hi = kFloor + 0.062f, away = kFloor + 0.13f; // away は積んだクッキーに触れない高さ
+  const float t = time - kPestleStart - 0.2f;
+  if(t < 0.0f) return {kC + 0.028f * glm::smoothstep(-0.2f, 0.0f, t), glm::mix(away, hi, glm::smoothstep(-0.2f, 0.0f, t)), kC};
   static const Key keys[] = {
-    {0.0f, 0.000f, 1, 0.000f},   {0.3f, 0.028f, 1, 0.000f},   {0.75f, 0.028f, 0, 0.000f},  {1.0f, 0.028f, 1, 0.000f},
+    {0.0f, 0.028f, 1, 0.000f},   {0.75f, 0.028f, 0, 0.000f},  {1.0f, 0.028f, 1, 0.000f},
     {1.25f, -0.028f, 1, 0.004f}, {1.7f, -0.028f, 0, 0.004f},  {1.95f, -0.028f, 1, 0.004f}, {2.2f, 0.000f, 1, -0.028f},
     {2.65f, 0.000f, 0, -0.028f}, {2.9f, 0.000f, 1, -0.028f},  {3.15f, 0.000f, 1, 0.028f},  {3.6f, 0.000f, 0, 0.028f},
     {3.85f, 0.000f, 1, 0.000f},  {4.3f, 0.000f, 0, 0.000f},
@@ -225,6 +230,13 @@ int main(int argc, char* argv[]) {
       std::fflush(stdout);
     }
     std::fclose(log);
+    const std::string crumbs = a.out + "/crumbs.bin";
+    FILE* cf = std::fopen(crumbs.c_str(), "wb");
+    const uint32_t n = uint32_t(pos.size());
+    bool ok = cf && std::fwrite(&n, 4, 1, cf) == 1 && std::fwrite(&sp, 4, 1, cf) == 1;
+    for(uint32_t i = 0; ok && i < n; i++) ok = std::fwrite(&pos[i], 4, 3, cf) == 3 && std::fwrite(&vel[i].w, 4, 1, cf) == 1;
+    if(!ok) throw std::runtime_error("cannot write " + crumbs);
+    std::fclose(cf);
     e.cleanup();
     ctx.cleanup();
   } catch(const std::exception& ex) {

@@ -1,5 +1,5 @@
 // ガラスの器に入れたクッキーサンドを乳棒で砕く (MLS-MPM + NACC)。SI 単位の実寸。
-// 出力: biscuit_*.nbp / cream_*.nbp (粒子の並びは全フレーム同じ) と pestle.txt (frame, 先端球の中心, 軸の向き)。
+// 出力: biscuit_*.nbp (割れていないビスケット) / broken_*.nbp (割れて粘着を失った粒子) / cream_*.nbp と pestle.txt (frame, 先端球の中心, 軸の向き)。
 // 末尾の状態は crumbs.bin (demo_cookie_latte がマグへ移す欠片) に書く: u32 粒子数, f32 粒子間隔, 粒子ごとに f32×3 位置 + u32 材料番号。
 // 形状はすべて式で定義し、メッシュや画像は使わない。描画はライブラリの外で行う。
 #include "Collider.h"
@@ -20,14 +20,17 @@ struct Args : public argparse::Args {
   int& frames        = kwarg("frames", "output frames").set_default(216);
   float& fps         = kwarg("fps", "output frame rate").set_default(24.0f);
   float& spacing     = kwarg("spacing", "particle spacing [m]").set_default(0.000625f);
-  float& young       = kwarg("E", "biscuit Young's modulus [Pa] (softer than a real biscuit to keep the time step usable)").set_default(2e5f);
+  float& young       = kwarg("E", "biscuit Young's modulus [Pa] (softer than a real biscuit to keep the time step usable)").set_default(1e6f);
   float& a0          = kwarg("a0", "initial NACC compaction strain (larger = stronger biscuit)").set_default(0.1f);
   float& beta        = kwarg("beta", "NACC tensile/compressive strength ratio").set_default(0.2f);
   float& xi          = kwarg("xi", "NACC hardening coefficient").set_default(3.0f);
   float& friction    = kwarg("M", "NACC critical state slope").set_default(1.2f);
   float& damage      = kwarg("damage", "accumulated plastic strain at which biscuit loses its cohesion").set_default(0.08f);
-  float& grain       = kwarg("grain", "size of the strong grains; cracks prefer their boundaries [m]").set_default(0.008f);
+  float& grain       = kwarg("grain", "size of the strong grains; cracks prefer their boundaries [m]").set_default(0.011f);
   float& cfl         = kwarg("cfl", "c*dt/dx").set_default(0.3f);
+  float& strong      = kwarg("strong", "strength multiplier of the grains (large = grains stay whole and only boundaries break)").set_default(5.0f);
+  float& weak        = kwarg("weak", "strength multiplier of the grain boundaries").set_default(0.35f);
+  float& boundary    = kwarg("boundary", "thickness of the grain boundaries in units of spacing").set_default(1.1f);
   int& seed          = kwarg("seed", "random seed").set_default(1);
 };
 
@@ -44,7 +47,7 @@ static float bowlSdf(const glm::vec3& p) {
 struct Key { float t, x, y, z; };
 // 乳棒を器に入れ始める時刻 [s]。参照映像 (0 s = 1:00) は 1:02 は置いてあるだけで、1:04 には乳棒が器の底まで入っている
 static constexpr float kPestleStart = 2.1f;
-// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 底で円を描いてすり潰す
+// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 底の近くを突きながら回る
 static glm::vec3 pestleAt(float time) {
   const float lo = kFloor + kHeadR + 0.004f, hi = kFloor + 0.062f, away = kFloor + 0.13f; // away は積んだクッキーに触れない高さ
   const float t = time - kPestleStart - 0.2f;
@@ -57,8 +60,8 @@ static glm::vec3 pestleAt(float time) {
   };
   constexpr int n = int(sizeof(keys) / sizeof(keys[0]));
   if(t >= keys[n - 1].t) { // すり潰し
-    const float u = t - keys[n - 1].t, r = (0.022f + 0.012f * std::sin(3.0f * u)) * std::min(u / 0.3f, 1.0f), w = 7.0f;
-    return {kC + r * std::cos(w * u), lo + 0.004f * (1.0f - std::cos(9.0f * u)), kC + r * std::sin(w * u)};
+    const float u = t - keys[n - 1].t, r = (0.016f + 0.008f * std::sin(3.0f * u)) * std::min(u / 0.3f, 1.0f), w = 4.0f;
+    return {kC + r * std::cos(w * u), lo + 0.016f * (1.0f - std::cos(9.0f * u)), kC + r * std::sin(w * u)}; // 上下に突きながら回す (こすり続けると欠片が壁に塗り付く)
   }
   int i = 0;
   while(t > keys[i + 1].t) i++;
@@ -103,7 +106,7 @@ int main(int argc, char* argv[]) {
     MaterialParams crumb = biscuit(1.0f);
     crumb.q_cohesion     = 0.005f;
     crumb.breakMaterial  = 0;
-    const std::vector<MaterialParams> mats{biscuit(1.6f), biscuit(1.2f), biscuit(0.9f), biscuit(0.35f), cream, crumb};
+    const std::vector<MaterialParams> mats{biscuit(1.6f * a.strong), biscuit(1.2f * a.strong), biscuit(0.9f * a.strong), biscuit(a.weak), cream, crumb};
 
     // ── クッキーサンド 4 個: ビスケット(4.5mm) + クリーム(3mm) + ビスケット ─────────
     std::vector<glm::vec4> pos, vel;
@@ -140,7 +143,7 @@ int main(int argc, char* argv[]) {
               if(d < d1) { d2 = d1; d1 = d; i1 = i; }
               else if(d < d2) d2 = d;
             }
-            const uint32_t id = isCream ? kCream : (d2 - d1 < 1.6f * sp ? kWeak : uint32_t(i1 % 3));
+            const uint32_t id = isCream ? kCream : (d2 - d1 < a.boundary * sp ? kWeak : uint32_t(i1 % 3));
             const glm::vec3 w = o + q * l;
             minSdf = std::min(minSdf, bowlSdf(w));
             pos.emplace_back(w, Vp);
@@ -180,7 +183,7 @@ int main(int argc, char* argv[]) {
     const uint32_t sdfIdx = e.uploadColliderMeshSDF(grid);
     e.appendParticles(pos, vel);
 
-    std::vector<glm::vec4> bp, bv, cp, cv;
+    std::vector<glm::vec4> bp, bv, cp, cv, kp, kv;
     std::vector<bool> isCream(pos.size());
     for(size_t i = 0; i < pos.size(); i++) {
       uint32_t id;
@@ -211,16 +214,20 @@ int main(int argc, char* argv[]) {
         }
       ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), pos.size() * sizeof(glm::vec4));
       ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), vel.size() * sizeof(glm::vec4));
-      bp.clear(); bv.clear(); cp.clear(); cv.clear();
+      bp.clear(); bv.clear(); cp.clear(); cv.clear(); kp.clear(); kv.clear();
       float vmax = 0.0f;
       for(size_t i = 0; i < pos.size(); i++) {
-        (isCream[i] ? cp : bp).push_back(pos[i]);
-        (isCream[i] ? cv : bv).push_back(vel[i]);
+        uint32_t id;
+        std::memcpy(&id, &vel[i].w, 4);
+        (isCream[i] ? cp : id == kCrumb ? kp : bp).push_back(pos[i]);
+        (isCream[i] ? cv : id == kCrumb ? kv : bv).push_back(vel[i]);
         vmax = std::max(vmax, glm::length(glm::vec3(vel[i])));
       }
       char path[512];
       std::snprintf(path, sizeof path, "%s/biscuit_%05d.nbp", a.out.c_str(), f);
       writeNbp(path, bp, bv, glm::vec3(0.0f), glm::vec3(kDom), 1.0f);
+      std::snprintf(path, sizeof path, "%s/broken_%05d.nbp", a.out.c_str(), f);
+      writeNbp(path, kp, kv, glm::vec3(0.0f), glm::vec3(kDom), 1.0f);
       std::snprintf(path, sizeof path, "%s/cream_%05d.nbp", a.out.c_str(), f);
       writeNbp(path, cp, cv, glm::vec3(0.0f), glm::vec3(kDom), 1.0f);
       const glm::vec3 h = pestleAt(t), ax = pestleAxis(h);

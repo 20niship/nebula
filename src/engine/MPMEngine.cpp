@@ -12,6 +12,7 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
   pc_.B0Idx       = attrBuf_.addAttribute("B0", sizeof(glm::vec4), N);
   pc_.B1Idx       = attrBuf_.addAttribute("B1", sizeof(glm::vec4), N);
   pc_.B2Idx       = attrBuf_.addAttribute("B2", sizeof(glm::vec4), N);
+  pc_.alphaIdx    = attrBuf_.addAttribute("alpha", 2 * sizeof(float), N);
   pc_.mu_lame     = E / (2.0f * (1.0f + nu));
   pc_.lambda_lame = E * nu / ((1.0f + nu) * (1.0f - 2.0f * nu));
 }
@@ -64,6 +65,8 @@ void MPMEngine::initNewParticleExtras(uint32_t first, uint32_t count) {
   up("B0", zero);
   up("B1", zero);
   up("B2", zero);
+  const std::vector<float> alpha(2 * size_t(count), 0.0f);
+  attrBuf_.uploadAt("alpha", alpha.data(), VkDeviceSize(count) * 2 * sizeof(float), VkDeviceSize(first) * 2 * sizeof(float), cmdPool_, queue_);
 }
 
 void MPMEngine::fillPC(MPMSimPC& pc) const {

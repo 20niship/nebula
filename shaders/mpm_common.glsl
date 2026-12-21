@@ -4,7 +4,7 @@
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 
-// ── MPMSimPC Push Constants (200 bytes) ───────────────────────
+// ── MPMSimPC Push Constants (204 bytes) ───────────────────────
 // C++側 src/core/MPMSimPC.h と同一オフセット順であること。vec3系フィールド直前のスカラー数を
 // 4の倍数に揃えてパディングなしで16byte境界に一致させている(順序変更時は要再検証)。
 // ドメイン下限は常に原点固定 (worldMinは廃止、ワールド座標=ローカル座標)。
@@ -65,6 +65,8 @@ layout(push_constant) uniform PC {
     uint  sortCap;           // 192 粒子数の上限 cap
 
     uint  gridLinear;        // 196 0=Morton、1=線形 (src/core/MPMSimPC.h 参照)
+
+    uint  alphaIdx;          // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷]
 } pc;
 
 // ── Buffer read/write マクロ ──────────────────────────────────────────────
@@ -144,6 +146,7 @@ layout(push_constant) uniform PC {
 #define MAT_GRANULAR_POWDER  3u
 #define MAT_FLUID            4u
 #define MAT_VISCOPLASTIC_MUD 5u
+#define MAT_NACC             6u
 
 struct MaterialParams {
     float    mu;           // 0

@@ -75,6 +75,50 @@ mat3 projectDruckerPrager(mat3 F, float mu, float lam, float M, float q_c, out m
     return U * mat3(sigma.x, 0, 0,  0, sigma.y, 0,  0, 0, sigma.z) * transpose(V);
 }
 
+// ── NACC (Non-Associated Cam-Clay) 塑性射影 (Wolper et al. 2019 "CD-MPM") ──
+// Hencky (対数ひずみ) 版。alpha は塑性体積ひずみの累積 (膨張が正): 引張で増えると圧密圧 p0 が下がって脆く割れる。
+// 降伏面: q²(1+2β) + M²(p+βp0)(p-p0) <= 0
+mat3 projectNACC(mat3 F, float mu, float lam, float M, float beta, float xi, float a0, inout float alpha, inout float damage, out mat3 U_out, out vec3 eps_out) {
+    mat3 U; vec3 sigma; mat3 V;
+    svd3(F, U, sigma, V);
+    vec3  eps = log(max(abs(sigma), vec3(1e-6)));
+    float K   = lam + 2.0 * mu / 3.0;
+    float tr  = eps.x + eps.y + eps.z;
+    vec3  dev = eps - vec3(tr / 3.0);
+    float p   = -K * tr;
+    float q   = sqrt(1.5) * 2.0 * mu * length(dev);
+    // 完全に壊れた破片も圧縮には耐えるように、p0 には初期値の 1/10 の下限を残す
+    float p0  = K * sinh(xi * max(a0 - alpha, 0.1 * a0));
+    vec3  epsTrial = eps;
+
+    if (p > p0 || p < -beta * p0) {
+        // 楕円の両端の外 (圧壊 / 引張破壊): 先端へ射影する
+        float trNew = -(p > p0 ? p0 : -beta * p0) / K;
+        alpha += tr - trNew;
+        eps = vec3(trNew / 3.0);
+    } else if (q * q * (1.0 + 2.0 * beta) + M * M * (p + beta * p0) * (p - p0) > 0.0) {
+        // せん断降伏: 体積はそのままで偏差を降伏面へ縮め、楕円中心と試行点を結ぶ線の交点 px で硬化/軟化する
+        float qn = M * sqrt(max((p + beta * p0) * (p0 - p), 0.0) / (1.0 + 2.0 * beta));
+        float pm = 0.5 * (1.0 - beta) * p0;
+        vec2  d  = normalize(vec2(p - pm, q));
+        float A  = M * M * d.x * d.x + (1.0 + 2.0 * beta) * d.y * d.y;
+        float B  = M * M * d.x * (2.0 * pm - p0 + beta * p0);
+        float C  = M * M * (pm + beta * p0) * (pm - p0);
+        float px = pm + d.x * (-B + sqrt(max(B * B - 4.0 * A * C, 0.0))) / (2.0 * A);
+        alpha += (px - p) / K;
+        dev *= qn / max(q, 1e-12);
+        eps = dev + vec3(tr / 3.0);
+    }
+    // 圧密は大きく許して硬化させる (下限を浅くすると、潰した分の体積が消えて工具の形にえぐれたまま残る)
+    alpha   = clamp(alpha, -4.0 * a0, a0);
+    // 損傷: 引張・せん断の塑性ひずみの累積 (圧密だけでは壊れたことにしない)
+    if (p < p0) damage += length(epsTrial - eps);
+    sigma   = exp(eps);
+    U_out   = U;
+    eps_out = eps;
+    return U * mat3(sigma.x, 0, 0,  0, sigma.y, 0,  0, 0, sigma.z) * transpose(V);
+}
+
 void main() {
     uint p = gl_GlobalInvocationID.x;
     if (p >= pc.particleCount) return;
@@ -144,6 +188,7 @@ void main() {
     float mat_brkStrain = 0.0;
     float mat_flip = 0.0;
     float mat_settle = 0.0;
+    float mat_xi = 0.0;
 
     if (pc.materialCount > 0u) {
         matId  = min(matId, pc.materialCount - 1u);
@@ -158,6 +203,7 @@ void main() {
         mat_visc  = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 9u]);
         mat_brk       = buffers[pc.materialsIdx].data[mbase + 12u];
         mat_brkStrain = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 13u]);
+        mat_xi        = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 11u]);
         mat_flip      = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 14u]);
         mat_settle    = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 15u]);
     } else {
@@ -204,6 +250,16 @@ void main() {
             if (length(log(max(abs(s_o), vec3(1e-6))) - eps_e) > mat_brkStrain) wOut = uintBitsToFloat(mat_brk - 1u);
         }
         tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
+    } else if (mat_model == MAT_NACC) {
+        mat3 U_e; vec3 eps_e;
+        float alpha  = readFloat(pc.alphaIdx, 2u * p);
+        float damage = readFloat(pc.alphaIdx, 2u * p + 1u);
+        F_new   = projectNACC(F_new, mat_mu, mat_lam, mat_M, mat_qc, mat_xi, mat_qmax, alpha, damage, U_e, eps_e);
+        writeFloat(pc.alphaIdx, 2u * p, alpha);
+        writeFloat(pc.alphaIdx, 2u * p + 1u, damage);
+        // 損傷が閾値を超えたら破砕先 (粘着の無い材料) へ。圧密で硬化しても元の粘着は戻らない
+        if (mat_brk > 0u && damage > mat_brkStrain) wOut = uintBitsToFloat(mat_brk - 1u);
+        tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
     } else if (mat_model == MAT_VISCOPLASTIC_MUD) {
         mat3 U_e; vec3 eps_e;
         F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, U_e, eps_e);
@@ -242,7 +298,11 @@ void main() {
         // FLIP: v_p_old + (v_pic_new - v_pic_old) を PIC とブレンド
         // velWrd.xyz は前ステップ末尾で書いた v_p_old
         vec3 v_flip = velWrd.xyz + (vpic - vpic_old);
+#ifndef NO_DEFORMATION
         v_new = mix(vpic, v_flip, mat_flip > 0.0 ? mat_flip : pc.flip_ratio);
+#else
+        v_new = mix(vpic, v_flip, pc.flip_ratio); // FLIPEngine には材料ごとの混合率が無い
+#endif
     } else {
         // PIC (flip_ratio==0) または APIC (flip_ratio==-1)
         v_new = vpic;
@@ -318,8 +378,11 @@ void main() {
             float vn = dot(v_new - vcoll, n);
             if (vn < 0.0) v_new -= vn * n;  // 法線方向の固体向き速度を除去
 #ifndef NO_DEFORMATION
-            F_new   = mat3(1.0);
-            tau_new = mat3(0.0);
+            // NACC (脆性固体) は応力を残す。ここで捨てると工具に触れた所が無応力になり、割れずに工具の形にえぐれる
+            if (mat_model != MAT_NACC) {
+                F_new   = mat3(1.0);
+                tau_new = mat3(0.0);
+            }
 #endif
         }
     }

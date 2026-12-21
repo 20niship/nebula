@@ -9,6 +9,9 @@ enum class MaterialModel : uint32_t {
   GRANULAR_POWDER  = 3, // 粉体（DP の低粘着・高摩擦バリアント）
   FLUID            = 4, // 弱圧縮流体（J ベース EOS）
   VISCOPLASTIC_MUD = 5, // 粘塑性泥
+  // Non-Associated Cam-Clay (脆性破壊: クッキー等)。M_friction=M (降伏楕円の傾き), q_cohesion=β (引張強度/圧密圧),
+  // q_max=初期の圧密ひずみ a0 (p0 = K sinh(ξ a0)), xi=ξ (硬化係数)
+  NACC = 6,
 };
 
 // GLSL std430 対応: 全フィールドは 4 byte 境界、struct サイズは 16 byte の倍数

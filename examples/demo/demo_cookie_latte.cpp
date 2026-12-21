@@ -212,46 +212,38 @@ struct Shot {
   float settle = 0.0f;         // 出力を始める前に流しておく時間 [s] (置いた欠片を落ち着かせる)
   // 欠片の密度 [kg/m^3]。注いだ直後は空気を含んでいて浮き、撹拌の頃には吸水して沈む (吸水の過程そのものは解かず、ショットごとに切り替える)
   float crumbRho = 1150.0f;
-  float dissolve = 0.0f, diffuse = 0.0f; // 欠片に触れたミルクの色 (溶け出した細かい粉の濃度) が増える速さと広がる速さ [1/s]
+  float dissolve = 0.0f, diffuse = 0.0f, settleConc = 0.0f; // 欠片に触れたミルクの色 (溶け出した細かい粉の濃度) が増える速さ、広がる速さ、粉が 1 セル沈む速さ [1/s]
 };
 static const Shot kShots[] = {
-  {"milk", nullptr, 3.0f, MILK, 0.008f, 0.5f, 150e-6f, 0.5f, 850.0f, 0.05f, 0.1f},
-  {"froth", "milk", 5.0f, -1, 0, 0, 0, 0.0f, 1250.0f, 1.6f, 1.6f},
-  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 85e-6f, 0.0f, 1250.0f, 0.03f, 0.03f},
-  {"whip", "choco", 4.6f, CREAM, 0.012f, 0.3f, 200e-6f, 0.0f, 1250.0f, 0.0f, 0.01f},
+  {"milk", nullptr, 3.0f, MILK, 0.0055f, 1.1f, 150e-6f, 0.5f, 850.0f},
+  {"froth", "milk", 5.8f, -1, 0, 0, 0, 0.0f, 1250.0f, 0.8f, 1.2f, 1.3f},
+  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 85e-6f, 0.0f, 1250.0f},
+  {"whip", "choco", 4.6f, CREAM, 0.0135f, 0.3f, 285e-6f, 0.0f, 1250.0f},
 };
 
 struct Tool {
   glm::vec3 p{kC, kAway, kC};
   float angle = 0.0f;
 };
-// ホイップの絞り方。u はひと絞りの中の進み (0..1)
-struct Dollop {
-  float radius, angle, height, u;
-  bool squeeze;
-};
-static Dollop dollopAt(float t) {
-  static constexpr float kStart = 0.1f, kPeriod = 0.36f;
-  const int k   = std::clamp(int((t - kStart) / kPeriod), 0, 11);
-  const float u = glm::clamp((t - kStart) / kPeriod - float(k), 0.0f, 1.0f);
-  const bool on = t > kStart && t < kStart + 12.0f * kPeriod && u < 0.85f;
-  if(k < 7) return {0.027f, 0.898f * float(k), 0.015f, u, on};
-  if(k < 11) return {0.014f, 1.571f * float(k) + 0.4f, 0.033f, u, on};
-  return {0.0f, 0.0f, 0.050f, u, on};
-}
+// ホイップの絞り方。星形の口金で外周から中心へ巻きながら積み、最後に引き上げて角を立てる。
+// 絞る速さが口金の移動より速いので、筋は折り重なってひだになる
+static constexpr float kPipeStart = 0.1f, kPipeEnd = 3.5f;
+static bool piping(float t) { return t > kPipeStart && t < kPipeEnd; }
 // 工具の軌道。milk/choco は注ぎ口、whip は渦を巻いて上がる絞り口、froth はフォーマーの頭
 static glm::vec3 toolAt(const std::string& shot, float t, float surface) {
-  if(shot == "milk") return {kC + 0.008f * std::cos(2.0f * t), kAway, kC + 0.008f * std::sin(2.0f * t)};
+  if(shot == "milk") return {kC + 0.012f * std::cos(2.0f * t), kAway, kC + 0.012f * std::sin(2.0f * t)};
   if(shot == "choco") return {kC + 0.012f * std::cos(2.5f * t), kAway, kC + 0.012f * std::sin(2.5f * t)};
   if(shot == "whip") {
-    // ひと絞りずつ山を作る: 外周の 7 個 → 内側の 4 個 → 中央の頂。絞りながら少し回して持ち上げると先に角が残る
-    const Dollop d = dollopAt(t);
-    const float a = d.angle + 20.0f * d.u, r = d.radius + 0.004f * std::sin(a) * (1.0f - d.u);
-    const float y = surface + d.height + 0.020f * d.u * d.u;
-    return {kC + d.radius * std::cos(d.angle) + (r - d.radius + 0.0055f * (1.0f - d.u)) * std::cos(a), std::min(y, kAway),
-            kC + d.radius * std::sin(d.angle) + 0.0055f * (1.0f - d.u) * std::sin(a)};
+    const float u      = glm::clamp((t - kPipeStart) / (kPipeEnd - kPipeStart), 0.0f, 1.0f);
+    const float turns  = 6.2831853f * (1.3f * std::min(u / 0.45f, 1.0f) + 1.2f * glm::clamp((u - 0.45f) / 0.3f, 0.0f, 1.0f) + 1.0f * glm::clamp((u - 0.75f) / 0.25f, 0.0f, 1.0f));
+    const float ring   = u < 0.45f ? glm::mix(0.027f, 0.022f, u / 0.45f) : u < 0.75f ? glm::mix(0.022f, 0.012f, glm::smoothstep(0.45f, 0.55f, u)) : glm::mix(0.012f, 0.0f, glm::smoothstep(0.75f, 0.92f, u));
+    const float wobble = 0.0035f * (1.0f - glm::smoothstep(0.85f, 1.0f, u));
+    const float r      = ring + wobble * std::sin(7.0f * turns);
+    const float height = glm::mix(0.015f, 0.022f, glm::smoothstep(0.0f, 0.45f, u)) + 0.016f * glm::smoothstep(0.45f, 0.75f, u) + 0.014f * glm::smoothstep(0.75f, 0.92f, u) +
+                         0.022f * glm::smoothstep(0.92f, 1.0f, u) + 0.5f * wobble * std::cos(7.0f * turns);
+    return {kC + r * std::cos(turns), std::min(surface + height + 0.03f * glm::smoothstep(kPipeEnd, kPipeEnd + 0.6f, t), kAway), kC + r * std::sin(turns)};
   }
-  const float down = glm::smoothstep(0.0f, 0.4f, t), up = glm::smoothstep(2.3f, 3.3f, t), depth = glm::smoothstep(0.6f, 1.4f, t);
+  const float down = glm::smoothstep(0.0f, 0.4f, t), up = glm::smoothstep(3.3f, 4.3f, t), depth = glm::smoothstep(0.6f, 1.4f, t);
   // 底まで沈め、上下に往復しながら壁寄りを回して全体をかき混ぜる
   const float inY = glm::mix(kFloor + 0.032f, kFloor + 0.020f - 0.012f * std::cos(5.0f * t), depth);
   return {kC + 0.0145f * std::cos(3.5f * t), glm::mix(glm::mix(kAway, inY, down), kAway, up), kC + 0.0145f * std::sin(3.5f * t)};
@@ -323,8 +315,8 @@ int main(int argc, char* argv[]) {
     std::vector<glm::vec2> disc;
     for(float z = -sh->radius + 0.5f * sp; z < sh->radius; z += sp)
       for(float x = -sh->radius + 0.5f * sp; x < sh->radius; x += sp) {
-        // ホイップの口金は星形 (6 山)。絞り出した筋に角が残る
-        const float r = sh->pour == CREAM ? sh->radius * (0.7f + 0.3f * std::cos(6.0f * std::atan2(z, x))) : sh->radius;
+        // ホイップの口金は星形 (7 山)。絞り出した筋に縦のひだが残る
+        const float r = sh->pour == CREAM ? sh->radius * (0.68f + 0.32f * std::cos(7.0f * std::atan2(z, x))) : sh->radius;
         if(std::hypot(x, z) < r) disc.emplace_back(x, z);
       }
     const uint32_t pourMax = sh->pour < 0 ? 0u : uint32_t(sh->volume / Vp);
@@ -346,6 +338,8 @@ int main(int argc, char* argv[]) {
       e.phaseSolidRho = crumbRho;
       e.dissolveRate  = sh->dissolve;
       e.diffuseRate   = sh->diffuse;
+      e.settleRate    = sh->settleConc;
+      e.settleFloor   = kFloor;
     }
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
     e.flip_ratio = 0.5f; // 旧速度バッファを有効にする (混合率は材料ごと)
@@ -390,7 +384,7 @@ int main(int argc, char* argv[]) {
           const float dt = dtFrame / blocks;
           const glm::vec3 h = toolAt(a.shot, t, surface), v = (toolAt(a.shot, t + dt, surface) - h) / dt;
           active = false;
-          if(sh->pour >= 0 && t > 0.1f && (sh->pour != CREAM || dollopAt(t).squeeze) && poured + disc.size() <= pourMax) {
+          if(sh->pour >= 0 && t > 0.1f && (sh->pour != CREAM || piping(t)) && poured + disc.size() <= pourMax) {
             active = true;
             // 星形の口金は進みながら少し回す (筋がねじれて重なる)
             const float twist = sh->pour == CREAM ? 4.0f * t : 0.0f, ct = std::cos(twist), st = std::sin(twist);
@@ -399,11 +393,13 @@ int main(int argc, char* argv[]) {
             nv.clear();
             while(travelled >= sp && poured + disc.size() <= pourMax) {
               travelled -= sp;
-              // ホイップはひと絞りの終わりに口を細くして、先のとがった角にする
-              const float nozzle = sh->pour == CREAM ? sh->radius * glm::mix(1.0f, 0.3f, glm::smoothstep(0.45f, 0.85f, dollopAt(t).u)) : sh->radius;
+              // ホイップは絞り終わりに口を細くして、先のとがった角にする
+              const float nozzle = sh->pour == CREAM ? sh->radius * glm::mix(1.0f, 0.25f, glm::smoothstep(kPipeEnd - 0.45f, kPipeEnd, t)) : sh->radius;
               for(const auto& d : disc) {
                 if(glm::length(d) > nozzle) continue;
-                np.emplace_back(h.x + ct * d.x - st * d.y + jitter(jitterRng), h.y - travelled + jitter(jitterRng), h.z + st * d.x + ct * d.y + jitter(jitterRng), Vp);
+                // 液体は層の間隔いっぱいまでずらす (層のまま落ちると、伸びた流れに輪の縞が残る)
+                const float k = sh->pour == CREAM ? 1.0f : 2.5f;
+                np.emplace_back(h.x + ct * d.x - st * d.y + jitter(jitterRng), h.y - travelled + k * jitter(jitterRng), h.z + st * d.x + ct * d.y + jitter(jitterRng), Vp);
                 nv.emplace_back(0.0f, -sh->speed, 0.0f, asFloat(uint32_t(sh->pour)));
               }
               poured = e.liveParticleCount() - initial + uint32_t(np.size());
@@ -414,15 +410,15 @@ int main(int argc, char* argv[]) {
           cols.addMeshSDF(sdfIdx, grid, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), {0, 0, 0}, {0, 0, 0}, 0.0f, 0.05f);
           cols.addPlane({kC, kTable, kC}, {0, 1, 0}, 0.0f, 0.5f);
           if(a.shot == "froth") {
-            const float omega = 55.0f * glm::smoothstep(0.3f, 0.6f, t) * (1.0f - glm::smoothstep(1.7f, 2.3f, t)); // 回転を止めてから引き上げる (回したまま抜くと中身が飛び散る)
+            const float omega = 55.0f * glm::smoothstep(0.3f, 0.6f, t) * (1.0f - glm::smoothstep(2.7f, 3.3f, t)); // 回転を止めてから引き上げる (回したまま抜くと中身が飛び散る)
             const glm::quat q = glm::angleAxis(angle, glm::vec3(0, 1, 0));
             const glm::vec3 w(0.0f, omega, 0.0f);
             cols.addCylinder(h + glm::vec3(0, 0.045f, 0), 0.002f, 0.043f, 0.0f, 0.2f, v, glm::quat(1, 0, 0, 0), w);
-            // 4 枚の傾けた羽根。回転で液を下へ押し、底から外側へ回り込む上下の流れを作る
+            // 4 枚の傾けた羽根。傾きの向きで上下の流れが決まる (この向きだと上下がよく入れ替わり、逆向きはほとんど混ざらない)
             for(int k = 0; k < 4; k++) {
               const glm::quat yaw = q * glm::angleAxis(1.5707963f * float(k), glm::vec3(0, 1, 0));
               const glm::vec3 off = yaw * glm::vec3(0.0075f, 0.0f, 0.0f);
-              cols.addBox(h + off, {0.0065f, 0.0045f, 0.0013f}, 0.0f, 0.0f, v + glm::cross(w, off), yaw * glm::angleAxis(0.7f, glm::vec3(1, 0, 0)), w);
+              cols.addBox(h + off, {0.0065f, 0.0045f, 0.0013f}, 0.0f, 0.0f, v + glm::cross(w, off), yaw * glm::angleAxis(-0.7f, glm::vec3(1, 0, 0)), w);
             }
             angle += omega * dt;
           }

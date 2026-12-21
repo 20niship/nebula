@@ -11,6 +11,8 @@
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/quaternion.hpp>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -20,17 +22,17 @@ struct Args : public argparse::Args {
   std::string& out   = kwarg("out", "output directory").set_default(std::string("out/cookie_crush"));
   int& frames        = kwarg("frames", "output frames").set_default(216);
   float& fps         = kwarg("fps", "output frame rate").set_default(24.0f);
-  float& spacing     = kwarg("spacing", "particle spacing [m]").set_default(0.000625f);
+  float& spacing     = kwarg("spacing", "particle spacing [m]").set_default(0.001f);
   float& young       = kwarg("E", "biscuit Young's modulus [Pa] (softer than a real biscuit to keep the time step usable)").set_default(1e6f);
   float& a0          = kwarg("a0", "initial NACC compaction strain (larger = stronger biscuit)").set_default(0.1f);
   float& beta        = kwarg("beta", "NACC tensile/compressive strength ratio").set_default(0.2f);
   float& xi          = kwarg("xi", "NACC hardening coefficient").set_default(3.0f);
   float& friction    = kwarg("M", "NACC critical state slope").set_default(1.2f);
   float& damage      = kwarg("damage", "accumulated plastic strain at which biscuit loses its cohesion").set_default(0.08f);
-  float& grain       = kwarg("grain", "size of the strong grains; cracks prefer their boundaries [m]").set_default(0.011f);
+  float& grain       = kwarg("grain", "size of the strong grains; cracks prefer their boundaries [m]").set_default(0.0075f);
   float& cfl         = kwarg("cfl", "c*dt/dx").set_default(0.3f);
   float& strong      = kwarg("strong", "strength multiplier of the grains (large = grains stay whole and only boundaries break)").set_default(5.0f);
-  float& weak        = kwarg("weak", "strength multiplier of the grain boundaries").set_default(0.35f);
+  float& weak        = kwarg("weak", "strength multiplier of the grain boundaries").set_default(0.15f);
   float& boundary    = kwarg("boundary", "thickness of the grain boundaries in units of spacing").set_default(1.1f);
   int& seed          = kwarg("seed", "random seed").set_default(1);
 };
@@ -48,10 +50,10 @@ static float bowlSdf(const glm::vec3& p) {
 struct Key { float t, x, y, z; };
 // 乳棒を器に入れ始める時刻 [s]。参照映像 (0 s = 1:00) は 1:02 は置いてあるだけで、1:04 には乳棒が器の底まで入っている
 static constexpr float kPestleStart = 2.1f;
-// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 場所を変えながら突いて塊を割る
+// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 壁際から中央へ寄せて塊を割る
 static glm::vec3 pestleAt(float time) {
   const float lo = kFloor + kHeadR + 0.004f, hi = kFloor + 0.062f, away = kFloor + 0.13f; // away は積んだクッキーに触れない高さ
-  const float t = time - kPestleStart - 0.2f;
+  float t = time - kPestleStart - 0.2f;
   if(t < 0.0f) return {kC + 0.028f * glm::smoothstep(-0.2f, 0.0f, t), glm::mix(away, hi, glm::smoothstep(-0.2f, 0.0f, t)), kC};
   static const Key keys[] = {
     {0.0f, 0.028f, 1, 0.000f},   {0.75f, 0.028f, 0, 0.000f},  {1.0f, 0.028f, 1, 0.000f},
@@ -60,18 +62,27 @@ static glm::vec3 pestleAt(float time) {
     {3.85f, 0.000f, 1, 0.000f},  {4.3f, 0.000f, 0, 0.000f},
   };
   constexpr int n = int(sizeof(keys) / sizeof(keys[0]));
-  if(t >= keys[n - 1].t) { // 仕上げ: 場所を変えながら突いて、残った大きな塊を割る (こすると欠片が壁に塗り付くので突くだけ)
-    constexpr float period = 0.42f;
+  t *= 1.25f; // 突きと仕上げを少し速めて、終わりまでに寄せる回数を確保する
+  if(t >= keys[n - 1].t) { // 仕上げ: 壁際へ差し込んで中央へ寄せる。壁にもたれた塊を割りながら、欠片を中央へ積む
+    constexpr float period = 0.6f;
     const float u = t - keys[n - 1].t;
     const int k   = int(u / period);
-    const float s = u / period - float(k);
-    auto spot = [](int i) { // 黄金角で器の底全体を順に突く
-      const float r = i < 0 ? 0.0f : 0.012f + 0.016f * float(i % 3) / 2.0f, a = 2.399963f * float(i);
-      return glm::vec2(kC + r * std::cos(a), kC + r * std::sin(a));
-    };
-    const glm::vec2 p = glm::mix(spot(k - 1), spot(k), glm::smoothstep(0.0f, 0.35f, s));
-    const float y = glm::mix(hi - 0.012f, lo, s < 0.35f ? 0.0f : std::pow(std::sin(3.14159f * (s - 0.35f) / 0.65f), 2.0f));
-    return {p.x, y, p.y};
+    const float s = u / period - float(k), a = 2.399963f * float(k) + 3.14f;
+    const glm::vec2 dir(std::cos(a), std::sin(a));
+    const float outer = 0.038f, inner = 0.012f;
+    const float top = kFloor + 0.066f, low = lo + 0.002f;
+    float r, y;
+    if(s < 0.35f) { // 上で壁際へ移る (前の位置は中央寄り)
+      const float m = glm::smoothstep(0.0f, 0.35f, s);
+      r = glm::mix(inner, outer, m), y = top;
+    } else if(s < 0.55f) { // 差し込む
+      r = outer, y = glm::mix(top, low, glm::smoothstep(0.35f, 0.55f, s));
+    } else if(s < 0.85f) { // 中央へ寄せる
+      r = glm::mix(outer, inner, glm::smoothstep(0.55f, 0.85f, s)), y = low;
+    } else {
+      r = inner, y = glm::mix(low, top, glm::smoothstep(0.85f, 1.0f, s));
+    }
+    return {kC + r * dir.x, y, kC + r * dir.y};
   }
   int i = 0;
   while(t > keys[i + 1].t) i++;
@@ -121,17 +132,17 @@ int main(int argc, char* argv[]) {
     // ── クッキーサンド 4 個: ビスケット(4.5mm) + クリーム(3mm) + ビスケット ─────────
     std::vector<glm::vec4> pos, vel;
     std::vector<uint8_t> shade;
-    struct Cookie { glm::vec3 c; float tiltDeg; glm::vec3 axis; };
-    const Cookie cookies[] = {
-      {{-0.022f, 0.0140f, 0.004f}, -14.0f, {0, 0, 1}},
-      {{0.024f, 0.0150f, -0.004f}, 16.0f, {0, 0, 1}},
-      {{-0.004f, 0.0330f, -0.012f}, 12.0f, {1, 0, 0}},
-      {{0.006f, 0.0490f, 0.008f}, -15.0f, {1, 0, 1}},
+    struct Cookie { glm::vec3 c, normal; }; // 中心 (器の底の中央から) と面の向き
+    const Cookie cookies[] = { // 参照と同じく、器の中で斜めに立てかかった並び
+      {{-0.027f, 0.025f, -0.004f}, {0.80f, 0.50f, 0.30f}},
+      {{-0.009f, 0.025f, -0.006f}, {0.78f, 0.55f, 0.30f}},
+      {{0.0095f, 0.025f, 0.002f}, {0.72f, 0.58f, 0.40f}},
+      {{0.039f, 0.036f, 0.004f}, {-0.66f, 0.52f, 0.54f}},
     };
     const float Rc = 0.0225f, tB = 0.0045f, tC = 0.003f, H = 2.0f * tB + tC;
     float minSdf = 1.0f;
     for(const auto& ck : cookies) {
-      const glm::quat q = glm::angleAxis(glm::radians(ck.tiltDeg), glm::normalize(ck.axis));
+      const glm::quat q = glm::rotation(glm::vec3(0, 1, 0), glm::normalize(ck.normal));
       const glm::vec3 o = glm::vec3(kC, kFloor, kC) + ck.c;
       std::vector<glm::vec3> seeds; // ボロノイの粒
       const int nSeeds = int(3.1416f * Rc * Rc * H / (a.grain * a.grain * a.grain)) + 1;

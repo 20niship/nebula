@@ -35,16 +35,20 @@ struct Args : public argparse::Args {
   float& separation   = kwarg("separation", "minimum liquid particle distance in units of spacing (0 = off)").set_default(0.8f);
 };
 
-// マグ: 内半径 kR の円筒 (取っ手は描画側だけ)。ドメインは一辺 kDom の立方体で、中心軸は (kC, kC)
-static constexpr float kDom = 0.128f, kC = 0.064f, kFloor = 0.012f, kR = 0.038f, kRim = 0.097f, kWall = 0.006f, kTable = 0.004f;
+// マグ: 上に向かって広がる器 (内半径が底 kRBot → 口 kRTop の円錐台。取っ手は描画側だけ)。render_cookie_latte.py と同じ寸法。
+// ドメインは一辺 kDom の立方体で、中心軸は (kC, kC)
+static constexpr float kDom = 0.16f, kC = 0.08f, kFloor = 0.012f, kRBot = 0.031f, kRTop = 0.040f, kRim = 0.104f, kWall = 0.004f, kTable = 0.004f;
+static constexpr float kAway = 0.148f; // 注ぎ口と工具の待機高さ (画面の外)
+static float mugRadius(float y) { return glm::mix(kRBot, kRTop, glm::clamp((y - kFloor) / (kRim - kFloor), 0.0f, 1.0f)); }
 enum : uint32_t { MILK = 0, CRUMB, CHOCO, CREAM, FILLING, NMAT };
 static const char* kMatName[NMAT] = {"milk", "crumb", "choco", "cream", "filling"};
 
 static float mugSdf(const glm::vec3& p) {
   if(p.y >= kRim) return 1.0f;
   const float r = std::hypot(p.x - kC, p.z - kC);
-  const float wall = std::max(kR - r, r - (kR + kWall)); // 壁の外側は空間 (溢れたものは机に落ちる)
-  return r < kR + kWall ? std::min(wall, p.y - kFloor) : wall;
+  const float ri   = mugRadius(p.y);
+  const float wall = std::max(ri - r, r - (ri + kWall)); // 壁の外側は空間 (溢れたものは机に落ちる)
+  return r < ri + kWall ? std::min(wall, p.y - kFloor) : wall;
 }
 
 static float asFloat(uint32_t u) {
@@ -108,13 +112,27 @@ static Crumbs loadCrumbs(const std::string& dir, float sp) {
       groups[{m[i] == kSrcLoose ? 1 : 2, c.x, c.y, c.z}].push_back(i);
     }
   }
-  std::vector<std::vector<uint32_t>> frags;
-  for(auto& [key, g] : groups)
-    if(g.size() >= 4) frags.push_back(std::move(g)); // それ未満は粉なので捨てる
-  std::stable_sort(frags.begin(), frags.end(), [](const auto& x, const auto& y) { return x.size() > y.size(); });
-
   std::mt19937 rng(7);
   std::uniform_real_distribution<float> U(0.0f, 1.0f);
+  std::vector<std::vector<uint32_t>> frags;
+  for(auto& [key, g] : groups) {
+    // 器の中で触れ合っているだけの欠片も 1 つの連結成分になるので、大きなものは移すときに 1.3 cm 前後の角ばった片 (ボロノイ分割) に割る
+    const float volume = float(g.size()) * src * src * src;
+    const int parts    = std::max(1, int(volume / (0.013f * 0.013f * 0.013f) + 0.5f));
+    std::vector<glm::vec3> seeds;
+    for(int k = 0; k < parts; k++) seeds.push_back(p[g[size_t(U(rng) * float(g.size() - 1))]]);
+    std::vector<std::vector<uint32_t>> split(static_cast<size_t>(parts));
+    for(uint32_t i : g) {
+      size_t best = 0;
+      for(size_t k = 1; k < seeds.size(); k++)
+        if(glm::distance(p[i], seeds[k]) < glm::distance(p[i], seeds[best])) best = k;
+      split[best].push_back(i);
+    }
+    for(auto& s : split)
+      if(s.size() >= 4) frags.push_back(std::move(s)); // それ未満は粉なので捨てる
+  }
+  std::stable_sort(frags.begin(), frags.end(), [](const auto& x, const auto& y) { return x.size() > y.size(); });
+
   std::set<std::array<int, 3>> occupied;
   Crumbs out;
   for(const auto& g : frags) {
@@ -148,7 +166,7 @@ static Crumbs loadCrumbs(const std::string& dir, float sp) {
     float ext = 0.0f;
     for(const auto& c : cells) minY = std::min(minY, c[1]), ext = std::max(ext, std::hypot(float(c[0]), float(c[2])) * sp);
     // ランダムな水平位置をいくつか試し、一番低く置ける所に落とす
-    const float reach = std::max(0.0f, kR - ext - sp);
+    const float reach = std::max(0.0f, kRBot - ext - sp);
     const int cx = int(kC / sp), y0 = int(std::ceil(kFloor / sp)) + 1;
     int bestY = 1 << 20;
     std::array<int, 3> best{};
@@ -160,7 +178,7 @@ static Crumbs loadCrumbs(const std::string& dir, float sp) {
         const size_t allow = cells.size() / 5; // 凹凸が噛み合うぶんの重なりは許す (重なった格子点の粒子は置かない)
         for(const auto& c : cells) {
           const int x = c[0] + ox, y = c[1] + oy, z = c[2] + oz;
-          if(std::hypot((x + 0.5f) * sp - kC, (z + 0.5f) * sp - kC) > kR - sp) return false;
+          if(std::hypot((x + 0.5f) * sp - kC, (z + 0.5f) * sp - kC) > mugRadius((y + 0.5f) * sp) - sp) return false;
           if(occupied.count({x, y, z}) && ++overlap > allow) return false;
         }
         return true;
@@ -198,28 +216,45 @@ struct Shot {
 };
 static const Shot kShots[] = {
   {"milk", nullptr, 3.0f, MILK, 0.008f, 0.5f, 150e-6f, 0.5f, 850.0f, 0.05f, 0.1f},
-  {"froth", "milk", 3.4f, -1, 0, 0, 0, 0.0f, 1150.0f, 2.0f, 1.5f},
-  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 80e-6f, 0.0f, 1150.0f, 0.05f, 0.05f},
-  {"whip", "choco", 3.0f, CREAM, 0.009f, 0.22f, 110e-6f, 0.0f, 1150.0f, 0.0f, 0.02f},
+  {"froth", "milk", 5.0f, -1, 0, 0, 0, 0.0f, 1250.0f, 1.6f, 1.6f},
+  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 85e-6f, 0.0f, 1250.0f, 0.03f, 0.03f},
+  {"whip", "choco", 4.6f, CREAM, 0.012f, 0.3f, 200e-6f, 0.0f, 1250.0f, 0.0f, 0.01f},
 };
 
 struct Tool {
-  glm::vec3 p{kC, 0.115f, kC};
+  glm::vec3 p{kC, kAway, kC};
   float angle = 0.0f;
 };
+// ホイップの絞り方。u はひと絞りの中の進み (0..1)
+struct Dollop {
+  float radius, angle, height, u;
+  bool squeeze;
+};
+static Dollop dollopAt(float t) {
+  static constexpr float kStart = 0.1f, kPeriod = 0.36f;
+  const int k   = std::clamp(int((t - kStart) / kPeriod), 0, 11);
+  const float u = glm::clamp((t - kStart) / kPeriod - float(k), 0.0f, 1.0f);
+  const bool on = t > kStart && t < kStart + 12.0f * kPeriod && u < 0.85f;
+  if(k < 7) return {0.027f, 0.898f * float(k), 0.015f, u, on};
+  if(k < 11) return {0.014f, 1.571f * float(k) + 0.4f, 0.033f, u, on};
+  return {0.0f, 0.0f, 0.050f, u, on};
+}
 // 工具の軌道。milk/choco は注ぎ口、whip は渦を巻いて上がる絞り口、froth はフォーマーの頭
 static glm::vec3 toolAt(const std::string& shot, float t, float surface) {
-  if(shot == "milk") return {kC + 0.008f * std::cos(2.0f * t), 0.115f, kC + 0.008f * std::sin(2.0f * t)};
-  if(shot == "choco") return {kC + 0.010f * std::cos(2.5f * t), 0.115f, kC + 0.010f * std::sin(2.5f * t)};
+  if(shot == "milk") return {kC + 0.008f * std::cos(2.0f * t), kAway, kC + 0.008f * std::sin(2.0f * t)};
+  if(shot == "choco") return {kC + 0.012f * std::cos(2.5f * t), kAway, kC + 0.012f * std::sin(2.5f * t)};
   if(shot == "whip") {
-    // 外周から中心へ巻きながら上がる。口金の周速を吐出速度に近づけ、太いまま置かれるようにする
-    const float u = std::min(t / 2.6f, 1.0f), r = 0.027f * (1.0f - 0.85f * u), a = 8.0f * t + 4.0f * t * u;
-    return {kC + r * std::cos(a), std::min(surface + 0.010f + 0.036f * u, 0.122f), kC + r * std::sin(a)};
+    // ひと絞りずつ山を作る: 外周の 7 個 → 内側の 4 個 → 中央の頂。絞りながら少し回して持ち上げると先に角が残る
+    const Dollop d = dollopAt(t);
+    const float a = d.angle + 20.0f * d.u, r = d.radius + 0.004f * std::sin(a) * (1.0f - d.u);
+    const float y = surface + d.height + 0.020f * d.u * d.u;
+    return {kC + d.radius * std::cos(d.angle) + (r - d.radius + 0.0055f * (1.0f - d.u)) * std::cos(a), std::min(y, kAway),
+            kC + d.radius * std::sin(d.angle) + 0.0055f * (1.0f - d.u) * std::sin(a)};
   }
   const float down = glm::smoothstep(0.0f, 0.4f, t), up = glm::smoothstep(2.3f, 3.3f, t), depth = glm::smoothstep(0.6f, 1.4f, t);
   // 底まで沈め、上下に往復しながら壁寄りを回して全体をかき混ぜる
   const float inY = glm::mix(kFloor + 0.032f, kFloor + 0.020f - 0.012f * std::cos(5.0f * t), depth);
-  return {kC + 0.019f * std::cos(3.5f * t), glm::mix(glm::mix(0.115f, inY, down), 0.115f, up), kC + 0.019f * std::sin(3.5f * t)};
+  return {kC + 0.0145f * std::cos(3.5f * t), glm::mix(glm::mix(kAway, inY, down), kAway, up), kC + 0.0145f * std::sin(3.5f * t)};
 }
 
 int main(int argc, char* argv[]) {
@@ -244,7 +279,7 @@ int main(int argc, char* argv[]) {
     crumb.M_friction     = a.friction;
     MaterialParams choco = presetMud(3e4f, 0.4f, 700.0f); // 泡立てたチョコ (ムース状): ミルクより軽いので上に層ができる
     choco.M_friction     = 0.01f;
-    choco.q_cohesion     = 25.0f;
+    choco.q_cohesion     = 35.0f; // ムースは上に絞ったホイップを支える程度の降伏応力を持つ
     choco.viscosity      = 1.5f;
     MaterialParams cream = presetMud(2e4f, 0.35f, 350.0f); // 降伏応力が高く形を保つ
     cream.M_friction     = 0.3f;
@@ -339,11 +374,14 @@ int main(int argc, char* argv[]) {
     std::printf("%d frames, %d blocks x %d substeps\n", frames, blocks, sub);
 
     FILE* log = std::fopen((dir + "/tool.txt").c_str(), "w");
+    std::mt19937 jitterRng(11); // 吐出する粒子を少しずらす (格子のまま出すと流れの表面に縞が出る)
+    std::uniform_real_distribution<float> jitter(-0.2f * sp, 0.2f * sp);
     const auto t0 = std::chrono::steady_clock::now();
     float t = 0.0f, travelled = 0.0f, angle = 0.0f;
     uint32_t poured = 0;
     bool active = false;
     std::vector<glm::vec4> mp[NMAT], mv[NMAT], np, nv;
+    const uint32_t initial = e.liveParticleCount(); // このショットで注いだ数はここからの増分
     const int settleFrames = int(std::round(sh->settle * a.fps)); // f < 0 は出力しない静定 (t も負)
     t                      = -float(settleFrames) * dtFrame;
     for(int f = -settleFrames; f <= frames; f++) {
@@ -352,7 +390,7 @@ int main(int argc, char* argv[]) {
           const float dt = dtFrame / blocks;
           const glm::vec3 h = toolAt(a.shot, t, surface), v = (toolAt(a.shot, t + dt, surface) - h) / dt;
           active = false;
-          if(sh->pour >= 0 && t > 0.1f && poured + disc.size() <= pourMax) {
+          if(sh->pour >= 0 && t > 0.1f && (sh->pour != CREAM || dollopAt(t).squeeze) && poured + disc.size() <= pourMax) {
             active = true;
             // 星形の口金は進みながら少し回す (筋がねじれて重なる)
             const float twist = sh->pour == CREAM ? 4.0f * t : 0.0f, ct = std::cos(twist), st = std::sin(twist);
@@ -361,11 +399,14 @@ int main(int argc, char* argv[]) {
             nv.clear();
             while(travelled >= sp && poured + disc.size() <= pourMax) {
               travelled -= sp;
+              // ホイップはひと絞りの終わりに口を細くして、先のとがった角にする
+              const float nozzle = sh->pour == CREAM ? sh->radius * glm::mix(1.0f, 0.3f, glm::smoothstep(0.45f, 0.85f, dollopAt(t).u)) : sh->radius;
               for(const auto& d : disc) {
-                np.emplace_back(h.x + ct * d.x - st * d.y, h.y - travelled, h.z + st * d.x + ct * d.y, Vp);
+                if(glm::length(d) > nozzle) continue;
+                np.emplace_back(h.x + ct * d.x - st * d.y + jitter(jitterRng), h.y - travelled + jitter(jitterRng), h.z + st * d.x + ct * d.y + jitter(jitterRng), Vp);
                 nv.emplace_back(0.0f, -sh->speed, 0.0f, asFloat(uint32_t(sh->pour)));
               }
-              poured += uint32_t(disc.size());
+              poured = e.liveParticleCount() - initial + uint32_t(np.size());
             }
             if(!np.empty()) e.appendParticles(np, nv);
           }
@@ -417,7 +458,7 @@ int main(int argc, char* argv[]) {
         vmax = std::max(vmax, s);
         ytop[m] = std::max(ytop[m], pos[i].y);
         ysum[m] += pos[i].y;
-        outside += std::hypot(pos[i].x - kC, pos[i].z - kC) > kR + 0.003f || pos[i].y < kFloor - 0.003f;
+        outside += std::hypot(pos[i].x - kC, pos[i].z - kC) > mugRadius(pos[i].y) + 0.003f || pos[i].y < kFloor - 0.003f;
       }
       char path[512];
       for(uint32_t m = 0; m < NMAT; m++) {

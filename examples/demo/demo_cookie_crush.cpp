@@ -1,5 +1,6 @@
 // ガラスの器に入れたクッキーサンドを乳棒で砕く (MLS-MPM + NACC)。SI 単位の実寸。
-// 出力: biscuit_*.nbp (割れていないビスケット) / broken_*.nbp (割れて粘着を失った粒子) / cream_*.nbp と pestle.txt (frame, 先端球の中心, 軸の向き)。
+// 出力: biscuit_*.nbp (割れていないビスケット) / broken_*.nbp (割れて粘着を失った粒子) / cream_*.nbp と、biscuit/broken と同じ順の
+// 色の濃淡 *.shade (粒子ごとに 1 バイト。焼きむらとチョコ片。初期位置から決めて粒子と一緒に動く。描画だけで使い、物性は変えない) と pestle.txt (frame, 先端球の中心, 軸の向き)。
 // 末尾の状態は crumbs.bin (demo_cookie_latte がマグへ移す欠片) に書く: u32 粒子数, f32 粒子間隔, 粒子ごとに f32×3 位置 + u32 材料番号。
 // 形状はすべて式で定義し、メッシュや画像は使わない。描画はライブラリの外で行う。
 #include "Collider.h"
@@ -47,7 +48,7 @@ static float bowlSdf(const glm::vec3& p) {
 struct Key { float t, x, y, z; };
 // 乳棒を器に入れ始める時刻 [s]。参照映像 (0 s = 1:00) は 1:02 は置いてあるだけで、1:04 には乳棒が器の底まで入っている
 static constexpr float kPestleStart = 2.1f;
-// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 底の近くを突きながら回る
+// 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 場所を変えながら突いて塊を割る
 static glm::vec3 pestleAt(float time) {
   const float lo = kFloor + kHeadR + 0.004f, hi = kFloor + 0.062f, away = kFloor + 0.13f; // away は積んだクッキーに触れない高さ
   const float t = time - kPestleStart - 0.2f;
@@ -59,9 +60,18 @@ static glm::vec3 pestleAt(float time) {
     {3.85f, 0.000f, 1, 0.000f},  {4.3f, 0.000f, 0, 0.000f},
   };
   constexpr int n = int(sizeof(keys) / sizeof(keys[0]));
-  if(t >= keys[n - 1].t) { // すり潰し
-    const float u = t - keys[n - 1].t, r = (0.016f + 0.008f * std::sin(3.0f * u)) * std::min(u / 0.3f, 1.0f), w = 4.0f;
-    return {kC + r * std::cos(w * u), lo + 0.016f * (1.0f - std::cos(9.0f * u)), kC + r * std::sin(w * u)}; // 上下に突きながら回す (こすり続けると欠片が壁に塗り付く)
+  if(t >= keys[n - 1].t) { // 仕上げ: 場所を変えながら突いて、残った大きな塊を割る (こすると欠片が壁に塗り付くので突くだけ)
+    constexpr float period = 0.42f;
+    const float u = t - keys[n - 1].t;
+    const int k   = int(u / period);
+    const float s = u / period - float(k);
+    auto spot = [](int i) { // 黄金角で器の底全体を順に突く
+      const float r = i < 0 ? 0.0f : 0.012f + 0.016f * float(i % 3) / 2.0f, a = 2.399963f * float(i);
+      return glm::vec2(kC + r * std::cos(a), kC + r * std::sin(a));
+    };
+    const glm::vec2 p = glm::mix(spot(k - 1), spot(k), glm::smoothstep(0.0f, 0.35f, s));
+    const float y = glm::mix(hi - 0.012f, lo, s < 0.35f ? 0.0f : std::pow(std::sin(3.14159f * (s - 0.35f) / 0.65f), 2.0f));
+    return {p.x, y, p.y};
   }
   int i = 0;
   while(t > keys[i + 1].t) i++;
@@ -110,6 +120,7 @@ int main(int argc, char* argv[]) {
 
     // ── クッキーサンド 4 個: ビスケット(4.5mm) + クリーム(3mm) + ビスケット ─────────
     std::vector<glm::vec4> pos, vel;
+    std::vector<uint8_t> shade;
     struct Cookie { glm::vec3 c; float tiltDeg; glm::vec3 axis; };
     const Cookie cookies[] = {
       {{-0.022f, 0.0140f, 0.004f}, -14.0f, {0, 0, 1}},
@@ -127,6 +138,11 @@ int main(int argc, char* argv[]) {
       while(int(seeds.size()) < nSeeds) {
         const glm::vec3 s((2 * U(rng) - 1) * Rc, (U(rng) - 0.5f) * H, (2 * U(rng) - 1) * Rc);
         if(std::hypot(s.x, s.z) < Rc) seeds.push_back(s);
+      }
+      std::vector<glm::vec3> chips; // チョコ片 (色だけ)
+      while(chips.size() < 26) {
+        const glm::vec3 s((2 * U(rng) - 1) * Rc, (U(rng) - 0.5f) * H, (2 * U(rng) - 1) * Rc);
+        if(std::hypot(s.x, s.z) < Rc) chips.push_back(s);
       }
       for(float ly = -0.5f * H + 0.5f * sp; ly < 0.5f * H; ly += sp)
         for(float lz = -Rc * 1.05f; lz < Rc * 1.05f; lz += sp)
@@ -148,6 +164,11 @@ int main(int argc, char* argv[]) {
             minSdf = std::min(minSdf, bowlSdf(w));
             pos.emplace_back(w, Vp);
             vel.emplace_back(0.0f, 0.0f, 0.0f, asFloat(id));
+            // 焼きむら: なめらかな波の重ね合わせ (0..160) と粒ごとのざらつき。チョコ片は 255
+            const float wave = std::sin(310.0f * l.x + 1.7f) * std::sin(270.0f * l.z) + std::sin(590.0f * (l.x + l.z)) * std::sin(430.0f * (l.x - l.z) + 700.0f * l.y);
+            bool chip = false;
+            for(const auto& s : chips) chip = chip || glm::distance(l, s) < 0.0021f;
+            shade.push_back(chip ? 255 : uint8_t(std::clamp(70.0f + 35.0f * wave + 50.0f * (U(rng) - 0.5f), 0.0f, 160.0f)));
           }
     }
     std::printf("particles %zu, min distance to bowl %.4f m\n", pos.size(), minSdf);
@@ -216,11 +237,13 @@ int main(int argc, char* argv[]) {
       ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), vel.size() * sizeof(glm::vec4));
       bp.clear(); bv.clear(); cp.clear(); cv.clear(); kp.clear(); kv.clear();
       float vmax = 0.0f;
+      std::vector<uint8_t> bs, ks;
       for(size_t i = 0; i < pos.size(); i++) {
         uint32_t id;
         std::memcpy(&id, &vel[i].w, 4);
         (isCream[i] ? cp : id == kCrumb ? kp : bp).push_back(pos[i]);
         (isCream[i] ? cv : id == kCrumb ? kv : bv).push_back(vel[i]);
+        if(!isCream[i]) (id == kCrumb ? ks : bs).push_back(shade[i]);
         vmax = std::max(vmax, glm::length(glm::vec3(vel[i])));
       }
       char path[512];
@@ -230,6 +253,13 @@ int main(int argc, char* argv[]) {
       writeNbp(path, kp, kv, glm::vec3(0.0f), glm::vec3(kDom), 1.0f);
       std::snprintf(path, sizeof path, "%s/cream_%05d.nbp", a.out.c_str(), f);
       writeNbp(path, cp, cv, glm::vec3(0.0f), glm::vec3(kDom), 1.0f);
+      for(const auto& [name, data] : {std::pair{"biscuit", &bs}, std::pair{"broken", &ks}}) {
+        std::snprintf(path, sizeof path, "%s/%s_%05d.shade", a.out.c_str(), name, f);
+        if(FILE* sf = std::fopen(path, "wb")) {
+          std::fwrite(data->data(), 1, data->size(), sf);
+          std::fclose(sf);
+        }
+      }
       const glm::vec3 h = pestleAt(t), ax = pestleAxis(h);
       std::fprintf(log, "%d %f %f %f %f %f %f\n", f, h.x, h.y, h.z, ax.x, ax.y, ax.z);
       std::fflush(log);

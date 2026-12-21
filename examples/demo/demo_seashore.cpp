@@ -47,7 +47,7 @@ static float smoothstep01(float t) {
 int main(int argc, char* argv[]) {
   auto a = argparse::parse<Args>(argc, argv);
   try {
-    const glm::vec3 DOMAIN(a.domain_x, a.domain_y, a.domain_z);
+    const glm::vec3 DOMAIN_SIZE(a.domain_x, a.domain_y, a.domain_z);
     const float d    = a.spacing;
     const float cell = 2.0f * d;
 
@@ -79,20 +79,20 @@ int main(int argc, char* argv[]) {
       std::mt19937 rng(1);
       std::uniform_real_distribution<float> J(-0.25f * d, 0.25f * d);
       const float Vp = d * d * d;
-      for(float z = 0.5f * d; z < DOMAIN.z; z += d)
-        for(float x = xStart; x < DOMAIN.x - cell; x += d)
+      for(float z = 0.5f * d; z < DOMAIN_SIZE.z; z += d)
+        for(float x = xStart; x < DOMAIN_SIZE.x - cell; x += d)
           for(float y = 0.5f * d; y < a.water; y += d) {
             const glm::vec3 p(x + J(rng), y + J(rng), z + J(rng));
             if(sdfAt(p) > 0.75f * d) pos.emplace_back(p, Vp);
           }
     }
     vel.assign(pos.size(), glm::vec4(0.0f));
-    std::printf("particles: %zu  cell %.3f  grid %ux%ux%u\n", pos.size(), cell, uint32_t(DOMAIN.x / cell), uint32_t(DOMAIN.y / cell), uint32_t(DOMAIN.z / cell));
+    std::printf("particles: %zu  cell %.3f  grid %ux%ux%u\n", pos.size(), cell, uint32_t(DOMAIN_SIZE.x / cell), uint32_t(DOMAIN_SIZE.y / cell), uint32_t(DOMAIN_SIZE.z / cell));
 
     HeadlessCtx ctx;
     ctx.init();
     FLIPEngine e;
-    e.domainSize          = DOMAIN;
+    e.domainSize          = DOMAIN_SIZE;
     e.cellSize            = cell;
     e.maxParticles        = uint32_t(pos.size() + pos.size() / 8); // 余裕 (パドルによる体積増は無いが粒子の押し出しで過密になっても落ちないように)
     e.maxDiffuseParticles = uint32_t(a.max_diffuse);
@@ -116,7 +116,7 @@ int main(int argc, char* argv[]) {
     fp.lifetimeMax = 3.5f;
     e.setFoamParams(fp);
 
-    const glm::vec3 paddleHalf(cell, DOMAIN.y * 0.5f, DOMAIN.z * 0.5f), paddleRest(restX, DOMAIN.y * 0.5f, DOMAIN.z * 0.5f);
+    const glm::vec3 paddleHalf(cell, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z * 0.5f), paddleRest(restX, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z * 0.5f);
     const uint32_t sdfIdx = e.uploadColliderMeshSDF(grid);
     auto setColliders = [&](float t) {
       const float ramp = smoothstep01(t / 2.0f); // 2 秒で立ち上げ
@@ -147,7 +147,7 @@ int main(int argc, char* argv[]) {
       ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), size_t(N) * sizeof(glm::vec4));
       char path[512];
       std::snprintf(path, sizeof path, "%s/frame_%05d.nbp", a.out.c_str(), f);
-      writeNbp(path, pos, vel, glm::vec3(0.0f), DOMAIN, 12.0f);
+      writeNbp(path, pos, vel, glm::vec3(0.0f), DOMAIN_SIZE, 12.0f);
       size_t nFoam = 0;
       if(M > 0) {
         ctx.readBuffer(e.getFoamPositionBuffer(), 0, fpos.data(), size_t(M) * sizeof(glm::vec4));
@@ -161,7 +161,7 @@ int main(int argc, char* argv[]) {
           }
         nFoam = lp.size();
         std::snprintf(path, sizeof path, "%s/foam_%05d.nbf", a.out.c_str(), f);
-        writeNbf(path, lp, lk, glm::vec3(0.0f), DOMAIN);
+        writeNbf(path, lp, lk, glm::vec3(0.0f), DOMAIN_SIZE);
       }
       std::printf("frame %d/%d  foam %zu  %.1fs elapsed\n", f, a.frames, nFoam, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
       std::fflush(stdout);

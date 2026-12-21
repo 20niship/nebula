@@ -31,13 +31,26 @@ def init_scene():
     sc = C.reset_scene((960, 540), samples=int(os.environ.get("SAMPLES", 96)))
     sc.render.image_settings.color_depth = "8"
     sc.view_settings.view_transform = "AgX"
-    sc.view_settings.look = "AgX - Medium High Contrast"
-    sc.view_settings.exposure = 0.25
+    sc.view_settings.exposure = 0.3
     sc.cycles.max_bounces, sc.cycles.transparent_max_bounces, sc.cycles.transmission_bounces = 12, 16, 12
     sc.world = bpy.data.worlds.new("w")
     sc.world.use_nodes = True
-    bg = sc.world.node_tree.nodes["Background"]
-    bg.inputs["Color"].default_value = (0.0055, 0.0055, 0.0058, 1)
+    # カメラから見える背景は暗いまま、ガラスの反射と屈折には明るい帯のある部屋が映るようにする (黒一色だとガラスが黒く硬く見える)
+    nt = sc.world.node_tree
+    bg = nt.nodes["Background"]
+    tex, sep, ramp, path, pick = (nt.nodes.new(t) for t in ("ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeValToRGB", "ShaderNodeLightPath", "ShaderNodeMix"))
+    nt.links.new(tex.outputs["Generated"], sep.inputs[0])
+    nt.links.new(sep.outputs["Z"], ramp.inputs["Fac"])
+    el = ramp.color_ramp.elements
+    while len(el) < 4:
+        el.new(1.0)
+    for e, (pos, v) in zip(el, ((0.0, 0.006), (0.08, 0.055), (0.35, 0.065), (1.0, 0.12))):
+        e.position, e.color = pos, (v, v, v * 1.04, 1)
+    pick.data_type = "RGBA"
+    nt.links.new(path.outputs["Is Camera Ray"], pick.inputs["Factor"])
+    nt.links.new(ramp.outputs["Color"], pick.inputs["A"])
+    pick.inputs["B"].default_value = (0.0055, 0.0055, 0.0058, 1)
+    nt.links.new(pick.outputs["Result"], bg.inputs["Color"])
     # (位置 (シミュ座標の器の中心からの相対), 大きさ (幅, 高さ), 出力 [W])。ガラスの輪郭は縦長の光の映り込みで出る
     for pos, size, power in (
         ((-0.35, 0.45, 0.30), (0.25, 0.25), 3.2),  # 主光源 (左上手前)
@@ -160,21 +173,24 @@ def pestle_mesh(head_r, shaft_r, shaft_l, mat):
 def coffee_beans(center, table, keep_out, seed=3, count=190, xmin=-0.24):
     """机に散らばる焙煎豆と砂糖の粒。keep_out = [(dx, dz, 半径)] は器と道具の場所。"""
     rng = random.Random(seed)
-    nu, nv = 40, 24
+    nu, nv = 48, 48
     V, F = [], []
     for j in range(nv + 1):
         t = math.pi * (j / nv - 0.5)
         for i in range(nu):
             p = 2 * math.pi * i / nu
-            x, y, z = 0.0062 * math.cos(t) * math.cos(p), 0.0032 * math.sin(t), 0.0046 * math.cos(t) * math.sin(p)
-            if y > 0:  # 上面の割れ目
-                y -= 0.0017 * math.exp(-(((z - 0.0005 * math.sin(x * 800)) / 0.0007) ** 2))
+            x, z = 0.0062 * math.cos(t) * math.cos(p), 0.0043 * math.cos(t) * math.sin(p)
+            y = 0.0026 * math.sin(t)
+            if y > 0:  # 平らな面: 高さを抑え、長軸に沿った細い S 字の溝を 1 本入れる
+                y = 0.0012 * (y / 0.0026) ** 0.35
+                g = (z - 0.00045 * math.sin(x * 750)) / 0.00042
+                y -= 0.0011 * math.exp(-g * g) * max(0.0, 1.0 - (x / 0.0058) ** 4)
             V.append((x, y, z))
     for j in range(nv):
         for i in range(nu):
             a, b, c, d = j * nu + i, j * nu + (i + 1) % nu, (j + 1) * nu + (i + 1) % nu, (j + 1) * nu + i
             F += [(a, c, b), (a, d, c)]
-    bean = _solid(C.mesh_object("bean", V, F, matte("bean", (0.028, 0.0105, 0.004), 0.3)))
+    bean = _solid(C.mesh_object("bean", V, F, matte("bean", (0.034, 0.013, 0.005), 0.42)))
     bean.hide_render = True
 
     def free(x, z):
@@ -188,8 +204,9 @@ def coffee_beans(center, table, keep_out, seed=3, count=190, xmin=-0.24):
             continue
         ob = bpy.data.objects.new("b", bean.data)
         bpy.context.collection.objects.link(ob)
-        ob.location = C.sim_to_blender((center[0] + x, table + 0.0031, center[1] + z))
-        ob.rotation_euler = (rng.uniform(-0.15, 0.15), math.pi * (rng.random() < 0.3), rng.uniform(0, 2 * math.pi))
+        flip = rng.random() < 0.3  # 裏返った豆は丸い背が上
+        ob.location = C.sim_to_blender((center[0] + x, table + (0.0013 if flip else 0.0024), center[1] + z))
+        ob.rotation_euler = (math.pi * flip + rng.uniform(-0.12, 0.12), rng.uniform(-0.12, 0.12), rng.uniform(0, 2 * math.pi))
         s = rng.uniform(0.85, 1.1)
         ob.scale = (s, s, s)
         n += 1
@@ -209,17 +226,33 @@ def coffee_beans(center, table, keep_out, seed=3, count=190, xmin=-0.24):
         ob.scale = (s, s, s)
 
 
+def backdrop(center, y):
+    """被写界深度でぼける奥の小物 (暗い棚・器・瓶) と、小さな暖色の灯り。"""
+    dark = matte("backdrop", (0.02, 0.013, 0.009), 0.35)
+    for dx, dz, prof in (
+        (-0.33, -0.75, [(0, 0), (0.055, 0), (0.062, 0.09), (0.05, 0.1), (0, 0.1)]),
+        (0.20, -0.95, [(0, 0), (0.04, 0), (0.04, 0.16), (0.016, 0.2), (0.016, 0.24), (0, 0.24)]),
+        (0.36, -0.7, [(0, 0), (0.03, 0), (0.075, 0.055), (0, 0.055)]),
+        (-0.08, -1.1, [(0, 0), (0.09, 0), (0.09, 0.07), (0, 0.075)]),
+    ):
+        _solid(revolve("prop", [(r, y + h) for r, h in prof], dark, origin=(center[0] + dx, 0, center[1] + dz), segs=48))
+    warm = C.material("lamp", (0, 0, 0, 1), 1.0, Emission_Color=(1.0, 0.55, 0.25, 1), Emission_Strength=1.0)
+    for dx, h, dz, r in ((-0.24, 0.17, -1.2, 0.018), (0.12, 0.23, -1.4, 0.012), (0.42, 0.13, -1.1, 0.01)):
+        _solid(revolve("lamp", [(r * math.cos(t), y + h + r * math.sin(t)) for t in np.linspace(-math.pi / 2, math.pi / 2, 9)], warm, origin=(center[0] + dx, 0, center[1] + dz), segs=24))
+
+
 def table(center, y):
-    m = C.material("table", (0.0065, 0.0065, 0.007, 1), 0.34, IOR=1.3)
+    m = C.material("table", (0.0028, 0.0028, 0.0031, 1), 0.27, IOR=1.12)
     C.box("table", (center[0], y - 0.005, center[1] - 0.6), (1.2, 0.005, 0.9), m)
 
 
-def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None):
+def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None, smooth=0, offset=0.0002):
     voxel, radius = (0.6 * spacing, 0.85 * spacing) if fine else (0.8 * spacing, 1.05 * spacing)  # 表面化の解像度と粒子半径
     """頂点だけの mesh に粒子位置を入れると、表面に変換して描くオブジェクト。
 
     wall = (cx, cz, 底の高さ, 口の高さ, 底の内半径, 口の内半径) を渡すと、壁から snap 以内の頂点を壁面へ寄せる。
     壁際の粒子の位置は格子の向きに依存して 0〜2 mm ばらつき (周方向に 4 回対称の周期)、そのままだと表面に縦筋が出るため。
+    offset は寄せる先の壁面からのずれ。液体を欠片より少し外に置くと、壁際で 2 つの面が重なって粒状にちらつくのを防げる。
     描画上の処理で、計算結果は変えない。
     """
     sc = bpy.context.scene
@@ -248,6 +281,14 @@ def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None):
     for a, b in ((inp, pts), (pts, vol), (vol, msh), (msh, smat)):
         ng.links.new(a.outputs[0], b.inputs[0])
     tail = smat
+    if smooth:  # 表面の頂点位置を近傍と平均して、ボクセルと粒子の格子による段差をならす (回数 = smooth)
+        blur, pos0, setpos = n.new("GeometryNodeBlurAttribute"), n.new("GeometryNodeInputPosition"), n.new("GeometryNodeSetPosition")
+        blur.data_type = "FLOAT_VECTOR"
+        blur.inputs["Iterations"].default_value = smooth
+        ng.links.new(pos0.outputs[0], blur.inputs["Value"])
+        ng.links.new(tail.outputs[0], setpos.inputs["Geometry"])
+        ng.links.new(blur.outputs["Value"], setpos.inputs["Position"])
+        tail = setpos
     if wall:
         cx, cz, floor, rim, r0, r1 = wall
         snap, move, pos = n.new("GeometryNodeSetPosition"), None, n.new("GeometryNodeInputPosition")
@@ -271,11 +312,11 @@ def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None):
         h = op("MINIMUM", op("MAXIMUM", op("DIVIDE", op("SUBTRACT", sep.outputs[2], floor), rim - floor), 0.0), 1.0)
         ri = op("ADD", r0, op("MULTIPLY", h, r1 - r0))
         near_wall = op("MULTIPLY", op("GREATER_THAN", r, op("SUBTRACT", ri, 0.0028)), op("LESS_THAN", sep.outputs[2], rim))
-        k = op("ADD", 1.0, op("MULTIPLY", near_wall, op("SUBTRACT", op("DIVIDE", op("ADD", ri, 0.0002), r), 1.0)))
+        k = op("ADD", 1.0, op("MULTIPLY", near_wall, op("SUBTRACT", op("DIVIDE", op("ADD", ri, offset), r), 1.0)))
         ng.links.new(op("ADD", cx, op("MULTIPLY", dx, k)), comb.inputs[0])
         ng.links.new(op("ADD", -cz, op("MULTIPLY", dy, k)), comb.inputs[1])
         ng.links.new(op("MAXIMUM", sep.outputs[2], floor - 0.0002), comb.inputs[2])
-        ng.links.new(smat.outputs[0], snap.inputs["Geometry"])
+        ng.links.new(tail.outputs[0], snap.inputs["Geometry"])
         ng.links.new(comb.outputs[0], snap.inputs["Position"])
         tail = snap
     if attr:  # 表面の頂点へ、一番近い粒子の属性を写す (粒子 → ボリュームの変換で属性は消えるため)

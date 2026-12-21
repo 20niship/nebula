@@ -29,6 +29,7 @@ for ob in sc.collection.all_objects:
     if ob.type == "LIGHT":
         ob.location += Vector(C.sim_to_blender((CX, 0.0, CZ)))
 M.table((CX, CZ), TABLE)
+M.backdrop((CX, CZ), TABLE)
 glass = M.glass("glass")
 
 # 色の濃淡は計算側が粒子ごとに書いた値 (*.shade: 0..160 = 焼きむら, 255 = チョコ片)

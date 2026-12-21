@@ -32,12 +32,13 @@ for ob in sc.collection.all_objects:
     if ob.type == "LIGHT":
         ob.location += Vector(C.sim_to_blender((CX, 0.0, CZ)))
 M.table((CX, CZ), TABLE)
+M.backdrop((CX, CZ), TABLE)
 glass = M.glass("glass")
 
 # マグ: 厚い底・口の丸み・内側の面を持つ回転体と、左の取っ手
 outer = [(0, TABLE + 0.0002), (RB + WALL - 0.002, TABLE + 0.0002), (RB + WALL, TABLE + 0.003)]
 outer += [(radius(y) + WALL, y) for y in np.linspace(FLOOR, RIM - 0.002, 12)]
-lip = [(RT + WALL - 0.0008, RIM + 0.0004), (RT + WALL / 2, RIM + 0.0012), (RT + 0.0008, RIM + 0.0004)]
+lip = [(RT + WALL * (0.5 + 0.5 * math.cos(t)), RIM - 0.0006 + 0.0016 * math.sin(t)) for t in np.linspace(0.25, math.pi - 0.25, 7)]
 inner = [(radius(y), y) for y in np.linspace(RIM - 0.002, FLOOR + 0.003, 12)] + [(RB - 0.002, FLOOR), (0, FLOOR)]
 M._solid(M.revolve("mug", outer + lip + inner, glass, origin=(CX, 0, CZ)))
 M.tube("handle", [(CX - radius(y) - WALL + 0.0015 - d, y, CZ) for d, y in ((0, 0.086), (0.016, 0.090), (0.027, 0.076), (0.022, 0.052), (0.009, 0.036), (0, 0.033))], 0.0048, glass)
@@ -54,15 +55,15 @@ M.coffee_beans((CX, CZ), TABLE, [(0.0, 0.0, 0.052), (-0.095, -0.05, 0.028), (-0.
 
 colors = {"crumb": (0.17, 0.085, 0.040), "filling": (0.045, 0.019, 0.01)}  # 濡れた欠片は乾いた状態より暗い
 wall = (CX, CZ, FLOOR, RIM, RB, RT)
-surfaces = {k: M.particle_surface(k, M.matte(k, c, 0.7, bump=0.0006), float(spacing), wall=wall) for k, c in colors.items()}
+surfaces = {k: M.particle_surface(k, M.matte(k, c, 0.7, bump=0.0006), float(spacing), wall=wall, offset=-0.0003) for k, c in colors.items()}
 # チョコは泡立てたもの (ムース状) として、細かい気泡の凹凸を描画で足す
-surfaces["choco"] = M.particle_surface("choco", M.matte("choco", (0.095, 0.031, 0.011), 0.6, bump=0.0005, bump_scale=1600.0), float(spacing), wall=wall)
+surfaces["choco"] = M.particle_surface("choco", M.matte("choco", (0.042, 0.012, 0.004), 0.65, bump=0.0005, bump_scale=1600.0), float(spacing), wall=wall, smooth=3)
 cream_mat = M.matte("cream", (0.86, 0.84, 0.79), 0.45, Subsurface_Weight=0.6, Subsurface_Scale=0.004)
-surfaces["cream"] = M.particle_surface("cream", cream_mat, float(spacing), fine=True, wall=wall)  # 角を残す
+surfaces["cream"] = M.particle_surface("cream", cream_mat, float(spacing), wall=wall, smooth=7)  # 筋の間の隙間を埋めて、段差をならす
 # ミルクの色は粒子の濃度 (欠片から溶け出した細かい粉) で白から薄茶色へ変える
-stops = [(0.0, (0.82, 0.80, 0.74)), (0.22, (0.70, 0.60, 0.51)), (0.52, (0.40, 0.255, 0.17)), (0.80, (0.22, 0.11, 0.06)), (1.0, (0.12, 0.052, 0.025))]
-milk_mat = M.ramp_material("milk", "conc", stops, rough=0.35, speckle=0.9, bump=0.0002, bump_scale=2200.0)
-surfaces["milk"] = M.particle_surface("milk", milk_mat, float(spacing), attr="conc", wall=wall)
+stops = [(0.0, (0.82, 0.80, 0.74)), (0.10, (0.64, 0.52, 0.42)), (0.30, (0.38, 0.25, 0.17)), (0.55, (0.20, 0.11, 0.063)), (0.80, (0.105, 0.048, 0.024)), (1.0, (0.052, 0.022, 0.010))]
+milk_mat = M.ramp_material("milk", "conc", stops, rough=0.35, speckle=1.3, bump=0.0002, bump_scale=2200.0)
+surfaces["milk"] = M.particle_surface("milk", milk_mat, float(spacing), attr="conc", wall=wall, smooth=3)
 
 steel = C.material("steel", (0.55, 0.56, 0.58, 1), 0.25, Metallic=1.0)
 # 撹拌中のフォーマー: 羽根は demo_cookie_latte.cpp の当たり判定と同じ 4 枚、その上は軸と本体
@@ -107,6 +108,6 @@ for target in targets:
     for ob in rest.children:
         ob.hide_render = shot == "froth"
     for ob in nozzle.children:
-        ob.hide_render = shot != "whip"
+        ob.hide_render = shot != "whip" or not int(active)  # 絞り終えた口金は画面から外す
     C.render_still(os.path.abspath(f"{out}/{shot}_{f:05d}.png"))
     print("rendered", target, flush=True)

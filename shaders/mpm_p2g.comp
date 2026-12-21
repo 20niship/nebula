@@ -46,6 +46,8 @@ void main() {
     vec3  vp = vec3(0.0);
     float mp = 0.0;
     ivec3 base = ivec3(0);
+    bool  solid = false; // 二相の固体 (別の格子へ書く。共有メモリの集約は使わない)
+    float conc  = 0.0;   // 流体の濃度 × 質量
 #ifndef NO_DEFORMATION
     mat3 Bp = mat3(0.0);
     float D_inv = 4.0 / (pc.cellSize * pc.cellSize);
@@ -68,6 +70,12 @@ void main() {
             mat_rho0 = pc.rho0;
         }
         mp = mat_rho0 * Vp;
+#ifndef NO_DEFORMATION
+        if (pc.phaseIdx != 0u) {
+            solid = (phaseWord(PHASE_MASK) & (1u << min(mat_pid, 31u))) != 0u;
+            if (!solid && phaseWord(PHASE_CONC) != 0u) conc = mp * readFloat(pc.alphaIdx, 2u * p);
+        }
+#endif
 
         // NO_DEFORMATION (FLIP) では F・応力・APIC の粒子バッファが存在しない
 #ifndef NO_DEFORMATION
@@ -128,6 +136,18 @@ void main() {
             vec3  momContrib  = w * mp * vp;
 #endif
 
+#ifndef NO_DEFORMATION
+            if (conc > 0.0) atomicAdd(buffers[phaseWord(PHASE_CONC)].data[mortonEncodeI(nijk)], encodeFixed(w * conc));
+            if (solid) {
+                uint nid  = mortonEncodeI(nijk);
+                uint mass = phaseWord(PHASE_MASS), mom = phaseWord(PHASE_MOM);
+                atomicAdd(buffers[mass].data[nid], encodeFixed(massContrib));
+                atomicAdd(buffers[mom].data[nid * 4u],      encodeFixed(momContrib.x));
+                atomicAdd(buffers[mom].data[nid * 4u + 1u], encodeFixed(momContrib.y));
+                atomicAdd(buffers[mom].data[nid * 4u + 2u], encodeFixed(momContrib.z));
+                continue;
+            }
+#endif
             if (useTile) {
                 ivec3 l = nijk - tmn;
                 uint li = uint(l.x) + uint(text.x) * (uint(l.y) + uint(text.y) * uint(l.z));

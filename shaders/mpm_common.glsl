@@ -37,7 +37,7 @@ layout(push_constant) uniform PC {
     uint  B0Idx;         // 96  B 列0 (xyz, APIC) + σ_xy (w)
     uint  B1Idx;         // 100 B 列1 (xyz, APIC) + σ_xz (w)
     uint  B2Idx;         // 104 B 列2 (xyz, APIC) + σ_yz (w)
-    uint  reserved144;   // 108 旧NanoVDB SDF境界条件用、未使用化(MESH_SDFに統一)
+    uint  phaseIdx;      // 108 二相の引数バッファ (PHASE_*)。0=無効
 
     vec3  worldMax;   // 112 ドメイン上限座標 [m] (= domainSize、下限は常に原点)
     uint  gridMomIdx; // 124
@@ -66,8 +66,22 @@ layout(push_constant) uniform PC {
 
     uint  gridLinear;        // 196 0=Morton、1=線形 (src/core/MPMSimPC.h 参照)
 
-    uint  alphaIdx;          // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷]
+    uint  alphaIdx;          // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷]。二相の流体粒子は [濃度, 0]
 } pc;
+
+// ── 二相 (固体と流体で別の速度場) の引数バッファ (MPMEngine::solidMask != 0 のとき) ──
+// pc.phaseIdx のバッファの語番号。固体の粒子は PHASE_MASS / PHASE_MOM の格子を使い、流体側とは抗力と浮力で結合する
+#define PHASE_MASS      0u // 固体の格子質量バッファ
+#define PHASE_MOM       1u // 固体の格子運動量/速度バッファ
+#define PHASE_MASK      2u // 固体とする material id のビットマスク
+#define PHASE_DRAG      3u // 抗力で相対速度が緩和する時定数 [s]
+#define PHASE_RHO_F     4u // 流体の密度 [kg/m^3]
+#define PHASE_RHO_S     5u // 固体の密度 [kg/m^3]
+#define PHASE_CONC      6u // 流体の濃度の格子バッファ (0=溶出なし)
+#define PHASE_DISSOLVE  7u // 固体に触れた流体の濃度が増える速さ [1/s]
+#define PHASE_DIFFUSE   8u // 濃度が拡散する速さ (格子平均へ寄せる率) [1/s]
+#define phaseWord(k)    buffers[pc.phaseIdx].data[(k)]
+#define phaseFloat(k)   uintBitsToFloat(buffers[pc.phaseIdx].data[(k)])
 
 // ── Buffer read/write マクロ ──────────────────────────────────────────────
 #define readVec4(bufIdx, i) vec4( \

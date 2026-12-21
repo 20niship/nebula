@@ -138,6 +138,21 @@ void main() {
     mat3  B_new = mat3(0.0);  // APIC アフィン B_p = Σ w * v_i ⊗ (x_i - x_p)
     uint  totalCells = pc.hashCells;
 
+    // 二相: 固体の粒子は固体の格子から速度を読む。流体の粒子は固体の体積と濃度も集める
+    uint massBuf = pc.gridMassIdx, momBuf = pc.gridMomIdx;
+    bool solid = false;
+    float solidAcc = 0.0, concAcc = 0.0;
+#ifndef NO_DEFORMATION
+    if (pc.phaseIdx != 0u) {
+        uint m = min(floatBitsToUint(readVec4(pc.velIdx, p).w), 31u);
+        solid  = (phaseWord(PHASE_MASK) & (1u << m)) != 0u;
+        if (solid) {
+            massBuf = phaseWord(PHASE_MASS);
+            momBuf  = phaseWord(PHASE_MOM);
+        }
+    }
+#endif
+
     for (int iz = 0; iz < 3; iz++)
     for (int iy = 0; iy < 3; iy++)
     for (int ix = 0; ix < 3; ix++) {
@@ -147,8 +162,12 @@ void main() {
 
         uint nid  = mortonEncodeI(nijk);
         // gridMassはGridUpdateが書き戻さないためP2G(scatter)の固定小数点atomicAdd出力のまま
-        float mass = decodeFixed(readUint(pc.gridMassIdx, nid));
-        if (mass < 1e-10) continue;
+        float mass = decodeFixed(readUint(massBuf, nid));
+        float massS = 0.0;
+#ifndef NO_DEFORMATION
+        if (pc.phaseIdx != 0u && !solid) massS = decodeFixed(readUint(phaseWord(PHASE_MASS), nid));
+#endif
+        if (mass < 1e-10 && massS < 1e-10) continue;
 
         vec3 xi = (vec3(nijk) + 0.5) * pc.cellSize;
         vec3 d = (xp - xi) / pc.cellSize;
@@ -161,7 +180,12 @@ void main() {
                        wx * bspline2g(d.y) * wz,
                        wx * wy * bspline2g(d.z)) / pc.cellSize;
 
-        vec3 vi = readVec4(pc.gridMomIdx, nid).xyz;
+        solidAcc += w * massS;
+        if (mass < 1e-10) continue;
+#ifndef NO_DEFORMATION
+        if (pc.phaseIdx != 0u && !solid && phaseWord(PHASE_CONC) != 0u) concAcc += w * decodeFixed(readUint(phaseWord(PHASE_CONC), nid));
+#endif
+        vec3 vi = readVec4(momBuf, nid).xyz;
         rhoAcc += w * mass;
         vpic  += w * vi;
 #ifndef NO_DEFORMATION
@@ -170,7 +194,7 @@ void main() {
         B_new += w * outerProduct(vi, xi - xp);
 #endif
         // FLIP: 後半バッファから物理前グリッド速度を収集 (push constant 分岐は uniform → 全スレッド同一)
-        if (pc.flip_ratio > 0.01) {
+        if (pc.flip_ratio > 0.01 && !solid) {
             vpic_old += w * readVec4(pc.gridMomIdx, nid + totalCells).xyz;
         }
     }
@@ -230,7 +254,20 @@ void main() {
         float J = determinant(F_new);
         // J は速度勾配の積分なので、粒子が FLIP 速度で動くと実際の密度からずれて粒子が潰れる。実密度 (格子質量の補間) が基準より高いときはそちらの J を使う
         float h3 = pc.cellSize * pc.cellSize * pc.cellSize;
-        float Jd = pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 2u]) * h3 / max(rhoAcc, 1e-12) : 1.0;
+        float rho0p = pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 2u]) : 0.0;
+        float Jd = pc.materialCount > 0u ? rho0p * h3 / max(rhoAcc, 1e-12) : 1.0;
+        if (pc.phaseIdx != 0u) {
+            // 固体が占める体積も詰まり具合に数える (流体は固体のすき間へ入る)
+            float phiS = solidAcc / (phaseFloat(PHASE_RHO_S) * h3);
+            Jd = 1.0 / max(rhoAcc / (rho0p * h3) + phiS, 1e-6);
+            if (phaseWord(PHASE_CONC) != 0u) {
+                // 固体の細かい成分が流体へ溶け出して広がる (粉の混ざったミルク)。濃度は粒子と一緒に流れる
+                float c = readFloat(pc.alphaIdx, 2u * p);
+                c = mix(c, concAcc / max(rhoAcc, 1e-12), min(phaseFloat(PHASE_DIFFUSE) * pc.dt, 1.0));
+                c += pc.dt * phaseFloat(PHASE_DISSOLVE) * clamp(phiS, 0.0, 1.0) * (1.0 - c);
+                writeFloat(pc.alphaIdx, 2u * p, clamp(c, 0.0, 1.0));
+            }
+        }
         // 密度ベース (MaterialParams::hardening > 0): 履歴の J を使わず現在の密度だけから圧力を決め、引張 (J > 1) は持たない。
         // 注いで攪拌するような大変形では J の積分誤差がすき間を押し広げたまま固定し、液面が平らにならない
         bool densityOnly = pc.materialCount > 0u && uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 10u]) > 0.0;
@@ -297,7 +334,7 @@ void main() {
     // ── 速度・位置更新 ───────────────────────────────────────────────────
 
     vec3 v_new;
-    if (pc.flip_ratio > 0.01) {
+    if (pc.flip_ratio > 0.01 && !solid) {
         // FLIP: v_p_old + (v_pic_new - v_pic_old) を PIC とブレンド
         // velWrd.xyz は前ステップ末尾で書いた v_p_old
         vec3 v_flip = velWrd.xyz + (vpic - vpic_old);

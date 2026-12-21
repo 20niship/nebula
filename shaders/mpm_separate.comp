@@ -6,8 +6,8 @@
 // MPM の粒子は格子より細かい偏りに力が働かないため、流体では筋状に寄り集まってすき間が残る。
 // 最小距離より近い粒子の組を位置だけ押し戻して解消する (速度は変えない。FLIP の particle push-apart と同じ考え方)。
 // MPMSimPC のうちこのシェーダで使わないフィールドを引数に流用する:
-//   reserved144 = 作業バッファ, p0_mcc = 最小距離, forceCount = パス, plasticModel = 対象の material id のビットマスク,
-//   colliderForceIdx = 確保した粒子数の上限
+//   phaseIdx = 作業バッファ, p0_mcc = 最小距離, forceCount = パス, plasticModel = 対象の material id のビットマスク,
+//   colliderForceIdx = 確保した粒子数の上限, sortBuckets = 二相の固体の material ビットマスク (違う相の組は押し合わない)
 // 作業バッファ: [0,H)=バケットの粒子数, [H,9H)=粒子番号, 続く 4N = 移動量 (H = 粒子数の上限以上の 2 のべき乗)
 
 layout(local_size_x = 256) in;
@@ -28,20 +28,21 @@ void main() {
   const float d0 = pc.p0_mcc;
 
   if(pc.forceCount == 0u) { // バケットを空にする
-    if(i < H) buffers[pc.reserved144].data[i] = 0u;
+    if(i < H) buffers[pc.phaseIdx].data[i] = 0u;
     return;
   }
   if(i >= pc.particleCount) return;
   const vec3 xp = readVec4(pc.posIdx, i).xyz;
   const uint mat = min(floatBitsToUint(readVec4(pc.velIdx, i).w), 31u);
   const bool active_ = (pc.plasticModel & (1u << mat)) != 0u;
+  const bool solid   = (pc.sortBuckets & (1u << mat)) != 0u;
   const ivec3 c = ivec3(floor(xp / d0));
 
   if(pc.forceCount == 1u) { // 登録
     if(!active_) return;
     const uint b    = bucketOf(c, H);
-    const uint slot = atomicAdd(buffers[pc.reserved144].data[b], 1u);
-    if(slot < CAP) buffers[pc.reserved144].data[H + b * CAP + slot] = i;
+    const uint slot = atomicAdd(buffers[pc.phaseIdx].data[b], 1u);
+    if(slot < CAP) buffers[pc.phaseIdx].data[H + b * CAP + slot] = i;
   } else if(pc.forceCount == 2u) { // 重なりから移動量を求める (Jacobi)
     vec3 dx = vec3(0.0);
     if(active_) {
@@ -55,10 +56,12 @@ void main() {
             for(int k = 0; k < nSeen; k++) dup = dup || seen[k] == b;
             if(dup) continue;
             seen[nSeen++] = b;
-            const uint n = min(buffers[pc.reserved144].data[b], CAP);
+            const uint n = min(buffers[pc.phaseIdx].data[b], CAP);
             for(uint k = 0u; k < n; k++) {
-              const uint j = buffers[pc.reserved144].data[H + b * CAP + k];
+              const uint j = buffers[pc.phaseIdx].data[H + b * CAP + k];
               if(j == i) continue;
+              const uint matJ = min(floatBitsToUint(readVec4(pc.velIdx, j).w), 31u);
+              if(((pc.sortBuckets & (1u << matJ)) != 0u) != solid) continue;
               vec3 r        = xp - readVec4(pc.posIdx, j).xyz;
               const float d = length(r);
               if(d >= d0) continue;
@@ -75,9 +78,9 @@ void main() {
       const float len = length(dx);
       if(len > 0.25 * d0) dx *= 0.25 * d0 / len; // 1 回の移動量を制限する
     }
-    writeVec4(pc.reserved144, deltaBase / 4u + i, vec4(dx, 0.0));
+    writeVec4(pc.phaseIdx, deltaBase / 4u + i, vec4(dx, 0.0));
   } else { // 適用
-    const vec3 x = xp + readVec4(pc.reserved144, deltaBase / 4u + i).xyz;
+    const vec3 x = xp + readVec4(pc.phaseIdx, deltaBase / 4u + i).xyz;
     writeVec4(pc.posIdx, i, vec4(x, readVec4(pc.posIdx, i).w));
   }
 }

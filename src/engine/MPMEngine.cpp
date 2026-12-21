@@ -1,11 +1,28 @@
 #include "MPMEngine.h"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 // F0-2: xyz = 変形勾配 F の列, w = 対角応力 (σ_xx / σ_yy / σ_zz)
 // B0-2: xyz = APIC アフィン行列 B の列, w = 非対角応力 (σ_xy / σ_xz / σ_yz)
 void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
+  if(solidMask != 0u) {
+    // 固体側の格子と、引数 (mpm_common.glsl の PHASE_*)
+    const uint32_t NC = pc_.hashCells;
+    uint32_t words[16] = {};
+    words[0]           = attrBuf_.addAttribute("solidMass", sizeof(float), NC);
+    words[1]           = attrBuf_.addAttribute("solidMom", sizeof(glm::vec4), NC);
+    words[2]           = solidMask;
+    std::memcpy(&words[3], &dragTime, 4);
+    std::memcpy(&words[4], &phaseFluidRho, 4);
+    std::memcpy(&words[5], &phaseSolidRho, 4);
+    words[6] = dissolveRate > 0.0f || diffuseRate > 0.0f ? attrBuf_.addAttribute("gridConc", sizeof(float), NC) : 0u;
+    std::memcpy(&words[7], &dissolveRate, 4);
+    std::memcpy(&words[8], &diffuseRate, 4);
+    phaseIdx_ = attrBuf_.addAttribute("phase", sizeof(uint32_t), 16);
+    attrBuf_.upload("phase", words, sizeof(words), cmdPool_, queue_);
+  }
   pc_.F0Idx       = attrBuf_.addAttribute("F0", sizeof(glm::vec4), N);
   pc_.F1Idx       = attrBuf_.addAttribute("F1", sizeof(glm::vec4), N);
   pc_.F2Idx       = attrBuf_.addAttribute("F2", sizeof(glm::vec4), N);
@@ -23,10 +40,19 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
   }
 }
 
+void MPMEngine::setConcentration(const std::vector<float>& conc) {
+  if(conc.empty()) return;
+  std::vector<float> v(2 * conc.size(), 0.0f);
+  for(size_t i = 0; i < conc.size(); i++) v[2 * i] = conc[i];
+  attrBuf_.uploadAt("alpha", v.data(), VkDeviceSize(v.size()) * sizeof(float), 0, cmdPool_, queue_);
+}
+
 void MPMEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
   if(separation <= 0.0f || nParticles_ == 0 || ++substepCount_ % uint32_t(std::max(1, separationInterval)) != 0) return;
   MPMSimPC s         = pc;
-  s.reserved144      = separateIdx_;
+  s.phaseIdx         = separateIdx_;
+  s.sortIdx          = 0;
+  s.sortBuckets      = solidMask;
   s.p0_mcc           = separation;
   s.plasticModel     = separationMask;
   s.colliderForceIdx = maxParticles_;
@@ -99,4 +125,5 @@ void MPMEngine::fillPC(MPMSimPC& pc) const {
   pc.q_cohesion   = q_cohesion;
   pc.q_max        = q_max;
   pc.plasticModel = plasticModel;
+  pc.phaseIdx     = phaseIdx_;
 }

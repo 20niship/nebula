@@ -37,7 +37,7 @@ struct MPMSimPC {
   uint32_t B0Idx;         // 96  APIC B行列 列0 (xyz) + σ_xy (w)
   uint32_t B1Idx;         // 100 APIC B行列 列1 (xyz) + σ_xz (w)
   uint32_t B2Idx;         // 104 APIC B行列 列2 (xyz) + σ_yz (w)
-  uint32_t reserved144;   // 108 旧NanoVDB SDF境界条件用(mpm_nanovdb_bc.comp削除に伴い未使用化、colliderIdx/MESH_SDFに統一)
+  uint32_t phaseIdx;      // 108 二相 (固体と流体で別の速度場) の引数バッファ。0=無効 (MPM のみ、並びは mpm_common.glsl の PHASE_*)
 
   // ── ワールド上限境界 + 直後1個のスカラーで16byte境界を維持 ──────────────
   glm::vec3 worldMax;  // 112 ドメイン上限座標 [m] (= domainSize、下限は常に原点)

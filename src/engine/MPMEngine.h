@@ -20,6 +20,19 @@ public:
   int separationInterval  = 4;
   uint32_t separationMask = ~0u; // 対象の material id (ビット)
 
+  // 二相 (solidMask=0 で無効)。solidMask の material は別の速度場を持ち、残り (流体) とは抗力と浮力で結合する。
+  // 単一の速度場では同じセルの固体と流体が相対運動できず、混ざらない・沈まない・浮かない。init() 前に設定する
+  uint32_t solidMask    = 0;
+  float dragTime        = 0.05f;   // 相対速度が緩和する時定数 [s] (粒が大きいほど長い)
+  float phaseFluidRho   = 1000.0f; // 流体の密度 [kg/m^3]
+  float phaseSolidRho   = 1000.0f; // 固体の密度 [kg/m^3]
+  float dissolveRate    = 0.0f;    // 固体に触れた流体の濃度が増える速さ [1/s] (dissolveRate か diffuseRate が正なら濃度を持つ)
+  float diffuseRate     = 0.0f;    // 濃度が拡散する速さ [1/s]。濃度は NACC の状態 (alpha) と同じ領域を使うので、NACC を流体側の材料にする場合は併用できない
+  // 流体の濃度 (0..1) は粒子ごとの float2 の第 1 成分 (NACC の履歴と同じバッファ。流体は NACC を使わない)
+  VkBuffer getConcentrationBuffer() const { return attrBuf_.getBuffer("alpha"); }
+  // 粒子 [0, conc.size()) の濃度を設定する (前の計算の続きから始めるとき。appendParticles の後に呼ぶ)
+  void setConcentration(const std::vector<float>& conc);
+
 protected:
   uint32_t defaultSeedCount(const glm::uvec3& gr) const override { return gr.x * gr.y * gr.z; }
   void allocParticleExtras(uint32_t N, const glm::uvec3& gr) override;
@@ -35,4 +48,5 @@ private:
   uint32_t separateIdx_     = 0;
   uint32_t separateBuckets_ = 0;
   uint32_t substepCount_    = 0;
+  uint32_t phaseIdx_        = 0;
 };

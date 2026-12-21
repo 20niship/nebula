@@ -231,7 +231,10 @@ void main() {
         // J は速度勾配の積分なので、粒子が FLIP 速度で動くと実際の密度からずれて粒子が潰れる。実密度 (格子質量の補間) が基準より高いときはそちらの J を使う
         float h3 = pc.cellSize * pc.cellSize * pc.cellSize;
         float Jd = pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 2u]) * h3 / max(rhoAcc, 1e-12) : 1.0;
-        J       = max(min(J, max(Jd, 0.8)), 1e-4);
+        // 密度ベース (MaterialParams::hardening > 0): 履歴の J を使わず現在の密度だけから圧力を決め、引張 (J > 1) は持たない。
+        // 注いで攪拌するような大変形では J の積分誤差がすき間を押し広げたまま固定し、液面が平らにならない
+        bool densityOnly = pc.materialCount > 0u && uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 10u]) > 0.0;
+        J       = densityOnly ? clamp(Jd, 0.8, 1.0) : max(min(J, max(Jd, 0.8)), 1e-4);
         F_new   = pow(J, 1.0 / 3.0) * mat3(1.0);
         tau_new = fluidStressJ(J, mat_bulkK);
     } else if (mat_model == MAT_VON_MISES) {

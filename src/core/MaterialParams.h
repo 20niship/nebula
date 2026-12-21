@@ -29,7 +29,7 @@ struct MaterialParams {
 
   float fluidGamma; // 32 流体 EOS 指数 γ（Tait）
   float viscosity;  // 36 粘性係数（流体/泥）
-  float hardening;  // 40 塑性硬化係数
+  float hardening;  // 40 塑性硬化係数。流体では >0 で体積比を現在の密度だけから求める (引張なし・J の履歴なし)
   float xi;         // 44 MCC 軟化パラメータ
 
   uint32_t breakMaterial; // 48 破砕先の材料スロット+1 (0=遷移なし)。DRUCKER_PRAGER が降伏した粒子の material id をこのスロットへ書き換える (粘着力の低い材料を指せば、壊れた粒子が粘着を失う)

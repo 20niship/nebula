@@ -1090,3 +1090,35 @@ TEST_CASE("MPM GPU - 10-1: active grid box + P2G tile aggregation + particle ord
     CHECK(minY < 1.0f);
   }
 }
+
+// ── 粒子の離散化 (MPMEngine::separation) ─────────────────────────────────────
+TEST_CASE("MPM Separation - 近すぎる粒子の組は最小距離まで離れ、対象外の材料は動かない") {
+  HeadlessCtx ctx;
+  ctx.init();
+  MPMEngine e;
+  e.domainSize         = glm::vec3(4.0f);
+  e.cellSize           = 0.25f;
+  e.maxParticles       = 4;
+  e.separation         = 0.1f;
+  e.separationInterval = 1;
+  e.separationMask     = 1u; // material 0 だけ
+  e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  e.numSubsteps = 20;
+
+  float other;
+  const uint32_t id = 1;
+  std::memcpy(&other, &id, 4);
+  const float Vp = 1e-3f;
+  e.appendParticles({{2.0f, 2.0f, 2.0f, Vp}, {2.02f, 2.0f, 2.0f, Vp}, {1.0f, 2.0f, 2.0f, Vp}, {1.02f, 2.0f, 2.0f, Vp}},
+                    {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, other}, {0, 0, 0, other}});
+  VkCommandBuffer cmd = ctx.beginCmd();
+  e.step(cmd, 1e-3f);
+  ctx.submitCmd(cmd);
+
+  std::vector<glm::vec4> pos(4);
+  ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), sizeof(glm::vec4) * 4);
+  CHECK(glm::distance(glm::vec3(pos[0]), glm::vec3(pos[1])) == doctest::Approx(0.1f).epsilon(0.02));
+  CHECK(glm::distance(glm::vec3(pos[2]), glm::vec3(pos[3])) == doctest::Approx(0.02f).epsilon(0.02));
+  e.cleanup();
+  ctx.cleanup();
+}

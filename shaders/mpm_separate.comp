@@ -1,0 +1,83 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "mpm_common.glsl"
+
+// 粒子の離散化 (MPM の任意の後処理、MPMEngine::separation > 0 のとき)
+// MPM の粒子は格子より細かい偏りに力が働かないため、流体では筋状に寄り集まってすき間が残る。
+// 最小距離より近い粒子の組を位置だけ押し戻して解消する (速度は変えない。FLIP の particle push-apart と同じ考え方)。
+// MPMSimPC のうちこのシェーダで使わないフィールドを引数に流用する:
+//   reserved144 = 作業バッファ, p0_mcc = 最小距離, forceCount = パス, plasticModel = 対象の material id のビットマスク,
+//   colliderForceIdx = 確保した粒子数の上限
+// 作業バッファ: [0,H)=バケットの粒子数, [H,9H)=粒子番号, 続く 4N = 移動量 (H = 粒子数の上限以上の 2 のべき乗)
+
+layout(local_size_x = 256) in;
+
+#define CAP 8u
+
+uint bucketCount() {
+  uint h = 1024u;
+  while(h < pc.colliderForceIdx) h <<= 1u;
+  return h;
+}
+uint bucketOf(ivec3 c, uint H) { return ((uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u)) & (H - 1u); }
+
+void main() {
+  const uint i = gl_GlobalInvocationID.x;
+  const uint H = bucketCount();
+  const uint deltaBase = H * (1u + CAP);
+  const float d0 = pc.p0_mcc;
+
+  if(pc.forceCount == 0u) { // バケットを空にする
+    if(i < H) buffers[pc.reserved144].data[i] = 0u;
+    return;
+  }
+  if(i >= pc.particleCount) return;
+  const vec3 xp = readVec4(pc.posIdx, i).xyz;
+  const uint mat = min(floatBitsToUint(readVec4(pc.velIdx, i).w), 31u);
+  const bool active_ = (pc.plasticModel & (1u << mat)) != 0u;
+  const ivec3 c = ivec3(floor(xp / d0));
+
+  if(pc.forceCount == 1u) { // 登録
+    if(!active_) return;
+    const uint b    = bucketOf(c, H);
+    const uint slot = atomicAdd(buffers[pc.reserved144].data[b], 1u);
+    if(slot < CAP) buffers[pc.reserved144].data[H + b * CAP + slot] = i;
+  } else if(pc.forceCount == 2u) { // 重なりから移動量を求める (Jacobi)
+    vec3 dx = vec3(0.0);
+    if(active_) {
+      uint seen[27];
+      int nSeen = 0;
+      for(int z = -1; z <= 1; z++)
+        for(int y = -1; y <= 1; y++)
+          for(int x = -1; x <= 1; x++) {
+            const uint b = bucketOf(c + ivec3(x, y, z), H);
+            bool dup = false; // ハッシュの衝突で同じバケットを二度数えない
+            for(int k = 0; k < nSeen; k++) dup = dup || seen[k] == b;
+            if(dup) continue;
+            seen[nSeen++] = b;
+            const uint n = min(buffers[pc.reserved144].data[b], CAP);
+            for(uint k = 0u; k < n; k++) {
+              const uint j = buffers[pc.reserved144].data[H + b * CAP + k];
+              if(j == i) continue;
+              vec3 r        = xp - readVec4(pc.posIdx, j).xyz;
+              const float d = length(r);
+              if(d >= d0) continue;
+              if(d < 1e-3 * d0) { // 完全に重なった組は番号から決めた向きへ逆方向に離す
+                const uint lo = min(i, j), hi = max(i, j);
+                const float a = float((lo * 2654435761u + hi) & 1023u) * 0.006136, h = float((hi * 2246822519u + lo) & 1023u) / 511.5 - 1.0;
+                r = vec3(cos(a) * sqrt(max(1.0 - h * h, 0.0)), h, sin(a) * sqrt(max(1.0 - h * h, 0.0))) * (i < j ? 1.0 : -1.0);
+              } else {
+                r /= d;
+              }
+              dx += 0.5 * (d0 - d) * r;
+            }
+          }
+      const float len = length(dx);
+      if(len > 0.25 * d0) dx *= 0.25 * d0 / len; // 1 回の移動量を制限する
+    }
+    writeVec4(pc.reserved144, deltaBase / 4u + i, vec4(dx, 0.0));
+  } else { // 適用
+    const vec3 x = xp + readVec4(pc.reserved144, deltaBase / 4u + i).xyz;
+    writeVec4(pc.posIdx, i, vec4(x, readVec4(pc.posIdx, i).w));
+  }
+}

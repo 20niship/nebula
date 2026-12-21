@@ -15,6 +15,30 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
   pc_.alphaIdx    = attrBuf_.addAttribute("alpha", 2 * sizeof(float), N);
   pc_.mu_lame     = E / (2.0f * (1.0f + nu));
   pc_.lambda_lame = E * nu / ((1.0f + nu) * (1.0f - 2.0f * nu));
+  if(separation > 0.0f) {
+    // [0,H)=バケットの粒子数, [H,9H)=粒子番号 (1 バケット 8 個), 続く 4N = 移動量 (mpm_separate.comp と同じ並び)
+    separateBuckets_ = 1024u;
+    while(separateBuckets_ < N) separateBuckets_ <<= 1u;
+    separateIdx_ = attrBuf_.addAttribute("separate", sizeof(uint32_t), separateBuckets_ * 9u + 4u * N);
+  }
+}
+
+void MPMEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
+  if(separation <= 0.0f || nParticles_ == 0 || ++substepCount_ % uint32_t(std::max(1, separationInterval)) != 0) return;
+  MPMSimPC s         = pc;
+  s.reserved144      = separateIdx_;
+  s.p0_mcc           = separation;
+  s.plasticModel     = separationMask;
+  s.colliderForceIdx = maxParticles_;
+  for(uint32_t pass = 0; pass < 4; pass++) {
+    s.forceCount = pass;
+    dispatchMPM(cmd, kSeparate_, s, pass == 0 ? separateBuckets_ : nParticles_);
+    computeBarrier(cmd);
+  }
+}
+
+void MPMEngine::cleanupDerived() {
+  if(separation > 0.0f) kSeparate_.cleanup();
 }
 
 MaterialParams MPMEngine::defaultMaterial() const {
@@ -27,7 +51,8 @@ MaterialParams MPMEngine::defaultMaterial() const {
 }
 
 // maxParticles 未指定のとき、ドメイン中央付近に gridRes 解像度のブロックをシードする
-void MPMEngine::onInitParticles(const std::string&) {
+void MPMEngine::onInitParticles(const std::string& shaderDir) {
+  if(separation > 0.0f) kSeparate_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_separate.comp.spv");
   if(nParticles_ == 0) return;
   const glm::uvec3 gr   = pc_.gridRes;
   const float blockFrac = 0.40f;

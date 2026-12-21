@@ -91,6 +91,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/mpm_p2g.comp
     ${SHADER_SRC_DIR}/mpm_grid_update.comp
     ${SHADER_SRC_DIR}/mpm_g2p.comp
+    ${SHADER_SRC_DIR}/mpm_separate.comp
     # ── FLIP (圧力投影 + 泡) シェーダー ───────────────────────────────────
     ${SHADER_SRC_DIR}/flip_classify.comp
     ${SHADER_SRC_DIR}/flip_divergence.comp

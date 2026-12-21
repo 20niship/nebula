@@ -9,6 +9,7 @@
 #include "Force.h"
 #include "MaterialParams.h"
 #include "NbpDump.h"
+#include "engine/FragmentSolver.h"
 #include "engine/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 
@@ -32,6 +33,7 @@ struct Args : public argparse::Args {
   float& solidRho     = kwarg("crumb-rho", "crumb density [kg/m^3] (0 = shot default)").set_default(0.0f);
   float& friction     = kwarg("crumb-M", "crumb Drucker-Prager friction M").set_default(0.7f);
   float& cohesion     = kwarg("crumb-cohesion", "crumb cohesion [Pa]").set_default(30.0f);
+  float& spray        = kwarg("spray", "milk shot: amount of secondary splash droplets and crumb bits (0 = off)").set_default(1.0f);
   float& separation   = kwarg("separation", "minimum liquid particle distance in units of spacing (0 = off)").set_default(0.8f);
 };
 
@@ -68,6 +70,9 @@ static uint32_t asUint(float f) {
 struct Crumbs {
   std::vector<glm::vec3> pos;
   std::vector<uint32_t> mat;
+  // 塊のまま移した場合のみ: 粒子の塊番号と、欠片ごとの「砕きの初期座標 → マグ内の座標」の剛体変換 (描画が欠片の形を置くのに使う)
+  std::vector<uint32_t> body;
+  std::vector<float> pieces; // 欠片ごとに qw qx qy qz tx ty tz detached 塊番号 (粒子が無い欠片は -1)
 };
 static Crumbs loadCrumbs(const std::string& dir, float sp) {
   const std::string path = dir + "/crumbs.bin";
@@ -204,6 +209,163 @@ static Crumbs loadCrumbs(const std::string& dir, float sp) {
   return out;
 }
 
+// 剛体で砕いた欠片 (pieces.bin) を、塊のまま剛体としてマグに落とす。粒子間隔が砕きと同じときだけ使える。
+// 塊の形は保たれ、位置と向きは FragmentSolver の落下と接触で決まる
+static Crumbs dropPieces(const std::string& dir, float sp) {
+  const std::string path = dir + "/crumbs.bin", pieces = dir + "/pieces.bin";
+  auto open = [](const std::string& p) {
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if(!f) throw std::runtime_error("cannot read " + p);
+    return f;
+  };
+  FILE* f = open(path);
+  uint32_t n = 0, np = 0;
+  float src = 0.0f;
+  if(std::fread(&n, 4, 1, f) != 1 || std::fread(&src, 4, 1, f) != 1) throw std::runtime_error("cannot read " + path);
+  if(std::fabs(src - sp) > 1e-6f) {
+    std::fclose(f);
+    return {};
+  }
+  std::vector<glm::vec3> p(n);
+  std::vector<uint32_t> m(n), piece(n), body(n);
+  for(uint32_t i = 0; i < n; i++)
+    if(std::fread(&p[i], 4, 3, f) != 3 || std::fread(&m[i], 4, 1, f) != 1) throw std::runtime_error("truncated " + path);
+  std::fclose(f);
+  f = open(pieces);
+  if(std::fread(&np, 4, 1, f) != 1 || np != n || std::fread(piece.data(), 4, n, f) != n || std::fread(body.data(), 4, n, f) != n) throw std::runtime_error("truncated " + pieces);
+  std::fclose(f);
+  // 砕きの最後の欠片の姿勢
+  std::vector<float> last;
+  std::vector<std::string> frames;
+  for(const auto& e : std::filesystem::directory_iterator(dir))
+    if(e.path().filename().string().rfind("frags_", 0) == 0) frames.push_back(e.path().string());
+  std::sort(frames.begin(), frames.end());
+  if(frames.empty()) throw std::runtime_error("no frags_*.bin in " + dir);
+  f = open(frames.back());
+  for(float v; std::fread(&v, 4, 1, f) == 1;) last.push_back(v);
+  std::fclose(f);
+
+  std::map<uint32_t, std::vector<uint32_t>> groups;
+  for(uint32_t i = 0; i < n; i++) groups[body[i]].push_back(i);
+  std::vector<std::vector<uint32_t>> order;
+  for(auto& [k, g] : groups) order.push_back(std::move(g));
+  std::stable_sort(order.begin(), order.end(), [](const auto& x, const auto& y) { return x.size() > y.size(); });
+
+  constexpr float hs = 0.0015f; // 接触用の球の間隔
+  FragmentSolver s;
+  s.boundary = [](const glm::vec3& q) { return mugSdf(q); };
+  s.friction = 0.6f;
+  s.maxSpeed = 0.6f;
+  s.airDrag  = 2.0f;
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> U(0.0f, 1.0f);
+  std::set<std::array<int, 3>> occupied;
+  auto key = [&](const glm::vec3& q) { return std::array<int, 3>{int(std::floor(q.x / hs)), int(std::floor(q.y / hs)), int(std::floor(q.z / hs))}; };
+  struct Placed { glm::quat q; glm::vec3 t; const std::vector<uint32_t>* g; };
+  std::vector<Placed> placed;
+  for(const auto& g : order) {
+    glm::vec3 center(0.0f);
+    for(uint32_t i : g) center += p[i] / float(g.size());
+    std::map<std::array<int, 3>, glm::vec3> balls; // 間隔 hs の格子で間引いた球
+    for(uint32_t i : g) balls.try_emplace(key(p[i]), p[i] - center);
+    const float tilt = (U(rng) - 0.5f) * (g.size() > 500 ? 1.2f : 3.0f), az = 6.2832f * U(rng);
+    const glm::quat q = glm::angleAxis(6.2832f * U(rng), glm::vec3(0, 1, 0)) * glm::angleAxis(tilt, glm::vec3(std::cos(az), 0, std::sin(az)));
+    float ext = 0.0f, low = 0.0f;
+    std::vector<glm::vec3> pts;
+    for(const auto& [c, w] : balls) {
+      pts.push_back(q * w);
+      ext = std::max(ext, std::hypot(pts.back().x, pts.back().z));
+      low = std::min(low, pts.back().y);
+    }
+    // ランダムな水平位置をいくつか試し、ほかの塊と重ならない一番低い所に置いてから落とす
+    const float reach = std::max(0.0f, kRBot - ext - hs);
+    glm::vec3 best(kC, 1e9f, kC);
+    for(int trial = 0; trial < 24; trial++) {
+      const float rr = reach * std::sqrt(U(rng)), a = 6.2832f * U(rng);
+      glm::vec3 o(kC + rr * std::cos(a), kFloor + hs - low, kC + rr * std::sin(a));
+      for(; o.y < std::min(best.y, kDom - 0.03f); o.y += hs) {
+        bool free = true;
+        for(const auto& w : pts)
+          if(occupied.count(key(o + w))) { free = false; break; }
+        if(free) break;
+      }
+      if(o.y < best.y) best = o;
+    }
+    for(auto& w : pts) w += best, occupied.insert(key(w));
+    s.addFragment(pts, 0.5f * hs, 850.0f * float(g.size()) * sp * sp * sp / float(pts.size()));
+    placed.push_back({q, best - q * center, &g});
+  }
+  constexpr float dt = 5e-5f;
+  for(int i = 0; i < int(1.5f / dt); i++) s.step(dt, {});
+
+  Crumbs out;
+  out.pieces.assign(last.size() / 8 * 9, 0.0f);
+  for(size_t i = 8; i < out.pieces.size(); i += 9) out.pieces[i] = -1.0f;
+  for(uint32_t b = 0; b < placed.size(); b++) {
+    glm::quat sq;
+    glm::vec3 st;
+    s.pose(b, sq, st);
+    const glm::quat q = sq * placed[b].q;
+    const glm::vec3 t = sq * placed[b].t + st; // 砕きの最後の座標 → マグ内の座標
+    std::set<uint32_t> ids;
+    for(uint32_t i : *placed[b].g) {
+      out.pos.push_back(q * p[i] + t);
+      out.mat.push_back(m[i] == 4 ? FILLING : CRUMB);
+      out.body.push_back(b);
+      ids.insert(piece[i]);
+    }
+    for(uint32_t id : ids) {
+      const float* v = &last[8 * size_t(id)];
+      const glm::quat q0(v[0], v[1], v[2], v[3]);
+      const glm::quat qm = q * q0;
+      const glm::vec3 tm = q * glm::vec3(v[4], v[5], v[6]) + t;
+      const float row[9] = {qm.w, qm.x, qm.y, qm.z, tm.x, tm.y, tm.z, v[7], float(b)};
+      std::copy(row, row + 9, out.pieces.begin() + 9 * size_t(id));
+    }
+  }
+  std::printf("crumbs: %zu chunks dropped as rigid bodies, %zu particles\n", placed.size(), out.pos.size());
+  return out;
+}
+
+// 注ぎの飛沫と舞う欠片。MPM には表面張力が無く液滴がちぎれないので、二次粒子で足す。
+// 液面の近くで速く動いているミルク粒子の位置から、その速さに比例した勢いで飛び出し、弾道で落ちて液面に戻ると消える。
+// 本体の計算には力を返さない
+struct Spray {
+  struct Drop { glm::vec3 p, v; bool crumb; };
+  std::vector<Drop> drops;
+  std::mt19937 rng{23};
+
+  void step(float dt, float amount, float surface, const std::vector<glm::vec4>& pos, const std::vector<glm::vec4>& vel) {
+    std::uniform_real_distribution<float> U(0.0f, 1.0f);
+    for(auto& d : drops) {
+      d.v.y -= 9.8f * dt;
+      d.v *= 1.0f - 1.5f * dt;
+      d.p += d.v * dt;
+      const float r = std::hypot(d.p.x - kC, d.p.z - kC), lim = mugRadius(d.p.y) - 0.0015f;
+      if(d.p.y < kRim && r > lim) { // 内壁で跳ね返る
+        const glm::vec2 n((d.p.x - kC) / r, (d.p.z - kC) / r);
+        d.p.x = kC + n.x * lim, d.p.z = kC + n.y * lim;
+        const float vn = d.v.x * n.x + d.v.z * n.y;
+        d.v.x -= 1.3f * vn * n.x, d.v.z -= 1.3f * vn * n.y;
+      }
+    }
+    std::erase_if(drops, [&](const Drop& d) { return d.p.y < surface - 0.002f && d.v.y < 0.0f; });
+    std::vector<uint32_t> fast;
+    for(uint32_t i = 0; i < pos.size(); i++) {
+      const uint32_t m = asUint(vel[i].w);
+      if((m == MILK || m == CRUMB) && pos[i].y > surface - 0.006f && pos[i].y < surface + 0.004f && glm::length(glm::vec3(vel[i])) > 0.22f) fast.push_back(i);
+    }
+    const int count = fast.empty() ? 0 : int(amount * std::min(3500.0f, 1.5f * float(fast.size())) * dt);
+    for(int k = 0; k < count; k++) {
+      const uint32_t i   = fast[size_t(U(rng) * float(fast.size() - 1))];
+      const float speed  = std::min(glm::length(glm::vec3(vel[i])), 1.2f), a = 6.2832f * U(rng);
+      const float out    = speed * (0.1f + 0.3f * U(rng)), up = speed * (0.35f + 0.8f * U(rng) * U(rng));
+      const bool isCrumb = asUint(vel[i].w) == CRUMB;
+      drops.push_back({glm::vec3(pos[i]) + glm::vec3(0.0f, 0.002f, 0.0f), {out * std::cos(a), up, out * std::sin(a)}, isCrumb});
+    }
+  }
+};
+
 struct Shot {
   const char *name, *prev;
   float seconds;
@@ -212,13 +374,14 @@ struct Shot {
   float settle = 0.0f;         // 出力を始める前に流しておく時間 [s] (置いた欠片を落ち着かせる)
   // 欠片の密度 [kg/m^3]。注いだ直後は空気を含んでいて浮き、撹拌の頃には吸水して沈む (吸水の過程そのものは解かず、ショットごとに切り替える)
   float crumbRho = 1150.0f;
+  bool chunks = false; // 欠片を弾性体にして塊の形を保つ (吸水して崩れる前。撹拌以降は崩れる粒状体)
   float dissolve = 0.0f, diffuse = 0.0f, settleConc = 0.0f; // 欠片に触れたミルクの色 (溶け出した細かい粉の濃度) が増える速さ、広がる速さ、粉が 1 セル沈む速さ [1/s]
 };
 static const Shot kShots[] = {
-  {"milk", nullptr, 3.0f, MILK, 0.0055f, 1.1f, 150e-6f, 0.5f, 850.0f},
-  {"froth", "milk", 5.8f, -1, 0, 0, 0, 0.0f, 1250.0f, 0.8f, 1.2f, 1.3f},
-  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 85e-6f, 0.0f, 1250.0f},
-  {"whip", "choco", 4.6f, CREAM, 0.0135f, 0.3f, 285e-6f, 0.0f, 1250.0f},
+  {"milk", nullptr, 3.0f, MILK, 0.0055f, 1.1f, 150e-6f, 0.5f, 850.0f, true},
+  {"froth", "milk", 5.8f, -1, 0, 0, 0, 0.0f, 1250.0f, false, 0.8f, 1.2f, 1.3f},
+  {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 68e-6f, 0.0f, 1250.0f},
+  {"whip", "choco", 4.6f, CREAM, 0.0135f, 0.14f, 185e-6f, 0.0f, 1250.0f},
 };
 
 struct Tool {
@@ -235,12 +398,13 @@ static glm::vec3 toolAt(const std::string& shot, float t, float surface) {
   if(shot == "choco") return {kC + 0.012f * std::cos(2.5f * t), kAway, kC + 0.012f * std::sin(2.5f * t)};
   if(shot == "whip") {
     const float u      = glm::clamp((t - kPipeStart) / (kPipeEnd - kPipeStart), 0.0f, 1.0f);
-    const float turns  = 6.2831853f * (1.3f * std::min(u / 0.45f, 1.0f) + 1.2f * glm::clamp((u - 0.45f) / 0.3f, 0.0f, 1.0f) + 1.0f * glm::clamp((u - 0.75f) / 0.25f, 0.0f, 1.0f));
-    const float ring   = u < 0.45f ? glm::mix(0.027f, 0.022f, u / 0.45f) : u < 0.75f ? glm::mix(0.022f, 0.012f, glm::smoothstep(0.45f, 0.55f, u)) : glm::mix(0.012f, 0.0f, glm::smoothstep(0.75f, 0.92f, u));
-    const float wobble = 0.0035f * (1.0f - glm::smoothstep(0.85f, 1.0f, u));
-    const float r      = ring + wobble * std::sin(7.0f * turns);
-    const float height = glm::mix(0.015f, 0.022f, glm::smoothstep(0.0f, 0.45f, u)) + 0.016f * glm::smoothstep(0.45f, 0.75f, u) + 0.014f * glm::smoothstep(0.75f, 0.92f, u) +
-                         0.022f * glm::smoothstep(0.92f, 1.0f, u) + 0.5f * wobble * std::cos(7.0f * turns);
+    // 前半で口の全面を渦で埋め、後半は内側へ寄せながら積み上げる。周回の間隔は筋の太さより狭くして、隣の筋と融合させる
+    const float turns  = 6.2831853f * (3.0f * std::min(u / 0.45f, 1.0f) + 1.6f * glm::clamp((u - 0.45f) / 0.3f, 0.0f, 1.0f) + 1.0f * glm::clamp((u - 0.75f) / 0.25f, 0.0f, 1.0f));
+    const float ring   = u < 0.45f ? glm::mix(0.027f, 0.005f, u / 0.45f) : u < 0.75f ? glm::mix(0.024f, 0.013f, (u - 0.45f) / 0.3f) : glm::mix(0.013f, 0.0f, glm::smoothstep(0.75f, 0.92f, u));
+    const float wobble = 0.0015f * (1.0f - glm::smoothstep(0.85f, 1.0f, u)); // ひだの凹凸
+    const float r      = ring + wobble * std::sin(5.0f * turns);
+    const float height = 0.012f + 0.014f * glm::smoothstep(0.45f, 0.75f, u) + 0.016f * glm::smoothstep(0.75f, 0.92f, u) +
+                         0.022f * glm::smoothstep(0.92f, 1.0f, u) + 0.5f * wobble * std::cos(5.0f * turns);
     return {kC + r * std::cos(turns), std::min(surface + height + 0.03f * glm::smoothstep(kPipeEnd, kPipeEnd + 0.6f, t), kAway), kC + r * std::sin(turns)};
   }
   const float down = glm::smoothstep(0.0f, 0.4f, t), up = glm::smoothstep(3.3f, 4.3f, t), depth = glm::smoothstep(0.6f, 1.4f, t);
@@ -269,13 +433,16 @@ int main(int argc, char* argv[]) {
     MaterialParams crumb = presetSand(5e4f, 0.3f, crumbRho);
     crumb.q_cohesion     = a.cohesion;
     crumb.M_friction     = a.friction;
+    if(sh->chunks) crumb.q_cohesion = 3000.0f; // 粘着の強い砂: 降伏するまで弾性で、欠片の形が残る
     MaterialParams choco = presetMud(3e4f, 0.4f, 700.0f); // 泡立てたチョコ (ムース状): ミルクより軽いので上に層ができる
     choco.M_friction     = 0.01f;
     choco.q_cohesion     = 35.0f; // ムースは上に絞ったホイップを支える程度の降伏応力を持つ
     choco.viscosity      = 1.5f;
+    // ホイップを絞る頃には静置して締まる (締まる過程は解かずショットで切り替える)。軟らかいままだと絞った勢いでクリームが潜る
+    if(a.shot == "whip") choco.q_cohesion = 250.0f;
     MaterialParams cream = presetMud(2e4f, 0.35f, 350.0f); // 降伏応力が高く形を保つ
     cream.M_friction     = 0.3f;
-    cream.q_cohesion     = 500.0f;
+    cream.q_cohesion     = 400.0f;
     cream.viscosity      = 1.0f;
     crumb.flipOverride = choco.flipOverride = cream.flipOverride = 1e-6f;
     const std::vector<MaterialParams> mats{milk, crumb, choco, cream, crumb}; // FILLING は欠片と同じ物性 (描画色だけ違う)
@@ -296,7 +463,25 @@ int main(int argc, char* argv[]) {
       if(std::fread(pos.data(), 16, n, f) != n || std::fread(vel.data(), 16, n, f) != n || std::fread(conc.data(), 4, n, f) != n) throw std::runtime_error("truncated " + in);
       std::fclose(f);
     } else {
-      const Crumbs c0 = a.crumbs == "none" ? Crumbs{} : loadCrumbs(a.crumbs, sp);
+      Crumbs c0;
+      if(a.crumbs != "none" && std::filesystem::exists(a.crumbs + "/pieces.bin")) c0 = dropPieces(a.crumbs, sp);
+      if(a.crumbs != "none" && c0.pos.empty()) c0 = loadCrumbs(a.crumbs, sp);
+      std::filesystem::remove(dir + "/chunks.bin");
+      if(!c0.body.empty()) { // 描画用: 欠片の姿勢と、粒子 (crumb, filling の順) の塊番号と初期位置
+        FILE* cf = std::fopen((dir + "/chunks.bin").c_str(), "wb");
+        const uint32_t npc = uint32_t(c0.pieces.size() / 9);
+        bool ok = cf && std::fwrite(&npc, 4, 1, cf) == 1 && std::fwrite(c0.pieces.data(), 4, c0.pieces.size(), cf) == c0.pieces.size();
+        for(const uint32_t mat : {uint32_t(CRUMB), uint32_t(FILLING)}) {
+          const uint32_t cnt = uint32_t(std::count(c0.mat.begin(), c0.mat.end(), mat));
+          ok                 = ok && std::fwrite(&cnt, 4, 1, cf) == 1;
+          for(size_t i = 0; ok && i < c0.pos.size(); i++)
+            if(c0.mat[i] == mat) ok = std::fwrite(&c0.body[i], 4, 1, cf) == 1 && std::fwrite(&c0.pos[i], 4, 3, cf) == 3;
+        }
+        if(!ok) throw std::runtime_error("cannot write chunks.bin");
+        std::fclose(cf);
+        // 描画が欠片の形を作るための定義
+        std::filesystem::copy_file(a.crumbs + "/frag_def.txt", dir + "/frag_def.txt", std::filesystem::copy_options::overwrite_existing);
+      }
       for(size_t i = 0; i < c0.pos.size(); i++) {
         pos.emplace_back(c0.pos[i], Vp);
         vel.emplace_back(0.0f, 0.0f, 0.0f, asFloat(c0.mat[i]));
@@ -360,6 +545,8 @@ int main(int argc, char* argv[]) {
     e.appendParticles(pos, vel);
     e.setConcentration(conc);
 
+    Spray spray;
+    const bool splash   = a.shot == "milk" && a.spray > 0.0f;
     const float dtFrame = 1.0f / a.fps;
     const int blocks    = int(std::ceil(dtFrame / 0.001f)); // 工具と注ぎ口は 1ms ごとに更新
     const int sub       = std::max(1, int(std::ceil(dtFrame / blocks / (a.cfl * cell / c))));
@@ -378,11 +565,18 @@ int main(int argc, char* argv[]) {
     const uint32_t initial = e.liveParticleCount(); // このショットで注いだ数はここからの増分
     const int settleFrames = int(std::round(sh->settle * a.fps)); // f < 0 は出力しない静定 (t も負)
     t                      = -float(settleFrames) * dtFrame;
+    // 口金は直下のクリームの頂上より上に保つ。埋まったまま吐出すると、粒子が同じ場所に重なって生まれ、体積が失われる
+    float moundTop = 0.0f, rise = 0.0f;
     for(int f = -settleFrames; f <= frames; f++) {
       if(f > -settleFrames)
         for(int b = 0; b < blocks; b++) {
           const float dt = dtFrame / blocks;
-          const glm::vec3 h = toolAt(a.shot, t, surface), v = (toolAt(a.shot, t + dt, surface) - h) / dt;
+          glm::vec3 h = toolAt(a.shot, t, surface), v = (toolAt(a.shot, t + dt, surface) - h) / dt;
+          if(a.shot == "whip" && piping(t)) {
+            const float target = std::max(0.0f, std::min(moundTop + 0.003f, kAway) - h.y);
+            rise += std::clamp(target - rise, -0.03f * dt, 0.08f * dt);
+          }
+          h.y += rise;
           active = false;
           if(sh->pour >= 0 && t > 0.1f && (sh->pour != CREAM || piping(t)) && poured + disc.size() <= pourMax) {
             active = true;
@@ -436,6 +630,23 @@ int main(int argc, char* argv[]) {
         ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), size_t(N) * 16);
         ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), size_t(N) * 16);
       }
+      if(splash) { // 液面の高さはミルク粒子の y の上位 3%
+        std::vector<float> ys;
+        for(uint32_t i = 0; i < N; i++)
+          if(asUint(vel[i].w) == MILK && pos[i].y < kRim) ys.push_back(pos[i].y);
+        if(!ys.empty()) {
+          const size_t at = size_t(0.97f * float(ys.size() - 1));
+          std::nth_element(ys.begin(), ys.begin() + at, ys.end());
+          for(int i = 0; i < 4; i++) spray.step(dtFrame / 4, a.spray, ys[at], pos, vel);
+        }
+        std::vector<glm::vec4> dp[2], dv[2];
+        for(const auto& d : spray.drops) dp[d.crumb].emplace_back(d.p, 0.0f), dv[d.crumb].emplace_back(d.v, 0.0f);
+        for(int k = 0; k < 2; k++) {
+          char sprayPath[512];
+          std::snprintf(sprayPath, sizeof sprayPath, "%s/%s_%05d.nbp", dir.c_str(), k ? "spraycrumb" : "spray", f);
+          writeNbp(sprayPath, dp[k], dv[k], glm::vec3(0.0f), glm::vec3(kDom), 1.0f);
+        }
+      }
       std::vector<float> alpha(2 * size_t(N));
       if(N) ctx.readBuffer(e.getConcentrationBuffer(), 0, alpha.data(), alpha.size() * sizeof(float));
       conc.resize(N);
@@ -466,7 +677,19 @@ int main(int argc, char* argv[]) {
         std::fwrite(milkConc.data(), 1, milkConc.size(), cf);
         std::fclose(cf);
       }
-      const glm::vec3 h = toolAt(a.shot, t, surface);
+      glm::vec3 h = toolAt(a.shot, t, surface);
+      if(a.shot == "whip") {
+        std::vector<float> ys;
+        for(uint32_t i = 0; i < N; i++)
+          if(asUint(vel[i].w) == CREAM && std::hypot(pos[i].x - h.x, pos[i].z - h.z) < 0.012f) ys.push_back(pos[i].y);
+        moundTop = 0.0f;
+        if(ys.size() > 50) {
+          const size_t at = size_t(0.97f * float(ys.size() - 1));
+          std::nth_element(ys.begin(), ys.begin() + at, ys.end());
+          moundTop = ys[at];
+        }
+      }
+      h.y += rise;
       std::fprintf(log, "%d %f %f %f %f %d\n", f, h.x, h.y, h.z, angle, int(active));
       std::fflush(log);
       std::printf("frame %d/%d  n %u  vmax %.2f  outside %u  nan %u ", f, frames, N, vmax, outside, bad);

@@ -1,4 +1,6 @@
-// ガラスの器に入れたクッキーサンドを乳棒で砕く (MLS-MPM + NACC)。SI 単位の実寸。
+// ガラスの器に入れたクッキーサンドを乳棒で砕く。SI 単位の実寸。
+// 既定 (--solver rigid) は事前分割した欠片を結合した剛体 + 接触 (FragmentSolver)。角ばった塊と割れ目が出る。出力は runRigid のコメントを参照。
+// --solver mpm は MLS-MPM + NACC (速度場が 1 つなので欠片が曲がって再びくっつく)。以下の出力は mpm の場合。
 // 出力: biscuit_*.nbp (割れていないビスケット) / broken_*.nbp (割れて粘着を失った粒子) / cream_*.nbp と、biscuit/broken と同じ順の
 // 色の濃淡 *.shade (粒子ごとに 1 バイト。焼きむらとチョコ片。初期位置から決めて粒子と一緒に動く。描画だけで使い、物性は変えない) と pestle.txt (frame, 先端球の中心, 軸の向き)。
 // 末尾の状態は crumbs.bin (demo_cookie_latte がマグへ移す欠片) に書く: u32 粒子数, f32 粒子間隔, 粒子ごとに f32×3 位置 + u32 材料番号。
@@ -7,6 +9,7 @@
 #include "Force.h"
 #include "MaterialParams.h"
 #include "NbpDump.h"
+#include "engine/FragmentSolver.h"
 #include "engine/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 
@@ -35,6 +38,13 @@ struct Args : public argparse::Args {
   float& weak        = kwarg("weak", "strength multiplier of the grain boundaries").set_default(0.15f);
   float& boundary    = kwarg("boundary", "thickness of the grain boundaries in units of spacing").set_default(1.1f);
   int& seed          = kwarg("seed", "random seed").set_default(1);
+  std::string& solver = kwarg("solver", "rigid = bonded rigid fragments (DEM), mpm = NACC").set_default(std::string("rigid"));
+  float& chunk        = kwarg("chunk", "rigid: size of the pre-fractured pieces [m]").set_default(0.0085f);
+  float& strength     = kwarg("strength", "rigid: pestle force that breaks a typical bond [N]").set_default(0.8f);
+  float& grains       = kwarg("grains", "rigid: fraction of boundary spheres that become loose grains").set_default(0.45f);
+  float& grip         = kwarg("grip", "rigid: friction coefficient between pieces").set_default(0.9f);
+  float& vlimit       = kwarg("vmax", "rigid: speed limit of the pieces [m/s]").set_default(0.5f);
+  float& dem          = kwarg("dem", "rigid: sphere spacing of the contact model [m]").set_default(0.0015f);
 };
 
 // 器: 半径 kR の球を底で平らに切り、赤道から上は円筒。内側が自由空間
@@ -69,7 +79,7 @@ static glm::vec3 pestleAt(float time) {
     const int k   = int(u / period);
     const float s = u / period - float(k), a = 2.399963f * float(k) + 3.14f;
     const glm::vec2 dir(std::cos(a), std::sin(a));
-    const float outer = 0.038f, inner = 0.012f;
+    const float outer = 0.047f, inner = 0.017f;
     const float top = kFloor + 0.066f, low = lo + 0.002f;
     float r, y;
     if(s < 0.35f) { // 上で壁際へ移る (前の位置は中央寄り)
@@ -99,9 +109,221 @@ static float asFloat(uint32_t u) {
   return f;
 }
 
+struct Cookie { glm::vec3 c, normal; }; // 中心 (器の底の中央から) と面の向き
+static const Cookie kCookies[] = {      // 参照と同じく、器の中で斜めに立てかかった並び
+  {{-0.027f, 0.025f, -0.004f}, {0.80f, 0.50f, 0.30f}},
+  {{-0.009f, 0.025f, -0.006f}, {0.78f, 0.55f, 0.30f}},
+  {{0.0095f, 0.025f, 0.002f}, {0.72f, 0.58f, 0.40f}},
+  {{0.039f, 0.036f, 0.004f}, {-0.66f, 0.52f, 0.54f}},
+};
+static constexpr float kRc = 0.0225f, kTB = 0.0045f, kTC = 0.003f, kH = 2.0f * kTB + kTC;
+
+// 事前分割した欠片を結合した剛体として砕く (FragmentSolver)。MPM は使わない。
+// 出力: frag_def.txt (クッキーの置き方、欠片の母点、粒。描画側が同じ母点から欠片の形を作る)、frags_*.bin (欠片ごとの剛体変換)、pestle.txt, crumbs.bin
+static void runRigid(const Args& a) {
+  std::filesystem::remove(a.out + "/pieces.bin");
+  const float sp = a.spacing, hs = a.dem, rho = 800.0f;
+  std::mt19937 rng(uint32_t(a.seed));
+  std::uniform_real_distribution<float> U(0.0f, 1.0f);
+  FragmentSolver s;
+  s.boundary = [](const glm::vec3& p) { return bowlSdf(p); };
+  s.friction = a.grip;
+  s.maxSpeed = a.vlimit;
+  s.airDrag  = 3.0f;
+
+  FILE* def = std::fopen((a.out + "/frag_def.txt").c_str(), "w");
+  if(!def) throw std::runtime_error("cannot write frag_def.txt");
+  struct Sample { glm::vec3 l; uint32_t frag; };
+  struct CookieData { glm::quat q; glm::vec3 o; std::vector<Sample> samples; std::vector<glm::vec3> chips; };
+  std::vector<CookieData> data;
+  uint32_t cells = 0, grains = 0;
+  auto rimAt = [](const glm::vec3& l, bool cream) { return cream ? kRc * 0.9f : kRc * (1.0f + 0.025f * std::cos(28.0f * std::atan2(l.z, l.x))); };
+
+  for(size_t ci = 0; ci < std::size(kCookies); ci++) {
+    CookieData c;
+    c.q = glm::rotation(glm::vec3(0, 1, 0), glm::normalize(kCookies[ci].normal));
+    c.o = glm::vec3(kC, kFloor, kC) + kCookies[ci].c;
+    std::fprintf(def, "cookie %zu %f %f %f %f %f %f %f\n", ci, c.q.w, c.q.x, c.q.y, c.q.z, c.o.x, c.o.y, c.o.z);
+    while(c.chips.size() < 26) {
+      const glm::vec3 p((2 * U(rng) - 1) * kRc, (U(rng) - 0.5f) * kH, (2 * U(rng) - 1) * kRc);
+      if(std::hypot(p.x, p.z) < kRc) c.chips.push_back(p), std::fprintf(def, "chip %zu %f %f %f\n", ci, p.x, p.y, p.z);
+    }
+    // ビスケット 2 枚のボロノイ分割。母点の高さもずらすので、割れ面は少し傾く
+    std::vector<glm::vec3> seeds[2];
+    const int nSeeds = int(3.1416f * kRc * kRc / (a.chunk * a.chunk));
+    for(int layer = 0; layer < 2; layer++) {
+      const float mid = (layer ? 1.0f : -1.0f) * 0.5f * (kTC + kTB);
+      for(int tries = 0; int(seeds[layer].size()) < nSeeds && tries < 20000; tries++) {
+        const glm::vec3 p((2 * U(rng) - 1) * kRc, mid + (U(rng) - 0.5f) * kTB, (2 * U(rng) - 1) * kRc);
+        bool ok = std::hypot(p.x, p.z) < kRc;
+        for(const auto& q : seeds[layer]) ok = ok && std::hypot(p.x - q.x, p.z - q.z) > 0.6f * a.chunk; // 細かすぎる欠片を作らない
+        if(ok) seeds[layer].push_back(p);
+      }
+    }
+    // 接触用の球 (間隔 dem)。クリームは下のビスケットの欠片に付いたままにする
+    struct Ball { glm::vec3 l; int layer, cell; bool edge; };
+    std::vector<Ball> balls;
+    const int ny = int(std::round(kH / hs)), nx = int(std::ceil(kRc * 1.03f / hs));
+    for(int iy = 0; iy < ny; iy++)
+      for(int iz = -nx; iz < nx; iz++)
+        for(int ix = -nx; ix < nx; ix++) {
+          const glm::vec3 l((ix + 0.5f) * hs, -0.5f * kH + (iy + 0.5f) * kH / ny, (iz + 0.5f) * hs);
+          const bool cream = std::fabs(l.y) < 0.5f * kTC;
+          if(std::hypot(l.x, l.z) > rimAt(l, cream) - 0.3f * hs) continue;
+          const int layer = l.y > 0.5f * kTC ? 1 : 0;
+          float d1 = 1e9f, d2 = 1e9f;
+          int i1 = 0;
+          for(size_t i = 0; i < seeds[layer].size(); i++) {
+            const glm::vec3 p = cream ? glm::vec3(seeds[layer][i].x, l.y, seeds[layer][i].z) : seeds[layer][i];
+            const float d     = glm::distance(l, p);
+            if(d < d1) { d2 = d1; d1 = d; i1 = int(i); }
+            else if(d < d2) d2 = d;
+          }
+          balls.push_back({l, layer, i1, !cream && d2 - d1 < 0.9f * hs});
+        }
+    // 境界の球の一部は、外れて粉になる粒にする (質量はそのまま)
+    std::vector<uint32_t> cellFrag[2];
+    std::vector<std::pair<size_t, uint32_t>> loose; // 粒にする球と親の欠片
+    for(int layer = 0; layer < 2; layer++)
+      for(size_t i = 0; i < seeds[layer].size(); i++) {
+        std::vector<glm::vec3> pts;
+        std::vector<size_t> mine, out;
+        for(size_t b = 0; b < balls.size(); b++)
+          if(balls[b].layer == layer && balls[b].cell == int(i)) {
+            if(balls[b].edge && U(rng) < a.grains) out.push_back(b);
+            else mine.push_back(b), pts.push_back(c.o + c.q * balls[b].l);
+          }
+        if(pts.empty()) {
+          cellFrag[layer].push_back(UINT32_MAX);
+          continue;
+        }
+        const uint32_t f = s.addFragment(pts, 0.5f * hs, rho * hs * hs * hs);
+        cellFrag[layer].push_back(f);
+        cells++;
+        std::fprintf(def, "cell %u %zu %d %zu\n", f, ci, layer, i);
+        for(size_t b : mine) c.samples.push_back({balls[b].l, f});
+        for(size_t b : out) loose.emplace_back(b, f);
+      }
+    for(int layer = 0; layer < 2; layer++)
+      for(size_t i = 0; i < seeds[layer].size(); i++) std::fprintf(def, "seed %zu %d %zu %f %f %f\n", ci, layer, i, seeds[layer][i].x, seeds[layer][i].y, seeds[layer][i].z);
+    // 結合: 球が隣り合う欠片どうし。ビスケットの上下はクリームを挟むので弱め
+    std::vector<std::pair<uint32_t, uint32_t>> adj;
+    for(size_t i = 0; i < balls.size(); i++)
+      for(size_t j = i + 1; j < balls.size(); j++) {
+        const uint32_t fa = cellFrag[balls[i].layer][balls[i].cell], fb = cellFrag[balls[j].layer][balls[j].cell];
+        const float reach = balls[i].layer == balls[j].layer ? 1.6f * hs : kTC + hs;
+        if(fa == fb || fa == UINT32_MAX || fb == UINT32_MAX || glm::distance(balls[i].l, balls[j].l) > reach) continue;
+        adj.emplace_back(std::min(fa, fb), std::max(fa, fb));
+      }
+    std::sort(adj.begin(), adj.end());
+    adj.erase(std::unique(adj.begin(), adj.end()), adj.end());
+    for(const auto& [fa, fb] : adj) s.addBond(fa, fb, a.strength * std::exp(2.4f * (U(rng) - 0.5f))); // 強さのばらつきで割れ方を不揃いにする
+    for(const auto& [b, parent] : loose) {
+      const glm::vec3 w = c.o + c.q * balls[b].l;
+      const uint32_t f  = s.addFragment({w}, 0.5f * hs, rho * hs * hs * hs);
+      s.addBond(parent, f, a.strength * std::exp(2.4f * (U(rng) - 0.5f)));
+      c.samples.push_back({balls[b].l, f});
+      std::fprintf(def, "grain %u %zu %f %f %f %f\n", f, ci, 0.5f * hs, balls[b].l.x, balls[b].l.y, balls[b].l.z);
+      grains++;
+    }
+    data.push_back(std::move(c));
+  }
+  std::fclose(def);
+  std::printf("rigid: %u pieces, %u grains, dem spacing %.2f mm\n", cells, grains, hs * 1e3f);
+
+  if(FILE* meta = std::fopen((a.out + "/spacing.txt").c_str(), "w")) {
+    std::fprintf(meta, "%f\n", sp);
+    std::fclose(meta);
+  }
+  FILE* log = std::fopen((a.out + "/pestle.txt").c_str(), "w");
+  const float dtFrame = 1.0f / a.fps;
+  const int sub       = int(std::ceil(dtFrame / 5e-5f));
+  const float dt      = dtFrame / sub;
+  const auto t0       = std::chrono::steady_clock::now();
+  float t             = 0.0f;
+  std::vector<float> poses;
+  for(int f = 0; f <= a.frames; f++) {
+    if(f > 0)
+      for(int i = 0; i < sub; i++) {
+        const glm::vec3 h = pestleAt(t), v = (pestleAt(t + dt) - h) / dt, ax = pestleAxis(h);
+        s.step(dt, {{h, h, kHeadR, v}, {h + ax * kHeadR, h + ax * (kHeadR + kShaftLen), kShaftR, v}});
+        t += dt;
+      }
+    poses.clear();
+    for(uint32_t i = 0; i < s.fragmentCount(); i++) {
+      glm::quat q;
+      glm::vec3 tr;
+      s.pose(i, q, tr);
+      poses.insert(poses.end(), {q.w, q.x, q.y, q.z, tr.x, tr.y, tr.z, s.isDetached(i) ? 1.0f : (s.isCracked(i) ? 0.5f : 0.0f)});
+    }
+    char path[512];
+    std::snprintf(path, sizeof path, "%s/frags_%05d.bin", a.out.c_str(), f);
+    if(FILE* pf = std::fopen(path, "wb")) {
+      std::fwrite(poses.data(), 4, poses.size(), pf);
+      std::fclose(pf);
+    }
+    const glm::vec3 h = pestleAt(t), ax = pestleAxis(h);
+    std::fprintf(log, "%d %f %f %f %f %f %f\n", f, h.x, h.y, h.z, ax.x, ax.y, ax.z);
+    std::fflush(log);
+    std::printf("frame %d/%d  broken bonds %u  %.1fs\n", f, a.frames, s.brokenBonds(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    std::fflush(stdout);
+  }
+  std::fclose(log);
+
+  // マグへ移す欠片: 粒子間隔 sp の点を、いちばん近い球の欠片と一緒に動かす
+  std::vector<glm::vec3> out;
+  std::vector<uint32_t> mat, piece, body;
+  for(const auto& c : data) {
+    for(float ly = -0.5f * kH + 0.5f * sp; ly < 0.5f * kH; ly += sp)
+      for(float lz = -kRc * 1.03f; lz < kRc * 1.03f; lz += sp)
+        for(float lx = -kRc * 1.03f; lx < kRc * 1.03f; lx += sp) {
+          const glm::vec3 l(lx, ly, lz);
+          const bool cream = std::fabs(ly) < 0.5f * kTC;
+          if(std::hypot(lx, lz) > rimAt(l, cream)) continue;
+          const Sample* best = nullptr;
+          float bd           = 1e9f;
+          for(const auto& sm : c.samples) {
+            const glm::vec3 d = sm.l - l;
+            if(glm::dot(d, d) < bd) bd = glm::dot(d, d), best = &sm;
+          }
+          glm::quat q;
+          glm::vec3 tr;
+          s.pose(best->frag, q, tr);
+          out.push_back(q * (c.o + c.q * l) + tr);
+          piece.push_back(best->frag);
+          body.push_back(s.bodyOf(best->frag));
+          mat.push_back(cream ? 4u : (s.isDetached(best->frag) ? 5u : 0u)); // 番号は MPM の経路と同じ (4 = クリーム, 5 = 屑)
+        }
+  }
+  const std::string crumbs = a.out + "/crumbs.bin";
+  FILE* cf = std::fopen(crumbs.c_str(), "wb");
+  const uint32_t n = uint32_t(out.size());
+  bool ok = cf && std::fwrite(&n, 4, 1, cf) == 1 && std::fwrite(&sp, 4, 1, cf) == 1;
+  for(uint32_t i = 0; ok && i < n; i++) {
+    float id;
+    std::memcpy(&id, &mat[i], 4);
+    ok = std::fwrite(&out[i], 4, 3, cf) == 3 && std::fwrite(&id, 4, 1, cf) == 1;
+  }
+  if(!ok) throw std::runtime_error("cannot write " + crumbs);
+  std::fclose(cf);
+  // crumbs.bin と同じ順の欠片番号と、結合がつながった塊の番号 (demo_cookie_latte が塊のままマグへ移す)
+  FILE* pf = std::fopen((a.out + "/pieces.bin").c_str(), "wb");
+  if(!pf || std::fwrite(&n, 4, 1, pf) != 1 || std::fwrite(piece.data(), 4, n, pf) != n || std::fwrite(body.data(), 4, n, pf) != n) throw std::runtime_error("cannot write pieces.bin");
+  std::fclose(pf);
+  std::printf("crumbs: %u particles\n", n);
+}
+
 int main(int argc, char* argv[]) {
   auto a = argparse::parse<Args>(argc, argv);
   try {
+    if(a.solver == "rigid") {
+      std::filesystem::create_directories(a.out);
+      runRigid(a);
+      return 0;
+    }
+    // mpm の経路では剛体の出力が残っていると描画とマグへの移し替えが取り違えるので消す
+    std::filesystem::remove(a.out + "/pieces.bin");
+    std::filesystem::remove(a.out + "/frag_def.txt");
     const float sp = a.spacing, cell = 2.0f * sp, Vp = sp * sp * sp;
     const float rho = 800.0f, nu = 0.3f;
     std::filesystem::create_directories(a.out);
@@ -132,16 +354,9 @@ int main(int argc, char* argv[]) {
     // ── クッキーサンド 4 個: ビスケット(4.5mm) + クリーム(3mm) + ビスケット ─────────
     std::vector<glm::vec4> pos, vel;
     std::vector<uint8_t> shade;
-    struct Cookie { glm::vec3 c, normal; }; // 中心 (器の底の中央から) と面の向き
-    const Cookie cookies[] = { // 参照と同じく、器の中で斜めに立てかかった並び
-      {{-0.027f, 0.025f, -0.004f}, {0.80f, 0.50f, 0.30f}},
-      {{-0.009f, 0.025f, -0.006f}, {0.78f, 0.55f, 0.30f}},
-      {{0.0095f, 0.025f, 0.002f}, {0.72f, 0.58f, 0.40f}},
-      {{0.039f, 0.036f, 0.004f}, {-0.66f, 0.52f, 0.54f}},
-    };
-    const float Rc = 0.0225f, tB = 0.0045f, tC = 0.003f, H = 2.0f * tB + tC;
+    const float Rc = kRc, tC = kTC, H = kH;
     float minSdf = 1.0f;
-    for(const auto& ck : cookies) {
+    for(const auto& ck : kCookies) {
       const glm::quat q = glm::rotation(glm::vec3(0, 1, 0), glm::normalize(ck.normal));
       const glm::vec3 o = glm::vec3(kC, kFloor, kC) + ck.c;
       std::vector<glm::vec3> seeds; // ボロノイの粒

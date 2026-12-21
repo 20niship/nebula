@@ -22,7 +22,7 @@ layout(local_size_x = P2G_WG) in;
 // TILE_MAX 以下なら、まず共有メモリのタイルへ集約し、最後にタイル内の非ゼロノードだけをグローバルへ 1 回ずつ加算する。
 // 整数 (固定小数点) の加算なので順序に依存せず、結果は直接加算と同一。AABB が大きい (粒子の並びが空間的にばらけている)
 // ときは従来どおりグローバルへ直接加算する。
-#define TILE_MAX 2048u
+#define TILE_MAX 2040u
 shared uint tMass[TILE_MAX];
 shared uint tMx[TILE_MAX];
 shared uint tMy[TILE_MAX];

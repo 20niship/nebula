@@ -31,7 +31,7 @@ struct Args : public argparse::Args {
 };
 
 // 地形は DEM 由来のハイトフィールド (assets_local/make_patch.py で作る: int nx, int nz, float step, float h[nz][nx])。
-static glm::vec3 DOMAIN;
+static glm::vec3 DOMAIN_SIZE;
 static int g_nx, g_nz;
 static float g_step;
 static std::vector<float> g_h;
@@ -60,10 +60,10 @@ int main(int argc, char* argv[]) {
     loadDem(a.dem);
     float hmax = 0.0f;
     for(float h : g_h) hmax = std::max(hmax, h);
-    DOMAIN = glm::vec3((g_nx - 1) * g_step, hmax + 4.0f, (g_nz - 1) * g_step);
+    DOMAIN_SIZE = glm::vec3((g_nx - 1) * g_step, hmax + 4.0f, (g_nz - 1) * g_step);
     const float spacing = 0.07f / std::cbrt(a.scale);
     const float cell    = spacing * 2.0f;
-    const glm::uvec3 G(DOMAIN / cell);
+    const glm::uvec3 G(DOMAIN_SIZE / cell);
     std::filesystem::create_directories(a.out);
 
     // ── 地形をファイルに書き出す (Blender 用) ──────────────────────────────────
@@ -92,7 +92,7 @@ int main(int argc, char* argv[]) {
         return true;
       };
       for(int tries = 0; tries < 2000 && placed.size() < 16; tries++) {   // 岩
-        const float x = 8.0f + 24.0f * U(rng), z = 4.0f + (DOMAIN.z - 8.0f) * U(rng), r = 1.0f + 1.8f * U(rng) * U(rng) * 1.4f;
+        const float x = 8.0f + 24.0f * U(rng), z = 4.0f + (DOMAIN_SIZE.z - 8.0f) * U(rng), r = 1.0f + 1.8f * U(rng) * U(rng) * 1.4f;
         if(!free_(x, z, r)) continue;
         placed.push_back({x, z, r});
         obs.push_back({false, {x, terrain(x, z) + 0.25f * r, z}, r, 0.0f});
@@ -100,7 +100,7 @@ int main(int argc, char* argv[]) {
       }
       int trees = 0;
       for(int tries = 0; tries < 8000 && trees < 48; tries++) {           // 林は斜面下部〜裾野に。黒松メッシュ (幹の半径は樹高の約 3%) に合わせる
-        const float x = 24.0f + 28.0f * U(rng), z = 2.5f + (DOMAIN.z - 5.0f) * U(rng), H = 8.0f + 4.0f * U(rng), r = 0.03f * H + 0.03f, hh = 0.5f * H;
+        const float x = 24.0f + 28.0f * U(rng), z = 2.5f + (DOMAIN_SIZE.z - 5.0f) * U(rng), H = 8.0f + 4.0f * U(rng), r = 0.03f * H + 0.03f, hh = 0.5f * H;
         if(!free_(x, z, r + 1.6f)) continue;                               // 樹冠の間から雪の動きが見えるよう間隔を空ける
         placed.push_back({x, z, r + 1.6f});
         obs.push_back({true, {x, terrain(x, z) + hh - 0.2f, z}, r, hh});
@@ -113,7 +113,7 @@ int main(int argc, char* argv[]) {
     // ── 雪の初期配置: 斜面上部の厚い層 (3..4.5m) ─────────────────────────────
     std::vector<glm::vec4> pos, vel;
     const float Vp = spacing * spacing * spacing;
-    for(float z = 4.0f; z < DOMAIN.z - 4.0f; z += spacing)
+    for(float z = 4.0f; z < DOMAIN_SIZE.z - 4.0f; z += spacing)
       for(float x = 2.5f; x < 24.0f; x += spacing) {
         const float depth = 3.0f + 1.5f * (0.5f + 0.5f * std::sin(x * 0.35f) * std::cos(z * 0.5f));
         const float h0    = terrain(x, z);
@@ -125,7 +125,7 @@ int main(int argc, char* argv[]) {
     HeadlessCtx ctx;
     ctx.init();
     MPMEngine e;
-    e.domainSize   = DOMAIN;
+    e.domainSize   = DOMAIN_SIZE;
     e.cellSize     = cell;
     e.maxParticles = uint32_t(pos.size());
     e.setFixedPointScale(a.fp_scale);
@@ -173,11 +173,11 @@ int main(int argc, char* argv[]) {
       }
     const uint32_t sdfIdx = e.uploadColliderMeshSDF(grid);
     cols.addMeshSDF(sdfIdx, grid, glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), {0, 0, 0}, {0, 0, 0}, 0.0f, a.ground_friction);
-    cols.addPlane({DOMAIN.x * 0.5f, 0.0f, DOMAIN.z * 0.5f}, {0, 1, 0}, 0.0f, 0.5f);
-    cols.addPlane({0.0f, DOMAIN.y * 0.5f, DOMAIN.z * 0.5f}, {1, 0, 0}, 0.0f, 0.1f);
-    cols.addPlane({DOMAIN.x, DOMAIN.y * 0.5f, DOMAIN.z * 0.5f}, {-1, 0, 0}, 0.0f, 0.1f);
-    cols.addPlane({DOMAIN.x * 0.5f, DOMAIN.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.1f);
-    cols.addPlane({DOMAIN.x * 0.5f, DOMAIN.y * 0.5f, DOMAIN.z}, {0, 0, -1}, 0.0f, 0.1f);
+    cols.addPlane({DOMAIN_SIZE.x * 0.5f, 0.0f, DOMAIN_SIZE.z * 0.5f}, {0, 1, 0}, 0.0f, 0.5f);
+    cols.addPlane({0.0f, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z * 0.5f}, {1, 0, 0}, 0.0f, 0.1f);
+    cols.addPlane({DOMAIN_SIZE.x, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z * 0.5f}, {-1, 0, 0}, 0.0f, 0.1f);
+    cols.addPlane({DOMAIN_SIZE.x * 0.5f, DOMAIN_SIZE.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.1f);
+    cols.addPlane({DOMAIN_SIZE.x * 0.5f, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z}, {0, 0, -1}, 0.0f, 0.1f);
     e.setColliders(cols);
     e.appendParticles(pos, vel);
 
@@ -194,7 +194,7 @@ int main(int argc, char* argv[]) {
       ctx.readBuffer(e.getVelocityBuffer(), 0, vel.data(), size_t(N) * sizeof(glm::vec4));
       char path[512];
       std::snprintf(path, sizeof path, "%s/frame_%05d.nbp", a.out.c_str(), f);
-      writeNbp(path, pos, vel, glm::vec3(0.0f), DOMAIN, 25.0f);
+      writeNbp(path, pos, vel, glm::vec3(0.0f), DOMAIN_SIZE, 25.0f);
       std::printf("frame %d/%d  %.1fs elapsed\n", f, a.frames, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
       std::fflush(stdout);
     }

@@ -4,8 +4,39 @@
 
 // PBF 密度+λ (反復2回目以降): 27セル走査をせず、初回 pbf_density が書いた nbrList を再利用する。
 // 近傍集合は substep 開始時の位置で固定 (Verlet list)。距離は最新の predPSorted で再評価する。
+// ただしリストが溢れた粒子は27セル走査する。
 
 layout(local_size_x = 256) in;
+
+float h, h2, rho0, poly6_coeff, spiky_coeff;
+vec3  pi;
+float rho = 0.0;
+vec3  grad_ci = vec3(0.0);
+float sum_grad_sq = 0.0;
+
+// ソート済みスロット k の粒子の寄与を加算する。自分自身(r=0)は rho にのみ入る。
+void accumulate(uint k) {
+    vec4 pjv = readVec4(pc.predPSortedIdx, k);
+    uint fj  = uint(pjv.w + 0.5);
+    if (fj != 1u && fj != 2u && fj != 3u && fj != 5u) return;
+
+    vec3 r   = pi - pjv.xyz;
+    float r2 = dot(r, r);
+    if (r2 >= h2) return;
+
+    float hr2 = h2 - r2;
+    rho += poly6_coeff * hr2 * hr2 * hr2;
+
+    if (fj != 1u && fj != 5u) return; // 境界はグラジエント和に含めない
+
+    float rlen = sqrt(r2);
+    if (rlen < 1e-6) return;
+    float hr = h - rlen;
+    vec3 grad_w = (spiky_coeff * hr * hr / rlen) * r;
+
+    grad_ci     += grad_w;
+    sum_grad_sq += dot(grad_w, grad_w) / (rho0 * rho0);
+}
 
 void main() {
     uint kSelf = gl_GlobalInvocationID.x;
@@ -14,44 +45,43 @@ void main() {
     uint fi   = uint(pk.w + 0.5);
     if (fi != 1u && fi != 5u) return;
     uint idx  = readUint(pc.sortedIdxIdx, kSelf);
-    vec3 pi   = pk.xyz;
-    float h   = pc.cellSize;
-    float h2  = h * h;
-    float h9  = h2 * h2 * h2 * h2 * h;
-    float rho0 = pc.stretchCompliance;
+    pi   = pk.xyz;
+    h    = pc.cellSize;
+    h2   = h * h;
+    rho0 = pc.stretchCompliance;
+    float h9 = h2 * h2 * h2 * h2 * h;
 
-    float poly6_coeff = 315.0 / (64.0 * 3.14159265 * h9);
-    float spiky_coeff = 45.0  / (3.14159265 * h2 * h2 * h2);
+    poly6_coeff = 315.0 / (64.0 * 3.14159265 * h9);
+    spiky_coeff = 45.0  / (3.14159265 * h2 * h2 * h2);
 
-    uint nbrN  = readUint(pc.invSortedIdxIdx, idx) >> 24;
+    uint nbrN = readUint(pc.invSortedIdxIdx, idx) >> 24;
 
-    // 自分自身(r=0)の寄与: nbrListは自分を含まないためここで加算する
-    float rho = poly6_coeff * h2 * h2 * h2;
-    vec3  grad_ci = vec3(0.0);
-    float sum_grad_sq = 0.0;
+    if (nbrN < MAX_NBR) {
+        accumulate(kSelf); // nbrList は自分を含まない
+        uint nbrBase = idx * MAX_NBR;
+        for (uint kk = 0u; kk < nbrN; ++kk)
+            accumulate(readUint(pc.nbrListIdx, nbrBase + kk));
+    } else {
+        // nbrList は MAX_NBR で切り捨てられ、欠落したまま計算すると密度を過小評価する
+        // (高密度な境界層で粒子がすり抜ける)。その粒子だけ pbf_density と同じ27セル走査をする。
+        ivec3 gi = ivec3(clamp((pi - pc.worldMin) / pc.cellSize,
+                               vec3(0.0), vec3(pc.gridRes) - vec3(1.0)));
+        uint mx[3], my[3], mz[3];
+        mortonAxisTriples(gi, mx, my, mz);
 
-    uint nbrBase = idx * MAX_NBR;
-    for (uint kk = 0u; kk < nbrN; ++kk) {
-        uint k   = readUint(pc.nbrListIdx, nbrBase + kk);
-        vec4 pjv = readVec4(pc.predPSortedIdx, k);
-        uint fj  = uint(pjv.w + 0.5);
+        for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec3 nc = gi + ivec3(dx, dy, dz);
+            if (any(lessThan(nc, ivec3(0))) ||
+                any(greaterThanEqual(nc, ivec3(pc.gridRes)))) continue;
 
-        vec3 r   = pi - pjv.xyz;
-        float r2 = dot(r, r);
-        if (r2 >= h2) continue;
+            uint cid   = mx[dx + 1] | my[dy + 1] | mz[dz + 1];
+            uint cnt   = readUint(pc.cellCountIdx, cid);
+            uint start = readUint(pc.cellOffsetIdx, cid) - cnt;
 
-        float hr2 = h2 - r2;
-        rho += poly6_coeff * hr2 * hr2 * hr2;
-
-        if (fj != 1u && fj != 5u) continue; // 境界はグラジエント和に含めない
-
-        float rlen = sqrt(r2);
-        if (rlen < 1e-6) continue;
-        float hr = h - rlen;
-        vec3 grad_w = (spiky_coeff * hr * hr / rlen) * r;
-
-        grad_ci     += grad_w;
-        sum_grad_sq += dot(grad_w, grad_w) / (rho0 * rho0);
+            for (uint k = start; k < start + cnt; ++k) accumulate(k);
+        }
     }
 
     float C = rho / rho0 - 1.0;

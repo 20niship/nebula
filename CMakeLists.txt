@@ -247,7 +247,7 @@ add_sim_example(fluid_spume examples/fluid_spume.cpp)
 
 # ── Pyro (グリッドベース煙・火炎) ヘッドレス実行例 ───────────────────────────
 if(APPLE)
-    set(PYRO_PLATFORM_WRAPPERS tests/helpers/VkWrapper.mm)
+    set(PYRO_PLATFORM_WRAPPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/helpers/VkWrapper.mm)
 else()
     set(PYRO_PLATFORM_WRAPPERS "")
 endif()

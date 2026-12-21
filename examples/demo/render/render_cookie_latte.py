@@ -13,6 +13,7 @@ from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(__file__))
 import common as C  # noqa: E402
+import cookie_fragments as F  # noqa: E402
 import cookie_matte as M  # noqa: E402
 
 src, out, spacing, *targets = sys.argv[sys.argv.index("--") + 1 :]
@@ -57,13 +58,70 @@ colors = {"crumb": (0.17, 0.085, 0.040), "filling": (0.045, 0.019, 0.01)}  # 濡
 wall = (CX, CZ, FLOOR, RIM, RB, RT)
 surfaces = {k: M.particle_surface(k, M.matte(k, c, 0.7, bump=0.0006), float(spacing), wall=wall, offset=-0.0003) for k, c in colors.items()}
 # チョコは泡立てたもの (ムース状) として、細かい気泡の凹凸を描画で足す
-surfaces["choco"] = M.particle_surface("choco", M.matte("choco", (0.042, 0.012, 0.004), 0.65, bump=0.0005, bump_scale=1600.0), float(spacing), wall=wall, smooth=3)
+surfaces["choco"] = M.particle_surface("choco", M.matte("choco", (0.042, 0.012, 0.004), 0.65, bump=0.0005, bump_scale=1600.0), float(spacing), wall=wall, smooth=3, offset=-0.0004)  # 層の境目は上の層を手前にする
 cream_mat = M.matte("cream", (0.86, 0.84, 0.79), 0.45, Subsurface_Weight=0.6, Subsurface_Scale=0.004)
-surfaces["cream"] = M.particle_surface("cream", cream_mat, float(spacing), wall=wall, smooth=7)  # 筋の間の隙間を埋めて、段差をならす
+surfaces["cream"] = M.particle_surface("cream", cream_mat, float(spacing), wall=wall, smooth=7, offset=-0.0005)  # 筋の間の隙間を埋めて、段差をならす
 # ミルクの色は粒子の濃度 (欠片から溶け出した細かい粉) で白から薄茶色へ変える
 stops = [(0.0, (0.82, 0.80, 0.74)), (0.10, (0.64, 0.52, 0.42)), (0.30, (0.38, 0.25, 0.17)), (0.55, (0.20, 0.11, 0.063)), (0.80, (0.105, 0.048, 0.024)), (1.0, (0.052, 0.022, 0.010))]
 milk_mat = M.ramp_material("milk", "conc", stops, rough=0.35, speckle=1.3, bump=0.0002, bump_scale=2200.0)
 surfaces["milk"] = M.particle_surface("milk", milk_mat, float(spacing), attr="conc", wall=wall, smooth=3)
+
+# 欠片を塊のまま移した場合、ミルクのショットは粒子ではなく欠片の形で描く (撹拌以降は崩れるので粒子)
+chunks = None
+if os.path.exists(f"{src}/milk/chunks.bin"):
+    dough = [(0.0, (0.12, 0.052, 0.015)), (0.28, (0.20, 0.095, 0.029)), (0.62, (0.28, 0.14, 0.046)), (0.70, (0.028, 0.012, 0.006)), (1.0, (0.028, 0.012, 0.006))]  # 濡れて少し暗い
+    inside = [(v, tuple(0.65 * x for x in c)) for v, c in dough]
+    chunks = F.Chunks(f"{src}/milk", dough, inside)
+    chunks.fragments.show(False)
+
+
+def read_nbp(path):
+    raw = open(path, "rb").read()
+    n = int(np.frombuffer(raw, np.uint32, 1, 4)[0])
+    lo, hi = np.frombuffer(raw, np.float32, 3, 8), np.frombuffer(raw, np.float32, 3, 20)
+    return lo + np.frombuffer(raw, np.uint16, 3 * n, 36).reshape(n, 3) * ((hi - lo) / 65535.0)
+
+
+# 飛沫と舞う欠片 (計算側の二次粒子) は大きさの違う小さな球で描く
+def droplets(name, mat, radius):
+    import bmesh
+    me = []
+    for k, s in enumerate((0.5, 0.75, 1.0, 1.6)):
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=1, radius=radius * s)
+        mesh = bpy.data.meshes.new(f"{name}{k}")
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.materials.append(mat)
+        me.append(mesh)
+    return me, []
+
+
+spray_kinds = {"spray": droplets("spray", M.matte("spraymat", (0.82, 0.80, 0.74), 0.3), 0.0009), "spraycrumb": droplets("bit", M.matte("bitmat", (0.12, 0.055, 0.022), 0.8), 0.0009)}
+
+# ミルクの色の方位平均 (描画側の塗り分け。物理の結果ではない)。
+# 壁際の流れは格子の軸に沿った 4 回対称の偏りを持ち、濃度が正面に山形の柱になって出る (計算側では直せていない)。
+# 高さと半径ごとの平均に AZIMUTH の割合で寄せて隠す。AZIMUTH=0 で計算結果そのままになる
+AZIMUTH = float(os.environ.get("AZIMUTH", "0.85"))
+
+
+def azimuthal_mean(pos, conc):
+    r = np.hypot(pos[:, 0] - CX, pos[:, 2] - CZ)
+    edge = RB + (RT - RB) * np.clip((pos[:, 1] - FLOOR) / (RIM - FLOOR), 0.0, 1.0)
+    # 半径は壁からの距離で、(高さ 3 mm, 距離 3 mm) の区画を双一次補間する
+    gy = np.clip((pos[:, 1] - FLOOR) / 0.003, 0.0, None)
+    gr = np.clip((edge - r) / 0.003, 0.0, None)
+    iy, ir = gy.astype(int), gr.astype(int)
+    fy, fr = gy - iy, gr - ir
+    total, weight = np.zeros((iy.max() + 2, ir.max() + 2)), np.zeros((iy.max() + 2, ir.max() + 2))
+    corners = [(a, b, (fy if a else 1 - fy) * (fr if b else 1 - fr)) for a in (0, 1) for b in (0, 1)]
+    for a, b, w in corners:
+        np.add.at(total, (iy + a, ir + b), w * conc)
+        np.add.at(weight, (iy + a, ir + b), w)
+    table = total / np.maximum(weight, 1e-9)
+    mean = sum(w * table[iy + a, ir + b] for a, b, w in corners)
+    return conc + AZIMUTH * (mean - conc)
+
 
 steel = C.material("steel", (0.55, 0.56, 0.58, 1), 0.25, Metallic=1.0)
 # 撹拌中のフォーマー: 羽根は demo_cookie_latte.cpp の当たり判定と同じ 4 枚、その上は軸と本体
@@ -94,10 +152,28 @@ for target in targets:
     for k, ob in surfaces.items():
         path = f"{src}/{shot}/{k}_{f:05d}"
         if k == "milk":
-            M.set_particles(ob, path + ".nbp", "conc", np.fromfile(path + ".conc", np.uint8) / 255.0)
+            conc = np.fromfile(path + ".conc", np.uint8) / 255.0
+            M.set_particles(ob, path + ".nbp", "conc", azimuthal_mean(read_nbp(path + ".nbp"), conc) if AZIMUTH > 0 and len(conc) else conc)
         else:
             M.set_particles(ob, path + ".nbp")
         ob.hide_render = len(ob.data.vertices) == 0
+    if chunks:
+        if shot == "milk":
+            surfaces["crumb"].hide_render = surfaces["filling"].hide_render = True
+        chunks.fragments.show(shot == "milk")
+        if shot == "milk":  # 結合している粒は欠片の形に含まれるので隠し直す
+            chunks.set_particles([read_nbp(f"{src}/{shot}/{k}_{f:05d}.nbp") for k in ("crumb", "filling")])
+    for kind, (meshes, objects) in spray_kinds.items():
+        path = f"{src}/{shot}/{kind}_{f:05d}.nbp"
+        pts = read_nbp(path) if os.path.exists(path) else np.zeros((0, 3))
+        while len(objects) < len(pts):
+            ob = bpy.data.objects.new(f"{kind}{len(objects)}", meshes[len(objects) % len(meshes)])
+            bpy.context.scene.collection.objects.link(ob)
+            objects.append(ob)
+        for i, ob in enumerate(objects):
+            ob.hide_render = i >= len(pts)
+            if i < len(pts):
+                ob.location = C.sim_to_blender(pts[i].tolist())
     x, y, z, angle, active = next(l.split()[1:] for l in open(f"{src}/{shot}/tool.txt") if int(l.split()[0]) == f)
     tool = frother if shot == "froth" else nozzle
     tool.location = C.sim_to_blender((float(x), float(y), float(z)))

@@ -13,6 +13,7 @@ from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(__file__))
 import common as C  # noqa: E402
+import cookie_fragments as F  # noqa: E402
 import cookie_matte as M  # noqa: E402
 
 src, out, *frames = sys.argv[sys.argv.index("--") + 1 :]
@@ -35,11 +36,15 @@ glass = M.glass("glass")
 # 色の濃淡は計算側が粒子ごとに書いた値 (*.shade: 0..160 = 焼きむら, 255 = チョコ片)
 dough = [(0.0, (0.18, 0.078, 0.022)), (0.28, (0.29, 0.14, 0.042)), (0.62, (0.39, 0.20, 0.066)), (0.70, (0.035, 0.014, 0.007)), (1.0, (0.035, 0.014, 0.007))]
 broken = [(0.0, (0.085, 0.035, 0.011)), (0.28, (0.16, 0.070, 0.021)), (0.62, (0.25, 0.12, 0.038)), (0.70, (0.030, 0.012, 0.006)), (1.0, (0.030, 0.012, 0.006))]
-surfaces = {
-    k: M.particle_surface(k, M.ramp_material(k, "shade", stops, rough=0.75, bump=0.0008, bump_scale=1100.0), spacing, attr="shade")
-    for k, stops in (("biscuit", dough), ("broken", broken))
-}
-surfaces["cream"] = M.particle_surface("cream", M.matte("cream", (0.055, 0.022, 0.01), 0.4), spacing)
+rigid = os.path.exists(f"{src}/frag_def.txt")  # 計算が剛体の欠片なら多面体で、MPM なら粒子の表面化で描く
+if rigid:
+    fragments, surfaces = F.Fragments(src, dough, broken), {}
+else:
+    surfaces = {
+        k: M.particle_surface(k, M.ramp_material(k, "shade", stops, rough=0.75, bump=0.0008, bump_scale=1100.0), spacing, attr="shade")
+        for k, stops in (("biscuit", dough), ("broken", broken))
+    }
+    surfaces["cream"] = M.particle_surface("cream", M.matte("cream", (0.055, 0.022, 0.01), 0.4), spacing)
 
 # 器: 厚みのある丸い器と台座。内側の面は計算の器 (球を底で切った形) と同じ
 T = 0.0045
@@ -76,6 +81,8 @@ CAMERAS = [
 poses = {int(l.split()[0]): np.array(l.split()[1:], float) for l in open(f"{src}/pestle.txt")}
 os.makedirs(out, exist_ok=True)
 for f in map(int, frames or sorted(poses)):
+    if rigid:
+        fragments.set_frame(f)
     for k, ob in surfaces.items():
         path = f"{src}/{k}_{f:05d}"
         if k == "cream":

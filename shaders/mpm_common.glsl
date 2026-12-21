@@ -80,6 +80,8 @@ layout(push_constant) uniform PC {
 #define PHASE_CONC      6u // 流体の濃度の格子バッファ (0=溶出なし)
 #define PHASE_DISSOLVE  7u // 固体に触れた流体の濃度が増える速さ [1/s]
 #define PHASE_DIFFUSE   8u // 濃度が拡散する速さ (格子平均へ寄せる率) [1/s]
+#define PHASE_SETTLE    9u // 濃度が 1 セル下へ沈む速さ [1/s]
+#define PHASE_FLOOR    10u // 沈んだ濃度が溜まる床の高さ [m]
 #define phaseWord(k)    buffers[pc.phaseIdx].data[(k)]
 #define phaseFloat(k)   uintBitsToFloat(buffers[pc.phaseIdx].data[(k)])
 

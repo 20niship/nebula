@@ -1221,3 +1221,43 @@ TEST_CASE("MPM TwoPhase - 流体に浸かった固体は密度が小さければ
   CHECK(rise(2000.0f) < -0.01f);
   ctx.cleanup();
 }
+
+TEST_CASE("MPM TwoPhase - 濃度の沈降は床に溜まり、上を薄くする") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  MPMEngine e;
+  e.domainSize    = {1.0f, 1.6f, 1.0f};
+  e.cellSize      = h;
+  e.maxParticles  = 4000;
+  e.solidMask     = 1u << 1;
+  e.phaseFluidRho = 1000.0f;
+  e.settleRate    = 2.0f;
+  e.settleFloor   = 0.2f; // 壁は端の 2 セル
+  e.setFixedPointScale(1e6f);
+  e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  MaterialParams water = presetWater(1000.0f, 2e4f);
+  water.hardening      = 1.0f;
+  e.setMaterials({water});
+  e.numSubsteps = 20;
+  e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+  std::vector<glm::vec4> pos, vel;
+  addBlock(pos, vel, {0.5f, 0.5f, 0.5f}, 12, sp, sp, 0); // 床の上の水 (高さ 0.2..0.8)
+  e.appendParticles(pos, vel);
+  e.setConcentration(std::vector<float>(pos.size(), 0.4f));
+  const auto out = run(e, ctx, 100, 5e-3f);
+  std::vector<float> alpha(2 * out.size());
+  ctx.readBuffer(e.getConcentrationBuffer(), 0, alpha.data(), alpha.size() * sizeof(float));
+  float bottom = 0.0f, top = 0.0f;
+  int nb = 0, nt = 0;
+  for(size_t i = 0; i < out.size(); i++) {
+    if(out[i].y < 0.3f) bottom += alpha[2 * i], nb++;
+    if(out[i].y > 0.65f) top += alpha[2 * i], nt++;
+  }
+  REQUIRE(nb > 0);
+  REQUIRE(nt > 0);
+  CHECK(bottom / float(nb) > 0.55f);
+  CHECK(top / float(nt) < 0.25f);
+  e.cleanup();
+  ctx.cleanup();
+}

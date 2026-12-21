@@ -17,9 +17,11 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
     std::memcpy(&words[3], &dragTime, 4);
     std::memcpy(&words[4], &phaseFluidRho, 4);
     std::memcpy(&words[5], &phaseSolidRho, 4);
-    words[6] = dissolveRate > 0.0f || diffuseRate > 0.0f ? attrBuf_.addAttribute("gridConc", sizeof(float), NC) : 0u;
+    words[6] = dissolveRate > 0.0f || diffuseRate > 0.0f || settleRate > 0.0f ? attrBuf_.addAttribute("gridConc", sizeof(float), NC) : 0u;
     std::memcpy(&words[7], &dissolveRate, 4);
     std::memcpy(&words[8], &diffuseRate, 4);
+    std::memcpy(&words[9], &settleRate, 4);
+    std::memcpy(&words[10], &settleFloor, 4);
     phaseIdx_ = attrBuf_.addAttribute("phase", sizeof(uint32_t), 16);
     attrBuf_.upload("phase", words, sizeof(words), cmdPool_, queue_);
   }

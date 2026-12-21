@@ -142,6 +142,7 @@ void main() {
     uint massBuf = pc.gridMassIdx, momBuf = pc.gridMomIdx;
     bool solid = false;
     float solidAcc = 0.0, concAcc = 0.0;
+    float upConcAcc = 0.0, upMassAcc = 0.0; // 1 セル上の節点の濃度と質量 (沈降で上から入る分)
 #ifndef NO_DEFORMATION
     if (pc.phaseIdx != 0u) {
         uint m = min(floatBitsToUint(readVec4(pc.velIdx, p).w), 31u);
@@ -184,6 +185,11 @@ void main() {
         if (mass < 1e-10) continue;
 #ifndef NO_DEFORMATION
         if (pc.phaseIdx != 0u && !solid && phaseWord(PHASE_CONC) != 0u) concAcc += w * decodeFixed(readUint(phaseWord(PHASE_CONC), nid));
+        if (pc.phaseIdx != 0u && !solid && phaseWord(PHASE_CONC) != 0u && phaseFloat(PHASE_SETTLE) > 0.0 && nijk.y + 1 < int(pc.gridRes.y)) {
+            uint up = mortonEncodeI(nijk + ivec3(0, 1, 0));
+            upConcAcc += w * decodeFixed(readUint(phaseWord(PHASE_CONC), up));
+            upMassAcc += w * decodeFixed(readUint(pc.gridMassIdx, up));
+        }
 #endif
         vec3 vi = readVec4(momBuf, nid).xyz;
         rhoAcc += w * mass;
@@ -265,6 +271,11 @@ void main() {
                 float c = readFloat(pc.alphaIdx, 2u * p);
                 c = mix(c, concAcc / max(rhoAcc, 1e-12), min(phaseFloat(PHASE_DIFFUSE) * pc.dt, 1.0));
                 c += pc.dt * phaseFloat(PHASE_DISSOLVE) * clamp(phiS, 0.0, 1.0) * (1.0 - c);
+                // 細かい粉の沈降: 上の流体の濃度が入り、自分の濃度が下へ抜ける。床では抜けないので底に溜まり、
+                // 上に流体が無い液面側は薄くなる (粒子ごとの近似で、粉の総量は厳密には保存しない)
+                float below = clamp((xp.y - phaseFloat(PHASE_FLOOR)) / pc.cellSize - 1.0, 0.0, 1.0);
+                float above = clamp(upMassAcc / max(rhoAcc, 1e-12), 0.0, 1.0);
+                c += pc.dt * phaseFloat(PHASE_SETTLE) * (upConcAcc / max(upMassAcc, 1e-12) * above - c * below);
                 writeFloat(pc.alphaIdx, 2u * p, clamp(c, 0.0, 1.0));
             }
         }

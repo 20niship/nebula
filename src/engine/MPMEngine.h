@@ -28,6 +28,8 @@ public:
   float phaseSolidRho   = 1000.0f; // 固体の密度 [kg/m^3]
   float dissolveRate    = 0.0f;    // 固体に触れた流体の濃度が増える速さ [1/s] (dissolveRate か diffuseRate が正なら濃度を持つ)
   float diffuseRate     = 0.0f;    // 濃度が拡散する速さ [1/s]。濃度は NACC の状態 (alpha) と同じ領域を使うので、NACC を流体側の材料にする場合は併用できない
+  float settleRate      = 0.0f;    // 流体の濃度 (細かい粉) が 1 セル下へ沈む速さ [1/s] (= 沈降速度 / cellSize)。0=沈まない
+  float settleFloor     = 0.0f;    // 沈んだ粉が溜まる床の高さ y [m]
   // 流体の濃度 (0..1) は粒子ごとの float2 の第 1 成分 (NACC の履歴と同じバッファ。流体は NACC を使わない)
   VkBuffer getConcentrationBuffer() const { return attrBuf_.getBuffer("alpha"); }
   // 粒子 [0, conc.size()) の濃度を設定する (前の計算の続きから始めるとき。appendParticles の後に呼ぶ)

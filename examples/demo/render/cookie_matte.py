@@ -51,8 +51,8 @@ def matte(name, color, alpha=1.0):
     return m
 
 
-def particle_surface(name, mat, spacing):
-    voxel, radius = 0.8 * spacing, 1.05 * spacing  # 表面化の解像度と粒子半径
+def particle_surface(name, mat, spacing, attr=None, fine=False):
+    voxel, radius = (0.6 * spacing, 0.85 * spacing) if fine else (0.8 * spacing, 1.05 * spacing)  # 表面化の解像度と粒子半径
     """頂点だけの mesh に粒子位置を入れると、表面に変換して描くオブジェクト。"""
     sc = bpy.context.scene
     ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
@@ -77,17 +77,50 @@ def particle_surface(name, mat, spacing):
     msh.inputs["Voxel Size"].default_value = voxel
     msh.inputs["Threshold"].default_value = 0.1
     smat.inputs["Material"].default_value = mat
-    for a, b in ((inp, pts), (pts, vol), (vol, msh), (msh, smat), (smat, outp)):
+    for a, b in ((inp, pts), (pts, vol), (vol, msh), (msh, smat)):
         ng.links.new(a.outputs[0], b.inputs[0])
+    tail = smat
+    if attr:  # 表面の頂点へ、一番近い粒子の属性を写す (粒子 → ボリュームの変換で属性は消えるため)
+        near, idx = n.new("GeometryNodeSampleNearest"), n.new("GeometryNodeSampleIndex")
+        src, pos, store = n.new("GeometryNodeInputNamedAttribute"), n.new("GeometryNodeInputPosition"), n.new("GeometryNodeStoreNamedAttribute")
+        src.data_type = idx.data_type = store.data_type = "FLOAT"
+        src.inputs["Name"].default_value = store.inputs["Name"].default_value = attr
+        ng.links.new(inp.outputs[0], near.inputs["Geometry"])
+        ng.links.new(pos.outputs[0], near.inputs["Sample Position"])
+        ng.links.new(inp.outputs[0], idx.inputs["Geometry"])
+        ng.links.new(src.outputs["Attribute"], idx.inputs["Value"])
+        ng.links.new(near.outputs["Index"], idx.inputs["Index"])
+        ng.links.new(smat.outputs[0], store.inputs["Geometry"])
+        ng.links.new(idx.outputs["Value"], store.inputs["Value"])
+        tail = store
+    ng.links.new(tail.outputs[0], outp.inputs[0])
     ob.modifiers.new("gn", "NODES").node_group = ng
     return ob
 
 
-def set_particles(ob, path):
+def ramp_material(name, attr, stops):
+    """頂点属性の値 (0..1) で色が変わるマット。stops = [(値, (r, g, b)), ...]"""
+    m = matte(name, stops[0][1])
+    nt = m.node_tree
+    a, ramp = nt.nodes.new("ShaderNodeAttribute"), nt.nodes.new("ShaderNodeValToRGB")
+    a.attribute_name = attr
+    el = ramp.color_ramp.elements
+    while len(el) < len(stops):
+        el.new(1.0)
+    for e, (v, c) in zip(el, stops):
+        e.position, e.color = v, (*c, 1)
+    nt.links.new(a.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], nt.nodes["Principled BSDF"].inputs["Base Color"])
+    return m
+
+
+def set_particles(ob, path, attr=None, values=None):
     v = C.to_blender(positions(path)).astype(np.float32)
     ob.data.clear_geometry()
     ob.data.vertices.add(len(v))
     ob.data.vertices.foreach_set("co", v.ravel())
+    if attr:
+        ob.data.attributes.new(attr, "FLOAT", "POINT").data.foreach_set("value", np.asarray(values, np.float32))
     ob.data.update()
 
 

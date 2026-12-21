@@ -7,6 +7,7 @@ import os
 import sys
 
 import bpy
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 import common as C  # noqa: E402
@@ -25,13 +26,21 @@ glass = M.matte("mug", (0.6, 0.75, 0.85), 0.1)
 M.revolve("mug", [(0, FLOOR), (R, FLOOR), (R, RIM), (R + WALL, RIM), (R + WALL, FLOOR - 0.008)], glass, origin=(CX, 0, CZ))
 
 colors = {"milk": (0.8, 0.76, 0.66), "crumb": (0.3, 0.13, 0.035), "choco": (0.12, 0.045, 0.015), "cream": (0.92, 0.9, 0.86), "filling": (0.07, 0.03, 0.015)}
-surfaces = {k: M.particle_surface(k, M.matte(k, c), float(spacing)) for k, c in colors.items()}
+surfaces = {k: M.particle_surface(k, M.matte(k, c), float(spacing)) for k, c in colors.items() if k not in ("milk", "cream")}
+surfaces["cream"] = M.particle_surface("cream", M.matte("cream", colors["cream"]), float(spacing), fine=True)  # 角を残す
+# ミルクの色は粒子の濃度 (欠片から溶け出した細かい粉) で白から薄茶色へ変える
+milk_mat = M.ramp_material("milk", "conc", [(0.0, colors["milk"]), (0.25, (0.52, 0.36, 0.23)), (0.7, (0.25, 0.12, 0.05))])
+surfaces["milk"] = M.particle_surface("milk", milk_mat, float(spacing), attr="conc")
 
 steel = M.matte("tool", (0.3, 0.33, 0.38))
 frother = bpy.data.objects.new("frother", None)
 sc.collection.objects.link(frother)
-for half in ((0.012, 0.0035, 0.0016), (0.0016, 0.0035, 0.012)):
-    C.box("blade", (0, 0, 0), half, steel).parent = frother
+for k in range(4):  # demo_cookie_latte.cpp の 4 枚の傾けた羽根と同じ形
+    a = math.pi / 2 * k
+    blade = C.box("blade", (0, 0, 0), (0.0065, 0.0045, 0.0013), steel)
+    blade.parent = frother
+    blade.location = (0.0075 * math.cos(a), 0.0075 * math.sin(a), 0)
+    blade.rotation_euler = (0.7, 0, a)
 M.revolve("shaft", [(0.002, 0.002), (0.002, 0.088)], steel).parent = frother
 nozzle = M.revolve("nozzle", [(0.008, 0.0), (0.008, 0.02), (0.014, 0.03), (0.014, 0.05)], steel)
 
@@ -40,7 +49,11 @@ for target in targets:
     shot, f = target.split(":")
     f = int(f)
     for k, ob in surfaces.items():
-        M.set_particles(ob, f"{src}/{shot}/{k}_{f:05d}.nbp")
+        path = f"{src}/{shot}/{k}_{f:05d}"
+        if k == "milk":
+            M.set_particles(ob, path + ".nbp", "conc", np.fromfile(path + ".conc", np.uint8) / 255.0)
+        else:
+            M.set_particles(ob, path + ".nbp")
     x, y, z, angle, active = next(l.split()[1:] for l in open(f"{src}/{shot}/tool.txt") if int(l.split()[0]) == f)
     tool = frother if shot == "froth" else nozzle
     tool.location = C.sim_to_blender((float(x), float(y), float(z)))

@@ -166,7 +166,8 @@ int main(int argc, char* argv[]) {
     const uint32_t res = uint32_t(std::round(kDom / cell));
     grid.res      = res;
     grid.cellSize = cell;
-    grid.localMin = glm::vec3(0.0f);
+    // シェーダは data[i] を localMin + i*cell の値として読むので、セル中心で埋めるなら localMin を半セルずらす
+    grid.localMin = glm::vec3(0.5f * cell);
     grid.data.resize(size_t(res) * res * res);
     for(uint32_t z = 0; z < res; z++)
       for(uint32_t y = 0; y < res; y++)

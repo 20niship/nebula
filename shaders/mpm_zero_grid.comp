@@ -31,6 +31,7 @@ void main() {
     if (pc.phaseIdx != 0u) {
         writeVec4(phaseWord(PHASE_MOM), i, vec4(0.0));
         writeFloat(phaseWord(PHASE_MASS), i, 0.0);
+        writeFloat(phaseWord(PHASE_VOL), i, 0.0);
         if (phaseWord(PHASE_CONC) != 0u) writeFloat(phaseWord(PHASE_CONC), i, 0.0);
     }
 }

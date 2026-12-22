@@ -29,7 +29,7 @@ struct Args : public argparse::Args {
   float& fps          = kwarg("fps", "output frame rate").set_default(24.0f);
   float& spacing      = kwarg("spacing", "particle spacing [m]; must be the same for all shots").set_default(0.001f);
   float& wallSoft     = kwarg("wall-soft", "mug wall: width of the band where the wall condition is blended in [grid cells] (0 = binary wall)").set_default(1.0f);
-  float& tension      = kwarg("tension", "milk surface tension sigma [N/m] (0 = off; water is 0.072), pour shot only").set_default(0.15f);
+  float& tension      = kwarg("tension", "liquid surface tension sigma [N/m] (0 = off; water is 0.072, milk about 0.05)").set_default(0.06f);
   float& cfl          = kwarg("cfl", "c*dt/dx").set_default(0.3f);
   float& drag         = kwarg("drag", "crumb/liquid relative velocity relaxation time [s] (0 = single velocity field)").set_default(0.05f);
   float& solidRho     = kwarg("crumb-rho", "crumb density [kg/m^3] (0 = shot default)").set_default(0.0f);
@@ -47,12 +47,14 @@ static float mugRadius(float y) { return glm::mix(kRBot, kRTop, glm::clamp((y - 
 enum : uint32_t { MILK = 0, CRUMB, CHOCO, CREAM, FILLING, NMAT };
 static const char* kMatName[NMAT] = {"milk", "crumb", "choco", "cream", "filling"};
 
+// 計算上の壁の厚み。格子セルの 1.5 倍より薄いと SDF が壁を表せず粒子が抜けるので、粗い解像度では厚くする
+static float gWall = kWall;
 static float mugSdf(const glm::vec3& p) {
   if(p.y >= kRim) return 1.0f;
   const float r = std::hypot(p.x - kC, p.z - kC);
   const float ri   = mugRadius(p.y);
-  const float wall = std::max(ri - r, r - (ri + kWall)); // 壁の外側は空間 (溢れたものは机に落ちる)
-  return r < ri + kWall ? std::min(wall, p.y - kFloor) : wall;
+  const float wall = std::max(ri - r, r - (ri + gWall)); // 壁の外側は空間 (溢れたものは机に落ちる)
+  return r < ri + gWall ? std::min(wall, p.y - kFloor) : wall;
 }
 
 static float asFloat(uint32_t u) {
@@ -383,7 +385,7 @@ static const Shot kShots[] = {
   {"milk", nullptr, 3.0f, MILK, 0.0055f, 1.1f, 150e-6f, 0.5f, 850.0f, true},
   {"froth", "milk", 5.8f, -1, 0, 0, 0, 0.0f, 1250.0f, false, 0.8f, 1.2f, 1.3f},
   {"choco", "froth", 2.5f, CHOCO, 0.006f, 0.45f, 68e-6f, 0.0f, 1250.0f},
-  {"whip", "choco", 4.6f, CREAM, 0.0135f, 0.14f, 185e-6f, 0.0f, 1250.0f},
+  {"whip", "choco", 4.6f, CREAM, 0.0135f, 0.14f, 150e-6f, 0.0f, 1250.0f},
 };
 
 struct Tool {
@@ -402,7 +404,7 @@ static glm::vec3 toolAt(const std::string& shot, float t, float surface) {
     const float u      = glm::clamp((t - kPipeStart) / (kPipeEnd - kPipeStart), 0.0f, 1.0f);
     // 前半で口の全面を渦で埋め、後半は内側へ寄せながら積み上げる。周回の間隔は筋の太さより狭くして、隣の筋と融合させる
     const float turns  = 6.2831853f * (3.0f * std::min(u / 0.45f, 1.0f) + 1.6f * glm::clamp((u - 0.45f) / 0.3f, 0.0f, 1.0f) + 1.0f * glm::clamp((u - 0.75f) / 0.25f, 0.0f, 1.0f));
-    const float ring   = u < 0.45f ? glm::mix(0.027f, 0.005f, u / 0.45f) : u < 0.75f ? glm::mix(0.024f, 0.013f, (u - 0.45f) / 0.3f) : glm::mix(0.013f, 0.0f, glm::smoothstep(0.75f, 0.92f, u));
+    const float ring   = u < 0.45f ? glm::mix(0.022f, 0.005f, u / 0.45f) : u < 0.75f ? glm::mix(0.020f, 0.012f, (u - 0.45f) / 0.3f) : glm::mix(0.013f, 0.0f, glm::smoothstep(0.75f, 0.92f, u));
     const float wobble = 0.0015f * (1.0f - glm::smoothstep(0.85f, 1.0f, u)); // ひだの凹凸
     const float r      = ring + wobble * std::sin(5.0f * turns);
     const float height = 0.012f + 0.014f * glm::smoothstep(0.45f, 0.75f, u) + 0.016f * glm::smoothstep(0.75f, 0.92f, u) +
@@ -423,12 +425,13 @@ int main(int argc, char* argv[]) {
       if(a.shot == s.name) sh = &s;
     if(!sh) throw std::runtime_error("unknown shot " + a.shot);
     const float sp = a.spacing, cell = 2.0f * sp, Vp = sp * sp * sp;
+    gWall = std::max(kWall, 1.5f * cell);
     const float seconds = a.seconds > 0.0f ? a.seconds : sh->seconds;
     const std::string dir = a.out + "/" + a.shot;
     std::filesystem::create_directories(dir);
 
     // ── 材料 ─────────────────────────────────────────────────────────────
-    MaterialParams milk = presetWater(1030.0f, 5e4f);
+    MaterialParams milk = presetWater(1030.0f, 1.5e5f); // 音速 12 m/s (注ぎの速さの 10 倍) で体積を保つ
     milk.flipOverride   = 0.6f;
     milk.hardening      = 1.0f; // 圧力は現在の密度から (J の履歴を使うと、すき間のある形のまま固まる)
     const float crumbRho = a.solidRho > 0.0f ? a.solidRho : sh->crumbRho;
@@ -436,17 +439,16 @@ int main(int argc, char* argv[]) {
     crumb.q_cohesion     = a.cohesion;
     crumb.M_friction     = a.friction;
     if(sh->chunks) crumb.q_cohesion = 3000.0f; // 粘着の強い砂: 降伏するまで弾性で、欠片の形が残る
-    MaterialParams choco = presetMud(3e4f, 0.4f, 700.0f); // 泡立てたチョコ (ムース状): ミルクより軽いので上に層ができる
-    choco.M_friction     = 0.01f;
-    choco.q_cohesion     = 35.0f; // ムースは上に絞ったホイップを支える程度の降伏応力を持つ
-    choco.viscosity      = 1.5f;
-    // ホイップを絞る頃には静置して締まる (締まる過程は解かずショットで切り替える)。軟らかいままだと絞った勢いでクリームが潜る
-    if(a.shot == "whip") choco.q_cohesion = 250.0f;
+    // 溶けたチョコソース: 粘い液体。ミルク (1030) より少し軽くして上に層ができる
+    MaterialParams choco = presetWater(960.0f, 1.5e5f);
+    choco.viscosity      = 2.0f;
+    choco.hardening      = 1.0f;
     MaterialParams cream = presetMud(2e4f, 0.35f, 350.0f); // 降伏応力が高く形を保つ
     cream.M_friction     = 0.3f;
     cream.q_cohesion     = 400.0f;
     cream.viscosity      = 1.0f;
-    crumb.flipOverride = choco.flipOverride = cream.flipOverride = 1e-6f;
+    crumb.flipOverride = cream.flipOverride = 1e-6f;
+    choco.flipOverride = 0.3f;
     const std::vector<MaterialParams> mats{milk, crumb, choco, cream, crumb}; // FILLING は欠片と同じ物性 (描画色だけ違う)
     float c = 0.0f;
     for(const auto& m : mats) c = std::max(c, std::sqrt((m.model == uint32_t(MaterialModel::FLUID) ? m.bulkK : m.lambda + 2.0f * m.mu) / m.rho0));
@@ -527,7 +529,7 @@ int main(int argc, char* argv[]) {
       e.diffuseRate   = sh->diffuse;
       e.settleRate    = sh->settleConc;
       e.settleFloor   = kFloor;
-      e.surfaceTension = a.shot == "milk" ? a.tension : 0.0f; // 注ぎの飛沫と王冠だけ
+      e.surfaceTension = a.tension;
     }
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
     e.flip_ratio = 0.5f; // 旧速度バッファを有効にする (混合率は材料ごと)
@@ -547,6 +549,18 @@ int main(int argc, char* argv[]) {
     const uint32_t sdfIdx = e.uploadColliderMeshSDF(grid);
     e.appendParticles(pos, vel);
     e.setConcentration(conc);
+    // 前のショットの F・応力・APIC (state_<shot>.f.bin)。あれば変形の状態も引き継ぐ
+    if(sh->prev) {
+      if(FILE* f = std::fopen((a.out + "/state_" + sh->prev + ".f.bin").c_str(), "rb")) {
+        std::vector<std::vector<uint8_t>> state;
+        for(const auto& [buf, stride] : e.getStateBuffers()) {
+          state.emplace_back(pos.size() * stride);
+          if(std::fread(state.back().data(), 1, state.back().size(), f) != state.back().size()) throw std::runtime_error("truncated state f.bin");
+        }
+        std::fclose(f);
+        e.setState(state);
+      }
+    }
 
     Spray spray;
     const bool splash   = a.shot == "milk" && a.spray > 0.0f;
@@ -585,7 +599,12 @@ int main(int argc, char* argv[]) {
             active = true;
             // 星形の口金は進みながら少し回す (筋がねじれて重なる)
             const float twist = sh->pour == CREAM ? 4.0f * t : 0.0f, ct = std::cos(twist), st = std::sin(twist);
-            travelled += sh->speed * dt;
+            // 液体の注ぎは手元の揺れで流量と向きがわずかに脈動する。Rayleigh-Plateau で最も育つ波長 (約 9a) に対応する周波数を含める
+            const bool liquid = sh->pour != CREAM;
+            const float fr    = 6.2832f * sh->speed / (9.0f * sh->radius);
+            const float pulse = liquid ? 1.0f + 0.04f * std::sin(fr * t) + 0.025f * std::sin(0.37f * fr * t + 1.3f) : 1.0f;
+            const glm::vec2 sway = liquid ? 0.02f * glm::vec2(std::sin(0.61f * fr * t), std::sin(0.43f * fr * t + 2.0f)) : glm::vec2(0.0f);
+            travelled += sh->speed * pulse * dt;
             np.clear();
             nv.clear();
             while(travelled >= sp && poured + disc.size() <= pourMax) {
@@ -597,7 +616,7 @@ int main(int argc, char* argv[]) {
                 // 液体は層の間隔いっぱいまでずらす (層のまま落ちると、伸びた流れに輪の縞が残る)
                 const float k = sh->pour == CREAM ? 1.0f : 2.5f;
                 np.emplace_back(h.x + ct * d.x - st * d.y + jitter(jitterRng), h.y - travelled + k * jitter(jitterRng), h.z + st * d.x + ct * d.y + jitter(jitterRng), Vp);
-                nv.emplace_back(0.0f, -sh->speed, 0.0f, asFloat(uint32_t(sh->pour)));
+                nv.emplace_back(sway.x, -sh->speed * pulse, sway.y, asFloat(uint32_t(sh->pour)));
               }
               poured = e.liveParticleCount() - initial + uint32_t(np.size());
             }
@@ -707,6 +726,14 @@ int main(int argc, char* argv[]) {
     FILE* f = std::fopen(st.c_str(), "wb");
     const uint32_t n = uint32_t(pos.size());
     if(!f || std::fwrite(&n, 4, 1, f) != 1 || std::fwrite(pos.data(), 16, n, f) != n || std::fwrite(vel.data(), 16, n, f) != n || std::fwrite(conc.data(), 4, n, f) != n) throw std::runtime_error("cannot write " + st);
+    std::fclose(f);
+    f = std::fopen((a.out + "/state_" + a.shot + ".f.bin").c_str(), "wb");
+    if(!f) throw std::runtime_error("cannot write state f.bin");
+    for(const auto& [buf, stride] : e.getStateBuffers()) {
+      std::vector<uint8_t> data(size_t(n) * stride);
+      ctx.readBuffer(buf, 0, data.data(), data.size());
+      if(std::fwrite(data.data(), 1, data.size(), f) != data.size()) throw std::runtime_error("cannot write state f.bin");
+    }
     std::fclose(f);
     e.cleanup();
     ctx.cleanup();

@@ -75,6 +75,9 @@ void main() {
   // FORCE_AUTOGEN_POST マーカー(位置制約)はここには存在しない。
   // FORCE_AUTOGEN_END
 
+  float wallSdf = 1e6; // 容器の壁までの距離 (二相のときだけ)
+  if(pc.phaseIdx != 0u) CONTAINER_SDF(forcePos, wallSdf)
+
   // ── 二相の結合 (抗力と浮力) ──
   // 流体の圧力は流体の格子にしか働かないので、固体に働く浮力は静水圧の近似で足し、反作用を流体に返す
   if(massS >= 1e-10) {
@@ -82,8 +85,9 @@ void main() {
     if(mass >= 1e-10) {
       float rhoF = phaseFloat(PHASE_RHO_F), rhoS = phaseFloat(PHASE_RHO_S);
       float h3   = pc.cellSize * pc.cellSize * pc.cellSize;
-      float phiF = mass / (rhoF * h3), phiS = massS / (rhoS * h3);
-      float wet  = clamp(phiF / max(1.0 - phiS, 0.2), 0.0, 1.0); // 固体のすき間が流体で満たされている割合
+      float phiF = decodeFixed(readUint(phaseWord(PHASE_VOL), gid)) / (1000.0 * h3), phiS = massS / (rhoS * h3);
+      // 固体のすき間が流体で満たされている割合。壁の中の体積は数えない (壁際の欠片だけが乾いた扱いになって張り付くのを防ぐ)
+      float wet  = clamp(phiF / max(1.0 - wallFraction(wallSdf / pc.cellSize) - phiS, 0.2), 0.0, 1.0);
       vec3 lift  = -(v - vBeforeForce) * (rhoF / rhoS) * wet;    // 浮力による固体の速度変化
       vS += lift;
       v  -= lift * (massS / mass);
@@ -97,12 +101,15 @@ void main() {
   // ── 表面張力 (CSF) ──
   // 流体の格子質量から占有率 c を作り、a = σ κ ∇c / ρ を足す。κ = -div(∇c / |∇c|)。界面の節点に曲率に比例した圧力の飛びが生じ、
   // 液面を縮めて丸くする (王冠の盛り上がり・飛沫のくびれ)。c は 1 セルを満たす質量 ρ h^3 で正規化する
-  if(pc.surfaceTension > 0.0 && mass >= 1e-10) {
+  // 壁際 (2 セル以内) は占有率が壁で欠けて偽の界面になるので掛けない
+  if(pc.surfaceTension > 0.0 && mass >= 1e-10 && wallSdf > 2.0 * pc.cellSize) {
     float h    = pc.cellSize;
     float rhoS = pc.phaseIdx != 0u ? phaseFloat(PHASE_RHO_F) : (pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[2]) : 1000.0);
     float mref = rhoS * h * h * h;
+    uint  cbuf = pc.gridMassIdx;
+    if(pc.phaseIdx != 0u) cbuf = phaseWord(PHASE_VOL), mref = 1000.0 * h * h * h; // 二相では体積分率 (密度の違う液体の境目に偽の界面を作らない)
     ivec3 Nn   = ivec3(pc.gridRes);
-#define STC(q) ((all(greaterThanEqual((q), ivec3(0))) && all(lessThan((q), Nn))) ? clamp(decodeFixed(readUint(pc.gridMassIdx, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
+#define STC(q) ((all(greaterThanEqual((q), ivec3(0))) && all(lessThan((q), Nn))) ? clamp(decodeFixed(readUint(cbuf, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
 #define STG(q) (vec3(STC((q) + ivec3(1, 0, 0)) - STC((q) - ivec3(1, 0, 0)), STC((q) + ivec3(0, 1, 0)) - STC((q) - ivec3(0, 1, 0)), STC((q) + ivec3(0, 0, 1)) - STC((q) - ivec3(0, 0, 1))) * (0.5 / h))
 #define STN(q) (STG(q) / max(length(STG(q)), 0.05 / h))
     vec3 g0 = STG(ijk);

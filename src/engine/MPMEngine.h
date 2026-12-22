@@ -36,6 +36,10 @@ public:
   // 粒子 [0, conc.size()) の濃度を設定する (前の計算の続きから始めるとき。appendParticles の後に呼ぶ)
   void setConcentration(const std::vector<float>& conc);
 
+  // 粒子の内部状態 (F, 応力, B, alpha) の {バッファ, 1 粒子のバイト数} と、その書き戻し (計算の続きを始めるとき。appendParticles の後に呼ぶ)
+  std::vector<std::pair<VkBuffer, VkDeviceSize>> getStateBuffers() const;
+  void setState(const std::vector<std::vector<uint8_t>>& state);
+
 protected:
   uint32_t defaultSeedCount(const glm::uvec3& gr) const override { return gr.x * gr.y * gr.z; }
   void allocParticleExtras(uint32_t N, const glm::uvec3& gr) override;

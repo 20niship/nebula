@@ -30,6 +30,11 @@ struct FluidConfig {
   bool halfVec4    = false; // 全 vec4 half (小ドメイン専用; 大ドメインでは位置精度不足で発散)
   bool halfVec4Vel = false; // v/omega のみ half (大ドメインでも安定; P/predP は FP32 維持)
 
+  // コライダー(境界粒子)がある時の速度制限 (predict_sdf.comp の LIMIT_VEL / LIMIT_VEL_CFL マクロ)。
+  // 1 substep の移動量を limitVelCfl * cellSize に制限し、高速粒子の境界すり抜けを防ぐ。
+  bool limitVel      = true;
+  float limitVelCfl = 0.4f;
+
   float particleSpacing() const { return particleRadius * 2.0f; }
   // domain体積を粒子スペーシングの立方体で埋め尽くした場合の粒子数 (GPUバッファ確保上限)
   uint32_t fluidCount() const {

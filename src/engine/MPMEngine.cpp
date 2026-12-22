@@ -22,6 +22,7 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
     std::memcpy(&words[8], &diffuseRate, 4);
     std::memcpy(&words[9], &settleRate, 4);
     std::memcpy(&words[10], &settleFloor, 4);
+    words[11] = attrBuf_.addAttribute("gridVol", sizeof(float), NC);
     phaseIdx_ = attrBuf_.addAttribute("phase", sizeof(uint32_t), 16);
     attrBuf_.upload("phase", words, sizeof(words), cmdPool_, queue_);
   }
@@ -47,6 +48,20 @@ void MPMEngine::setConcentration(const std::vector<float>& conc) {
   std::vector<float> v(2 * conc.size(), 0.0f);
   for(size_t i = 0; i < conc.size(); i++) v[2 * i] = conc[i];
   attrBuf_.uploadAt("alpha", v.data(), VkDeviceSize(v.size()) * sizeof(float), 0, cmdPool_, queue_);
+}
+
+static const char* kStateNames[] = {"F0", "F1", "F2", "B0", "B1", "B2", "alpha"};
+static VkDeviceSize stateStride(int k) { return k < 6 ? sizeof(glm::vec4) : 2 * sizeof(float); }
+
+std::vector<std::pair<VkBuffer, VkDeviceSize>> MPMEngine::getStateBuffers() const {
+  std::vector<std::pair<VkBuffer, VkDeviceSize>> out;
+  for(int k = 0; k < 7; k++) out.emplace_back(attrBuf_.getBuffer(kStateNames[k]), stateStride(k));
+  return out;
+}
+
+void MPMEngine::setState(const std::vector<std::vector<uint8_t>>& state) {
+  for(int k = 0; k < 7 && k < int(state.size()); k++)
+    if(!state[k].empty()) attrBuf_.uploadAt(kStateNames[k], state[k].data(), state[k].size(), 0, cmdPool_, queue_);
 }
 
 void MPMEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {

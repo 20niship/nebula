@@ -138,6 +138,7 @@ void main() {
 
 #ifndef NO_DEFORMATION
             if (conc > 0.0) atomicAdd(buffers[phaseWord(PHASE_CONC)].data[mortonEncodeI(nijk)], encodeFixed(w * conc));
+            if (!solid && pc.phaseIdx != 0u) atomicAdd(buffers[phaseWord(PHASE_VOL)].data[mortonEncodeI(nijk)], encodeFixed(w * Vp * 1000.0));
             if (solid) {
                 uint nid  = mortonEncodeI(nijk);
                 uint mass = phaseWord(PHASE_MASS), mom = phaseWord(PHASE_MOM);

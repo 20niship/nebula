@@ -84,6 +84,7 @@ layout(push_constant) uniform PC {
 #define PHASE_DIFFUSE   8u // 濃度が拡散する速さ (格子平均へ寄せる率) [1/s]
 #define PHASE_SETTLE    9u // 濃度が 1 セル下へ沈む速さ [1/s]
 #define PHASE_FLOOR    10u // 沈んだ濃度が溜まる床の高さ [m]
+#define PHASE_VOL     11u // 流体側の格子体積バッファ (値は体積 × 1000)。密度の違う液体が隣り合っても体積分率で圧力を決める
 #define phaseWord(k)    buffers[pc.phaseIdx].data[(k)]
 #define phaseFloat(k)   uintBitsToFloat(buffers[pc.phaseIdx].data[(k)])
 
@@ -372,6 +373,31 @@ mat3 henckyStressFromEigen(mat3 U, vec3 eps, float mu, float lam) {
 mat3 fluidStressJ(float J, float bulkK) {
     float pressure = bulkK * (J - 1.0);
     return pressure * mat3(1.0);
+}
+
+// 壁から符号付き距離 d [セル] の点で、2 次 B-spline の支えのうち壁の中に入る割合 (壁際の密度の欠けを埋める)
+float wallFraction(float d) {
+    float a = min(abs(d), 1.5);
+    float t = a >= 0.5 ? (1.5 - a) * (1.5 - a) * (1.5 - a) / 6.0 : 0.5 - (0.75 * a - a * a * a / 3.0);
+    return d < 0.0 ? 1.0 - t : t;
+}
+
+// 静止メッシュ SDF コライダー (容器) の位置 xq_ での符号付き距離。無ければ 1e6
+#define CONTAINER_SDF(xq_, out_) \
+{ \
+    out_ = 1e6; \
+    for (uint ci_ = 0u; ci_ < pc.colliderCount; ci_++) { \
+        uint cb_ = ci_ * 24u; \
+        if (buffers[pc.colliderIdx].data[cb_] != COLL_MESH_SDF) continue; \
+        vec3 cp_ = vec3(uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 1u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 2u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 3u])); \
+        vec3 lm_ = vec3(uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 4u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 5u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 6u])); \
+        float cs_ = uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 7u]); \
+        uint bi_ = buffers[pc.colliderIdx].data[cb_ + 13u]; \
+        uint rs_ = buffers[pc.colliderIdx].data[cb_ + 14u]; \
+        float sv_; \
+        MESH_SDF_TRILERP(bi_, (xq_) - cp_, lm_, cs_, rs_, sv_) \
+        out_ = min(out_, sv_); \
+    } \
 }
 
 #endif // MPM_COMMON_GLSL

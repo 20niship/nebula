@@ -42,6 +42,9 @@ struct Args : public argparse::Args {
   float& chunk        = kwarg("chunk", "rigid: size of the pre-fractured pieces [m]").set_default(0.0055f);
   float& strength     = kwarg("strength", "rigid: pestle force that breaks a typical bond [N]").set_default(0.6f);
   float& grains       = kwarg("grains", "rigid: fraction of boundary spheres that become loose grains").set_default(0.7f);
+  float& powder       = kwarg("powder", "rigid: fraction of loose grains that are split into fine powder (WIP, 0 = off)").set_default(0.0f);
+  float& sizevar     = kwarg("sizevar", "rigid: log-normal sigma of the piece size (WIP, 0 = uniform; try 0.7)").set_default(0.0f);
+  float& areabond    = kwarg("area-bond", "rigid: scale bond strength by the contact area (WIP, 0 = off)").set_default(0.0f);
   float& grip         = kwarg("grip", "rigid: friction coefficient between pieces").set_default(1.4f);
   float& vlimit       = kwarg("vmax", "rigid: speed limit of the pieces [m/s]").set_default(0.5f);
   float& dem          = kwarg("dem", "rigid: sphere spacing of the contact model [m]").set_default(0.0015f);
@@ -153,11 +156,15 @@ static void runRigid(const Args& a) {
     const int nSeeds = int(3.1416f * kRc * kRc / (a.chunk * a.chunk));
     for(int layer = 0; layer < 2; layer++) {
       const float mid = (layer ? 1.0f : -1.0f) * 0.5f * (kTC + kTB);
+      // 脆性破壊の欠片は大きさが対数正規的にばらつく。母点ごとに違う間隔を持たせ、大きな塊と細かい欠片を混ぜる
+      std::normal_distribution<float> N(0.0f, 0.7f);
+      std::vector<float> gap;
       for(int tries = 0; int(seeds[layer].size()) < nSeeds && tries < 20000; tries++) {
         const glm::vec3 p((2 * U(rng) - 1) * kRc, mid + (U(rng) - 0.5f) * kTB, (2 * U(rng) - 1) * kRc);
+        const float g = a.sizevar > 0.0f ? a.chunk * std::clamp(std::exp(a.sizevar / 0.7f * N(rng)), 0.35f, 2.2f) : 0.0f;
         bool ok = std::hypot(p.x, p.z) < kRc;
-        for(const auto& q : seeds[layer]) ok = ok && std::hypot(p.x - q.x, p.z - q.z) > 0.6f * a.chunk; // 細かすぎる欠片を作らない
-        if(ok) seeds[layer].push_back(p);
+        for(size_t i = 0; i < seeds[layer].size(); i++) ok = ok && std::hypot(p.x - seeds[layer][i].x, p.z - seeds[layer][i].z) > (a.sizevar > 0.0f ? 0.45f * (g + gap[i]) : 0.6f * a.chunk);
+        if(ok) seeds[layer].push_back(p), gap.push_back(g);
       }
     }
     // 接触用の球 (間隔 dem)。クリームは下のビスケットの欠片に付いたままにする
@@ -216,15 +223,39 @@ static void runRigid(const Args& a) {
         adj.emplace_back(std::min(fa, fb), std::max(fa, fb));
       }
     std::sort(adj.begin(), adj.end());
-    adj.erase(std::unique(adj.begin(), adj.end()), adj.end());
-    for(const auto& [fa, fb] : adj) s.addBond(fa, fb, a.strength * std::exp(2.4f * (U(rng) - 0.5f))); // 強さのばらつきで割れ方を不揃いにする
+    // 結合の強さは割れ面の面積 (隣り合う球の組の数) に比例させる。小さな欠片は先に外れ、広い面でつながる塊は残る
+    std::vector<std::pair<std::pair<uint32_t, uint32_t>, int>> faces;
+    for(const auto& p : adj) {
+      if(faces.empty() || faces.back().first != p) faces.push_back({p, 0});
+      faces.back().second++;
+    }
+    // 面積の平均は同じ層の割れ面だけで取る。クリームを挟む上下の結合は面積によらず一定
+    std::vector<uint32_t> layerOf(s.fragmentCount(), 0);
+    for(int layer = 0; layer < 2; layer++)
+      for(uint32_t f : cellFrag[layer])
+        if(f != UINT32_MAX) layerOf[f] = uint32_t(layer);
+    float mean = 0.0f;
+    int same   = 0;
+    for(const auto& [p, n] : faces)
+      if(layerOf[p.first] == layerOf[p.second]) mean += float(n), same++;
+    mean /= float(std::max(same, 1));
+    for(const auto& [p, n] : faces) {
+      const float area = a.areabond > 0.0f && layerOf[p.first] == layerOf[p.second] ? std::clamp(float(n) / mean, 0.25f, 2.0f) : 1.0f;
+      s.addBond(p.first, p.second, a.strength * area * std::exp(2.4f * (U(rng) - 0.5f)));
+    }
     for(const auto& [b, parent] : loose) {
-      const glm::vec3 w = c.o + c.q * balls[b].l;
-      const uint32_t f  = s.addFragment({w}, 0.5f * hs, rho * hs * hs * hs);
-      s.addBond(parent, f, a.strength * std::exp(2.4f * (U(rng) - 0.5f)));
-      c.samples.push_back({balls[b].l, f});
-      std::fprintf(def, "grain %u %zu %f %f %f %f\n", f, ci, 0.5f * hs, balls[b].l.x, balls[b].l.y, balls[b].l.z);
-      grains++;
+      // 一部は 1 個の粒ではなく細かい粉 4 個に割る (質量は同じ)
+      const bool fine = a.powder > 0.0f && U(rng) < a.powder;
+      const float r   = fine ? 0.29f * hs : 0.5f * hs;
+      for(int k = 0; k < (fine ? 4 : 1); k++) {
+        static const glm::vec3 kTet[4] = {{1, 1, 1}, {1, -1, -1}, {-1, 1, -1}, {-1, -1, 1}};
+        const glm::vec3 l = balls[b].l + (fine ? 0.21f * hs * kTet[k] : glm::vec3(0.0f));
+        const uint32_t f  = s.addFragment({c.o + c.q * l}, r, rho * hs * hs * hs * (fine ? 0.25f : 1.0f));
+        s.addBond(parent, f, a.strength * (fine ? 0.5f : 1.0f) * std::exp(2.4f * (U(rng) - 0.5f)));
+        c.samples.push_back({l, f});
+        std::fprintf(def, "grain %u %zu %f %f %f %f\n", f, ci, r, l.x, l.y, l.z);
+        grains++;
+      }
     }
     data.push_back(std::move(c));
   }

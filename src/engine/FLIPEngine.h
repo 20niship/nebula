@@ -48,6 +48,8 @@ public:
 
 protected:
   std::vector<std::pair<std::string, std::string>> shaderDefines() const override;
+  // FLIP のシェーダは F・材料モデルを持たないので、効くのはコライダーの softBand だけ
+  uint32_t supportedFeatures() const override { return MPMFeature::SOFTBAND; }
   void onInitParticles(const std::string& shaderDir) override;
   void fillPC(MPMSimPC& pc) const override;
   void projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) override;

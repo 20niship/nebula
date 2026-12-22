@@ -17,7 +17,8 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
     std::memcpy(&words[3], &dragTime, 4);
     std::memcpy(&words[4], &phaseFluidRho, 4);
     std::memcpy(&words[5], &phaseSolidRho, 4);
-    words[6] = dissolveRate > 0.0f || diffuseRate > 0.0f || settleRate > 0.0f ? attrBuf_.addAttribute("gridConc", sizeof(float), NC) : 0u;
+    concAlloc_ = dissolveRate > 0.0f || diffuseRate > 0.0f || settleRate > 0.0f;
+    words[6]   = concAlloc_ ? attrBuf_.addAttribute("gridConc", sizeof(float), NC) : 0u;
     std::memcpy(&words[7], &dissolveRate, 4);
     std::memcpy(&words[8], &diffuseRate, 4);
     std::memcpy(&words[9], &settleRate, 4);
@@ -41,6 +42,14 @@ void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
     while(separateBuckets_ < N) separateBuckets_ <<= 1u;
     separateIdx_ = attrBuf_.addAttribute("separate", sizeof(uint32_t), separateBuckets_ * 9u + 4u * N);
   }
+}
+
+uint32_t MPMEngine::configFeatures() const {
+  uint32_t f = 0;
+  if(phaseIdx_ != 0u) f |= MPMFeature::TWO_PHASE;
+  if(phaseIdx_ != 0u && concAlloc_) f |= MPMFeature::CONCENTRATION;
+  if(surfaceTension > 0.0f) f |= MPMFeature::SURFACE_TENSION;
+  return f;
 }
 
 void MPMEngine::setConcentration(const std::vector<float>& conc) {

@@ -14,6 +14,7 @@
 #include "Collider.h"
 #include "ComputePipeline.h"
 #include "EngineBase.h"
+#include "MPMFeatures.h"
 #include "MPMSimPC.h"
 #include "MaterialParams.h"
 
@@ -56,6 +57,22 @@ public:
   bool sortParticles = true;
   // 格子のセル配置: 0=自動 (Morton の確保が実セルの 2 倍を超えるなら線形)、1=常に線形、2=常に Morton
   int forceGridLayout = 0;
+
+  // ── シェーダの機能フラグ (MPMFeatures.h) ────────────────────────────────
+  // P2G/G2P/グリッド更新は、使う機能だけをコンパイルして速くする。使う機能は材料 (setMaterials)・コライダー (setColliders)・
+  // エンジン設定 (solidMask / surfaceTension など) から自動で決まり、step() の先頭で、まだ入っていない機能が必要になっていたら
+  // 3 つのパイプラインを作り直す (vkDeviceWaitIdle 付き、数百 ms)。自動判定は増える方向だけ (一度入れた機能は外さない)。
+  // 作り直しは step() の先頭でしか起きないので、同じコマンドバッファに step() を複数回記録するときは、
+  // 2 回目以降の間に材料やコライダーで新しい機能を有効にしないこと (記録済みのパイプラインが壊れる)。
+  // 自動判定への上書き (いつでも変更可、次の step() で反映): featuresForceOn は常に有効に、featuresForceOff は常に無効にする (Off が優先)。
+  // 例: NACC の材料があるが速度優先で破砕を切る -> featuresForceOff = MPMFeature::BREAK (その材料は壊れなくなる)。
+  //     流体の J 補正を外す (従来の J のみ) -> featuresForceOff = MPMFeature::FLUID_J_CLAMP
+  uint32_t featuresForceOn  = 0;
+  uint32_t featuresForceOff = 0;
+  // 実際にシェーダへコンパイル済みの機能 (MPMFeature のビット和)。init() 前は 0
+  uint32_t activeFeatures() const { return activeFeatures_; }
+  // 今の設定が必要とする機能 (自動判定 + 上書き)。step() が activeFeatures() と比較して作り直しを決める
+  uint32_t requiredFeatures() const;
 
   float restitution   = 0.3f;
   float wall_friction = 0.0f;
@@ -103,6 +120,10 @@ protected:
   virtual void initNewParticleExtras(uint32_t /*first*/, uint32_t /*count*/) {}
   // P2G/G2P/grid_update に注入する #define (FIXED_POINT_SCALE は setFixedPointScale が別途追加)
   virtual std::vector<std::pair<std::string, std::string>> shaderDefines() const { return {}; }
+  // 派生エンジンの設定から決まる機能フラグ (solidMask / surfaceTension など)。材料とコライダーからの判定は基底が行う
+  virtual uint32_t configFeatures() const { return 0; }
+  // 派生エンジンのシェーダが対応する機能 (これ以外のビットは立てない)
+  virtual uint32_t supportedFeatures() const { return MPMFeature::kAll; }
   // buildPC() で毎フレーム変わりうる派生固有の値を pc に書き込む
   virtual void fillPC(MPMSimPC& /*pc*/) const {}
   // GridUpdate の後・G2P の前 (圧力投影など)
@@ -134,6 +155,15 @@ protected:
   uint32_t nextMeshSDFId_ = 0; // メッシュSDF: アップロードごとに一意なバッファ名を振るためのカウンタ
 
   std::vector<std::pair<std::string, std::string>> userDefines_; // setFixedPointScale 等、利用者指定の define
+
+  // extraForceDefines_ を組み立て直し (userDefines_ + P2G_WG + shaderDefines() + 機能フラグ)、P2G/G2P/グリッド更新を作り直す
+  void buildShaderPipelines_(const std::string& shaderDir);
+  void refreshFeatures_();
+  uint32_t activeFeatures_ = 0;
+  uint32_t autoFeatures_   = 0; // 自動判定の累積 (増える方向だけ)
+  std::string shaderDir_;
+  std::vector<MaterialParams> materialsCpu_; // 材料の CPU 側の写し (機能の判定用)
+  bool softBandUsed_ = false;
 
   ComputePipeline kZeroGrid_;
   ComputePipeline kP2G_;

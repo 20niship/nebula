@@ -1,6 +1,67 @@
 #ifndef MPM_COMMON_GLSL
 #define MPM_COMMON_GLSL
 
+// ── 機能フラグ (コンパイル時 define) ───────────────────────────────────────
+// 使わない機能のコードをシェーダから除外して速くするためのフラグ。エンジン (ParticleGridEngine) が材料・コライダー・設定から
+// 自動で決めて注入する (src/core/MPMFeatures.h)。define が無い機能は無効 = 最速 (MPM_FLUID_J_CLAMP だけ既定が有効)。
+//   MPM_FEAT_TWO_PHASE          二相 (固体と流体で別の速度場。pc.phaseIdx != 0)
+//   MPM_FEAT_CONCENTRATION      流体の濃度 (溶出・拡散・沈降。TWO_PHASE が前提)
+//   MPM_FEAT_NACC               Cam-Clay 塑性 (MAT_NACC)
+//   MPM_FEAT_BREAK              破砕遷移 (MaterialParams::breakMaterial > 0)
+//   MPM_FEAT_SURFACE_TENSION    表面張力 (CSF。pc.surfaceTension > 0)
+//   MPM_FEAT_SOFTBAND           メッシュ SDF コライダーの壁をなだらかにする帯 (softBand > 0)
+//   MPM_FEAT_FLUID_DENSITY_ONLY 流体の密度ベース圧力 (MaterialParams::hardening > 0)
+//   MPM_FEAT_MAT_FLIP           材料ごとの FLIP 混合率 (MaterialParams::flipOverride > 0)
+//   MPM_FEAT_MAT_SETTLE         材料ごとの沈降速度 (MaterialParams::settleSpeed != 0)
+//   MPM_FLUID_J_CLAMP           流体の J を実密度で補正 (既定 1。0 で補正なし)
+#ifndef MPM_FEAT_TWO_PHASE
+#define MPM_FEAT_TWO_PHASE 0
+#endif
+#ifndef MPM_FEAT_CONCENTRATION
+#define MPM_FEAT_CONCENTRATION 0
+#endif
+#ifndef MPM_FEAT_NACC
+#define MPM_FEAT_NACC 0
+#endif
+#ifndef MPM_FEAT_BREAK
+#define MPM_FEAT_BREAK 0
+#endif
+#ifndef MPM_FEAT_SURFACE_TENSION
+#define MPM_FEAT_SURFACE_TENSION 0
+#endif
+#ifndef MPM_FEAT_SOFTBAND
+#define MPM_FEAT_SOFTBAND 0
+#endif
+#ifndef MPM_FEAT_FLUID_DENSITY_ONLY
+#define MPM_FEAT_FLUID_DENSITY_ONLY 0
+#endif
+#ifndef MPM_FEAT_MAT_FLIP
+#define MPM_FEAT_MAT_FLIP 0
+#endif
+#ifndef MPM_FEAT_MAT_SETTLE
+#define MPM_FEAT_MAT_SETTLE 0
+#endif
+#ifndef MPM_FLUID_J_CLAMP
+#define MPM_FLUID_J_CLAMP 1
+#endif
+// FLIP (NO_DEFORMATION) には F・材料モデルが無いので、変形に関わる機能は常に無効
+#ifdef NO_DEFORMATION
+#undef MPM_FEAT_TWO_PHASE
+#undef MPM_FEAT_CONCENTRATION
+#undef MPM_FEAT_NACC
+#undef MPM_FEAT_BREAK
+#undef MPM_FEAT_FLUID_DENSITY_ONLY
+#undef MPM_FEAT_MAT_FLIP
+#undef MPM_FEAT_MAT_SETTLE
+#define MPM_FEAT_TWO_PHASE 0
+#define MPM_FEAT_CONCENTRATION 0
+#define MPM_FEAT_NACC 0
+#define MPM_FEAT_BREAK 0
+#define MPM_FEAT_FLUID_DENSITY_ONLY 0
+#define MPM_FEAT_MAT_FLIP 0
+#define MPM_FEAT_MAT_SETTLE 0
+#endif
+
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 

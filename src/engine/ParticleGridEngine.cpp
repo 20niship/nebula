@@ -77,6 +77,19 @@ MaterialParams ParticleGridEngine::defaultMaterial() const {
   return m;
 }
 
+namespace {
+ShaderDefines featureDefines(uint32_t f) {
+  static const char* names[] = {"MPM_FEAT_TWO_PHASE", "MPM_FEAT_CONCENTRATION", "MPM_FEAT_NACC", "MPM_FEAT_BREAK", "MPM_FEAT_SURFACE_TENSION",
+                                "MPM_FEAT_SOFTBAND", "MPM_FEAT_FLUID_DENSITY_ONLY", "MPM_FEAT_MAT_FLIP", "MPM_FEAT_MAT_SETTLE"};
+  ShaderDefines d;
+  for(int i = 0; i < 9; i++)
+    if(f & (1u << i)) d.emplace_back(names[i], "1");
+  // 補正は既定で有効 (シェーダ側の既定も 1)。外すときだけ明示する
+  if(!(f & MPMFeature::FLUID_J_CLAMP)) d.emplace_back("MPM_FLUID_J_CLAMP", "0");
+  return d;
+}
+} // namespace
+
 // ── 初期化 ────────────────────────────────────────────────────────────────
 
 void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir) {
@@ -148,9 +161,15 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     pc_.sortIdx      = attrBuf_.addAttribute("pSort", sizeof(uint32_t), B + 3u * maxParticles_);
   }
 
+  shaderDir_ = shaderDir;
+  materialsCpu_.assign(1, defaultMaterial());
+  activeFeatures_ = requiredFeatures();
+  autoFeatures_   = activeFeatures_;
+  // 機能フラグを含む define で grid_update (Force 込み) をコンパイルする
   extraForceDefines_ = userDefines_;
   extraForceDefines_.emplace_back("P2G_WG", std::to_string(p2gGroupSize));
   for(auto& d : shaderDefines()) extraForceDefines_.push_back(d);
+  for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);
   initForces();
 
   auto load = [&](ComputePipeline& k, const char* name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
@@ -239,8 +258,54 @@ void ParticleGridEngine::appendParticles(const std::vector<glm::vec4>& pos, cons
 
 // ── マテリアルテーブル ────────────────────────────────────────────────────
 
+// ── 機能フラグ ────────────────────────────────────────────────────────────
+
+
+uint32_t ParticleGridEngine::requiredFeatures() const {
+  uint32_t f = MPMFeature::kDefaultOn | autoFeatures_ | configFeatures();
+  for(const MaterialParams& m : materialsCpu_) {
+    if(m.model == uint32_t(MaterialModel::NACC)) f |= MPMFeature::NACC;
+    if(m.breakMaterial > 0u) f |= MPMFeature::BREAK;
+    if(m.model == uint32_t(MaterialModel::FLUID) && m.hardening > 0.0f) f |= MPMFeature::FLUID_DENSITY_ONLY;
+    if(m.flipOverride > 0.0f) f |= MPMFeature::MAT_FLIP;
+    if(m.settleSpeed != 0.0f) f |= MPMFeature::MAT_SETTLE;
+  }
+  if(softBandUsed_) f |= MPMFeature::SOFTBAND;
+  if(f & MPMFeature::CONCENTRATION) f |= MPMFeature::TWO_PHASE; // 濃度は二相の格子を使う
+  f |= featuresForceOn;
+  f &= ~featuresForceOff;
+  return f & supportedFeatures();
+}
+
+void ParticleGridEngine::refreshFeatures_() {
+  // 自動判定の累積 (上書きは含めない): Off を外したときに元へ戻れるようにする
+  const uint32_t savedOn = featuresForceOn, savedOff = featuresForceOff;
+  featuresForceOn = featuresForceOff = 0;
+  autoFeatures_ |= requiredFeatures();
+  featuresForceOn  = savedOn;
+  featuresForceOff = savedOff;
+  const uint32_t req = requiredFeatures();
+  if(req == activeFeatures_) return;
+  vkDeviceWaitIdle(device_); // 使用中のパイプラインを壊さない
+  activeFeatures_ = req;
+  buildShaderPipelines_(shaderDir_);
+}
+
+void ParticleGridEngine::buildShaderPipelines_(const std::string& shaderDir) {
+  extraForceDefines_ = userDefines_;
+  extraForceDefines_.emplace_back("P2G_WG", std::to_string(p2gGroupSize));
+  for(auto& d : shaderDefines()) extraForceDefines_.push_back(d);
+  for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);
+  kP2G_.cleanup();
+  kG2P_.cleanup();
+  kP2G_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_p2g.comp.spv", extraForceDefines_);
+  kG2P_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_g2p.comp.spv", extraForceDefines_);
+  rebuildForceShader(); // grid_update (Force 込み)
+}
+
 void ParticleGridEngine::setMaterials(const std::vector<MaterialParams>& mats) {
   if(mats.empty()) return;
+  materialsCpu_ = mats;
   pc_.materialCount = uint32_t(mats.size());
   attrBuf_.upload("materials", mats.data(), mats.size() * sizeof(MaterialParams), cmdPool_, queue_);
 }
@@ -263,6 +328,8 @@ void ParticleGridEngine::setColliders(const ColliderSet& cols) {
   ZoneScoped;
   pc_.colliderCount = cols.count();
   pendingColliders_ = cols.data();
+  for(const ColliderPrimitive& c : pendingColliders_)
+    if(c.type == uint32_t(ColliderType::MESH_SDF) && c.pad2 > 0.0f) softBandUsed_ = true;
 }
 
 void ParticleGridEngine::clearAnalyticColliders() {
@@ -387,6 +454,8 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                        0, 1, &stepBarrier, 0, nullptr, 0, nullptr);
+
+  if(device_ != VK_NULL_HANDLE) refreshFeatures_(); // 必要な機能が増えていればパイプラインを作り直す
 
   {
     ZoneScopedN("UploadForces");

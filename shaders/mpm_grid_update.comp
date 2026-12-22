@@ -35,7 +35,11 @@ void main() {
 
   // P2G(scatter)はgridMass/gridMomを固定小数点整数atomicAddで蓄積している。ここで最初に通常floatへデコードする
   float mass  = decodeFixed(readUint(pc.gridMassIdx, gid));
+#if MPM_FEAT_TWO_PHASE
   float massS = pc.phaseIdx != 0u ? decodeFixed(readUint(phaseWord(PHASE_MASS), gid)) : 0.0; // 二相の固体側
+#else
+  const float massS = 0.0;
+#endif
   if(mass < 1e-10 && massS < 1e-10) return;
 
   vec3 v = vec3(0.0), vS = vec3(0.0);
@@ -76,6 +80,7 @@ void main() {
   // FORCE_AUTOGEN_END
 
   float wallSdf = 1e6; // 容器の壁までの距離 (二相のときだけ)
+#if MPM_FEAT_TWO_PHASE
   if(pc.phaseIdx != 0u) CONTAINER_SDF(forcePos, wallSdf)
 
   // ── 二相の結合 (抗力と浮力) ──
@@ -97,17 +102,25 @@ void main() {
       v  -= u * (k * massS / (mass + massS));
     }
   }
+#endif // MPM_FEAT_TWO_PHASE
 
   // ── 表面張力 (CSF) ──
   // 流体の格子質量から占有率 c を作り、a = σ κ ∇c / ρ を足す。κ = -div(∇c / |∇c|)。界面の節点に曲率に比例した圧力の飛びが生じ、
   // 液面を縮めて丸くする (王冠の盛り上がり・飛沫のくびれ)。c は 1 セルを満たす質量 ρ h^3 で正規化する
   // 壁際 (2 セル以内) は占有率が壁で欠けて偽の界面になるので掛けない
+#if MPM_FEAT_SURFACE_TENSION
   if(pc.surfaceTension > 0.0 && mass >= 1e-10 && wallSdf > 2.0 * pc.cellSize) {
     float h    = pc.cellSize;
+#if MPM_FEAT_TWO_PHASE
     float rhoS = pc.phaseIdx != 0u ? phaseFloat(PHASE_RHO_F) : (pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[2]) : 1000.0);
+#else
+    float rhoS = pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[2]) : 1000.0;
+#endif
     float mref = rhoS * h * h * h;
     uint  cbuf = pc.gridMassIdx;
+#if MPM_FEAT_TWO_PHASE
     if(pc.phaseIdx != 0u) cbuf = phaseWord(PHASE_VOL), mref = 1000.0 * h * h * h; // 二相では体積分率 (密度の違う液体の境目に偽の界面を作らない)
+#endif
     ivec3 Nn   = ivec3(pc.gridRes);
 #define STC(q) ((all(greaterThanEqual((q), ivec3(0))) && all(lessThan((q), Nn))) ? clamp(decodeFixed(readUint(cbuf, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
 #define STG(q) (vec3(STC((q) + ivec3(1, 0, 0)) - STC((q) - ivec3(1, 0, 0)), STC((q) + ivec3(0, 1, 0)) - STC((q) - ivec3(0, 1, 0)), STC((q) + ivec3(0, 0, 1)) - STC((q) - ivec3(0, 0, 1))) * (0.5 / h))
@@ -118,12 +131,21 @@ void main() {
       v += pc.dt * pc.surfaceTension * kappa * g0 / rhoS;
     }
   }
+#endif // MPM_FEAT_SURFACE_TENSION
 
   // 壁とコライダーの境界条件は相ごとに適用する
+#if MPM_FEAT_TWO_PHASE
   for(int phase = 0; phase < 2; phase++) {
   float phaseMass = phase == 0 ? mass : massS;
   if(phaseMass < 1e-10) continue;
   vec3 vp = phase == 0 ? v : vS;
+#else
+  const int phase = 0;
+  {
+  float phaseMass = mass;
+  if(phaseMass < 1e-10) return;
+  vec3 vp = v;
+#endif
 
   // ② 軸平行壁 BC (B-spline support = 1.5h → 境界 2 ノード以内を不透過)
   ivec3 N = ivec3(pc.gridRes) - ivec3(1);
@@ -181,6 +203,7 @@ void main() {
       // MESH_SDF の壁を「節点が内側か外側か」の二値で扱うと、格子の軸に沿った段差が壁際の粒子の数や流れの偏りになる。
       // softBand > 0 のときは、表面の前後 softBand の帯で壁条件を距離に比例してかける (表面で半分、内側 softBand で全部、外側 softBand でゼロ)。壁の位置は表面のまま変わらない
       bool softWall = false;
+#if MPM_FEAT_SOFTBAND
       if(ctype == COLL_MESH_SDF) {
         float softBand = uintBitsToFloat(buffers[pc.colliderIdx].data[cbase + 15u]);
         if(softBand > 0.0 && sdf > -softBand && sdf < softBand) {
@@ -190,6 +213,7 @@ void main() {
           vp = mix(vp, vb, 0.5 - 0.5 * sdf / softBand);
         }
       }
+#endif
       if(!softWall && sdf <= band) {
         vec3 dv = applyColliderBC(vp, col_n, vColl, crest, cfric);
         // colliderForceIdx==0は反力フィードバック無効(既定)を意味しatomicAdd自体を発行しない(colliderIdxと同じ「0=無効」規約)。有効時のみ: mass*(v_after-v_before)=コライダーが物体(粒子)に及ぼした力積=接地反力そのもの(実測:
@@ -208,10 +232,14 @@ void main() {
     }
   }
 
+#if MPM_FEAT_TWO_PHASE
   if(phase == 0) {
     writeVec4(pc.gridMomIdx, gid, vec4(vp, 0.0));
   } else {
     writeVec4(phaseWord(PHASE_MOM), gid, vec4(vp, 0.0));
   }
+#else
+  writeVec4(pc.gridMomIdx, gid, vec4(vp, 0.0));
+#endif
   } // phase
 }

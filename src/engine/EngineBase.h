@@ -64,9 +64,8 @@ protected:
   // 設定すること。既定は空(既存Engineの挙動に影響なし)。
   std::vector<std::pair<std::string, std::string>> extraForceDefines_;
 
-private:
   // 登録済みForce群に応じて対象シェーダーを実行時に再生成・再コンパイルする。
   // キャッシュはせず、addForce/removeForce/setForces/clearForces/initForcesの
-  // たびに無条件で行う。
+  // たびに無条件で行う。extraForceDefines_ を変えたときもこれで反映する。
   void rebuildForceShader();
 };

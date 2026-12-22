@@ -39,10 +39,10 @@ struct Args : public argparse::Args {
   float& boundary    = kwarg("boundary", "thickness of the grain boundaries in units of spacing").set_default(1.1f);
   int& seed          = kwarg("seed", "random seed").set_default(1);
   std::string& solver = kwarg("solver", "rigid = bonded rigid fragments (DEM), mpm = NACC").set_default(std::string("rigid"));
-  float& chunk        = kwarg("chunk", "rigid: size of the pre-fractured pieces [m]").set_default(0.0085f);
-  float& strength     = kwarg("strength", "rigid: pestle force that breaks a typical bond [N]").set_default(0.8f);
-  float& grains       = kwarg("grains", "rigid: fraction of boundary spheres that become loose grains").set_default(0.45f);
-  float& grip         = kwarg("grip", "rigid: friction coefficient between pieces").set_default(0.9f);
+  float& chunk        = kwarg("chunk", "rigid: size of the pre-fractured pieces [m]").set_default(0.0055f);
+  float& strength     = kwarg("strength", "rigid: pestle force that breaks a typical bond [N]").set_default(0.6f);
+  float& grains       = kwarg("grains", "rigid: fraction of boundary spheres that become loose grains").set_default(0.7f);
+  float& grip         = kwarg("grip", "rigid: friction coefficient between pieces").set_default(1.4f);
   float& vlimit       = kwarg("vmax", "rigid: speed limit of the pieces [m/s]").set_default(0.5f);
   float& dem          = kwarg("dem", "rigid: sphere spacing of the contact model [m]").set_default(0.0015f);
 };
@@ -239,6 +239,7 @@ static void runRigid(const Args& a) {
   const float dtFrame = 1.0f / a.fps;
   const int sub       = int(std::ceil(dtFrame / 5e-5f));
   const float dt      = dtFrame / sub;
+  std::printf("rigid steps: %d substeps per frame, %u contact spheres\n", sub, s.sphereCount());
   const auto t0       = std::chrono::steady_clock::now();
   float t             = 0.0f;
   std::vector<float> poses;

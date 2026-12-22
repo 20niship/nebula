@@ -99,10 +99,10 @@ def droplets(name, mat, radius):
 
 spray_kinds = {"spray": droplets("spray", M.matte("spraymat", (0.82, 0.80, 0.74), 0.3), 0.0009), "spraycrumb": droplets("bit", M.matte("bitmat", (0.12, 0.055, 0.022), 0.8), 0.0009)}
 
-# ミルクの色の方位平均 (描画側の塗り分け。物理の結果ではない)。
-# 壁際の流れは格子の軸に沿った 4 回対称の偏りを持ち、濃度が正面に山形の柱になって出る (計算側では直せていない)。
-# 高さと半径ごとの平均に AZIMUTH の割合で寄せて隠す。AZIMUTH=0 で計算結果そのままになる
-AZIMUTH = float(os.environ.get("AZIMUTH", "0.85"))
+# ミルクの色の方位平均 (描画側の塗り分け。物理の結果ではない。既定は無効)。
+# 壁条件が二値だと壁際の流れが格子の軸に沿った 4 回対称の偏りを持ち、濃度が柱になって出た。今は計算側 (--wall-soft) で直したので既定では使わない。
+# 高さと半径ごとの平均に AZIMUTH の割合で寄せて隠す。既定は 0 (計算結果そのまま)。壁際の濃度の偏りは物理側 (壁条件をなだらかにする --wall-soft) で直したので、描画では隠さない
+AZIMUTH = float(os.environ.get("AZIMUTH", "0"))
 
 
 def azimuthal_mean(pos, conc):

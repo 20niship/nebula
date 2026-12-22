@@ -28,6 +28,8 @@ struct Args : public argparse::Args {
   float& seconds      = kwarg("seconds", "shot length [s] (0 = shot default)").set_default(0.0f);
   float& fps          = kwarg("fps", "output frame rate").set_default(24.0f);
   float& spacing      = kwarg("spacing", "particle spacing [m]; must be the same for all shots").set_default(0.001f);
+  float& wallSoft     = kwarg("wall-soft", "mug wall: width of the band where the wall condition is blended in [grid cells] (0 = binary wall)").set_default(1.0f);
+  float& tension      = kwarg("tension", "milk surface tension sigma [N/m] (0 = off; water is 0.072), pour shot only").set_default(0.15f);
   float& cfl          = kwarg("cfl", "c*dt/dx").set_default(0.3f);
   float& drag         = kwarg("drag", "crumb/liquid relative velocity relaxation time [s] (0 = single velocity field)").set_default(0.05f);
   float& solidRho     = kwarg("crumb-rho", "crumb density [kg/m^3] (0 = shot default)").set_default(0.0f);
@@ -525,6 +527,7 @@ int main(int argc, char* argv[]) {
       e.diffuseRate   = sh->diffuse;
       e.settleRate    = sh->settleConc;
       e.settleFloor   = kFloor;
+      e.surfaceTension = a.shot == "milk" ? a.tension : 0.0f; // 注ぎの飛沫と王冠だけ
     }
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
     e.flip_ratio = 0.5f; // 旧速度バッファを有効にする (混合率は材料ごと)
@@ -552,7 +555,7 @@ int main(int argc, char* argv[]) {
     const int sub       = std::max(1, int(std::ceil(dtFrame / blocks / (a.cfl * cell / c))));
     e.numSubsteps       = sub;
     const int frames    = int(std::round(seconds * a.fps));
-    std::printf("%d frames, %d blocks x %d substeps\n", frames, blocks, sub);
+    std::printf("%d frames, %d blocks x %d substeps, %d settle frames\n", frames, blocks, sub, int(std::round(sh->settle * a.fps)));
 
     FILE* log = std::fopen((dir + "/tool.txt").c_str(), "w");
     std::mt19937 jitterRng(11); // 吐出する粒子を少しずらす (格子のまま出すと流れの表面に縞が出る)
@@ -601,7 +604,7 @@ int main(int argc, char* argv[]) {
             if(!np.empty()) e.appendParticles(np, nv);
           }
           ColliderSet cols;
-          cols.addMeshSDF(sdfIdx, grid, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), {0, 0, 0}, {0, 0, 0}, 0.0f, 0.05f);
+          cols.addMeshSDF(sdfIdx, grid, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), {0, 0, 0}, {0, 0, 0}, 0.0f, 0.05f, a.wallSoft * cell);
           cols.addPlane({kC, kTable, kC}, {0, 1, 0}, 0.0f, 0.5f);
           if(a.shot == "froth") {
             const float omega = 55.0f * glm::smoothstep(0.3f, 0.6f, t) * (1.0f - glm::smoothstep(2.7f, 3.3f, t)); // 回転を止めてから引き上げる (回したまま抜くと中身が飛び散る)

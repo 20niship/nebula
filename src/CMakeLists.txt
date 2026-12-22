@@ -15,6 +15,7 @@ add_library(nebula STATIC
     engine/SoftBodyEngine.cpp
     engine/ParticleGridEngine.cpp
     engine/MPMEngine.cpp
+    engine/FragmentSolver.cpp
     engine/FLIPEngine.cpp
     engine/PyroEngine.cpp
     App.cpp
@@ -70,3 +71,10 @@ if(APPLE)
 endif()
 
 add_dependencies(nebula shaders)
+
+# FragmentSolver の接触計算は OpenMP があれば並列化する (無くても動く)
+find_package(OpenMP QUIET)
+if(OpenMP_CXX_FOUND)
+    set_source_files_properties(engine/FragmentSolver.cpp PROPERTIES COMPILE_OPTIONS "${OpenMP_CXX_FLAGS}")
+    target_link_libraries(nebula PUBLIC OpenMP::OpenMP_CXX)
+endif()

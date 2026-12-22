@@ -28,4 +28,10 @@ void main() {
     // v_old は FLIP ブレンド時 (flip_ratio > 0.01、G2P が読む条件と同じ) だけ必要
     if (pc.flip_ratio > 0.01) writeVec4(pc.gridMomIdx, i + totalCells, vec4(0.0));
     writeFloat(pc.gridMassIdx, i, 0.0);
+    if (pc.phaseIdx != 0u) {
+        writeVec4(phaseWord(PHASE_MOM), i, vec4(0.0));
+        writeFloat(phaseWord(PHASE_MASS), i, 0.0);
+        writeFloat(phaseWord(PHASE_VOL), i, 0.0);
+        if (phaseWord(PHASE_CONC) != 0u) writeFloat(phaseWord(PHASE_CONC), i, 0.0);
+    }
 }

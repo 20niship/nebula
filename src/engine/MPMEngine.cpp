@@ -1,19 +1,87 @@
 #include "MPMEngine.h"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 // F0-2: xyz = 変形勾配 F の列, w = 対角応力 (σ_xx / σ_yy / σ_zz)
 // B0-2: xyz = APIC アフィン行列 B の列, w = 非対角応力 (σ_xy / σ_xz / σ_yz)
 void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
+  if(solidMask != 0u) {
+    // 固体側の格子と、引数 (mpm_common.glsl の PHASE_*)
+    const uint32_t NC = pc_.hashCells;
+    uint32_t words[16] = {};
+    words[0]           = attrBuf_.addAttribute("solidMass", sizeof(float), NC);
+    words[1]           = attrBuf_.addAttribute("solidMom", sizeof(glm::vec4), NC);
+    words[2]           = solidMask;
+    std::memcpy(&words[3], &dragTime, 4);
+    std::memcpy(&words[4], &phaseFluidRho, 4);
+    std::memcpy(&words[5], &phaseSolidRho, 4);
+    words[6] = dissolveRate > 0.0f || diffuseRate > 0.0f || settleRate > 0.0f ? attrBuf_.addAttribute("gridConc", sizeof(float), NC) : 0u;
+    std::memcpy(&words[7], &dissolveRate, 4);
+    std::memcpy(&words[8], &diffuseRate, 4);
+    std::memcpy(&words[9], &settleRate, 4);
+    std::memcpy(&words[10], &settleFloor, 4);
+    words[11] = attrBuf_.addAttribute("gridVol", sizeof(float), NC);
+    phaseIdx_ = attrBuf_.addAttribute("phase", sizeof(uint32_t), 16);
+    attrBuf_.upload("phase", words, sizeof(words), cmdPool_, queue_);
+  }
   pc_.F0Idx       = attrBuf_.addAttribute("F0", sizeof(glm::vec4), N);
   pc_.F1Idx       = attrBuf_.addAttribute("F1", sizeof(glm::vec4), N);
   pc_.F2Idx       = attrBuf_.addAttribute("F2", sizeof(glm::vec4), N);
   pc_.B0Idx       = attrBuf_.addAttribute("B0", sizeof(glm::vec4), N);
   pc_.B1Idx       = attrBuf_.addAttribute("B1", sizeof(glm::vec4), N);
   pc_.B2Idx       = attrBuf_.addAttribute("B2", sizeof(glm::vec4), N);
+  pc_.alphaIdx    = attrBuf_.addAttribute("alpha", 2 * sizeof(float), N);
   pc_.mu_lame     = E / (2.0f * (1.0f + nu));
   pc_.lambda_lame = E * nu / ((1.0f + nu) * (1.0f - 2.0f * nu));
+  if(separation > 0.0f) {
+    // [0,H)=バケットの粒子数, [H,9H)=粒子番号 (1 バケット 8 個), 続く 4N = 移動量 (mpm_separate.comp と同じ並び)
+    separateBuckets_ = 1024u;
+    while(separateBuckets_ < N) separateBuckets_ <<= 1u;
+    separateIdx_ = attrBuf_.addAttribute("separate", sizeof(uint32_t), separateBuckets_ * 9u + 4u * N);
+  }
+}
+
+void MPMEngine::setConcentration(const std::vector<float>& conc) {
+  if(conc.empty()) return;
+  std::vector<float> v(2 * conc.size(), 0.0f);
+  for(size_t i = 0; i < conc.size(); i++) v[2 * i] = conc[i];
+  attrBuf_.uploadAt("alpha", v.data(), VkDeviceSize(v.size()) * sizeof(float), 0, cmdPool_, queue_);
+}
+
+static const char* kStateNames[] = {"F0", "F1", "F2", "B0", "B1", "B2", "alpha"};
+static VkDeviceSize stateStride(int k) { return k < 6 ? sizeof(glm::vec4) : 2 * sizeof(float); }
+
+std::vector<std::pair<VkBuffer, VkDeviceSize>> MPMEngine::getStateBuffers() const {
+  std::vector<std::pair<VkBuffer, VkDeviceSize>> out;
+  for(int k = 0; k < 7; k++) out.emplace_back(attrBuf_.getBuffer(kStateNames[k]), stateStride(k));
+  return out;
+}
+
+void MPMEngine::setState(const std::vector<std::vector<uint8_t>>& state) {
+  for(int k = 0; k < 7 && k < int(state.size()); k++)
+    if(!state[k].empty()) attrBuf_.uploadAt(kStateNames[k], state[k].data(), state[k].size(), 0, cmdPool_, queue_);
+}
+
+void MPMEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
+  if(separation <= 0.0f || nParticles_ == 0 || ++substepCount_ % uint32_t(std::max(1, separationInterval)) != 0) return;
+  MPMSimPC s         = pc;
+  s.phaseIdx         = separateIdx_;
+  s.sortIdx          = 0;
+  s.sortBuckets      = solidMask;
+  s.p0_mcc           = separation;
+  s.plasticModel     = separationMask;
+  s.colliderForceIdx = maxParticles_;
+  for(uint32_t pass = 0; pass < 4; pass++) {
+    s.forceCount = pass;
+    dispatchMPM(cmd, kSeparate_, s, pass == 0 ? separateBuckets_ : nParticles_);
+    computeBarrier(cmd);
+  }
+}
+
+void MPMEngine::cleanupDerived() {
+  if(separation > 0.0f) kSeparate_.cleanup();
 }
 
 MaterialParams MPMEngine::defaultMaterial() const {
@@ -26,7 +94,8 @@ MaterialParams MPMEngine::defaultMaterial() const {
 }
 
 // maxParticles 未指定のとき、ドメイン中央付近に gridRes 解像度のブロックをシードする
-void MPMEngine::onInitParticles(const std::string&) {
+void MPMEngine::onInitParticles(const std::string& shaderDir) {
+  if(separation > 0.0f) kSeparate_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_separate.comp.spv");
   if(nParticles_ == 0) return;
   const glm::uvec3 gr   = pc_.gridRes;
   const float blockFrac = 0.40f;
@@ -64,6 +133,8 @@ void MPMEngine::initNewParticleExtras(uint32_t first, uint32_t count) {
   up("B0", zero);
   up("B1", zero);
   up("B2", zero);
+  const std::vector<float> alpha(2 * size_t(count), 0.0f);
+  attrBuf_.uploadAt("alpha", alpha.data(), VkDeviceSize(count) * 2 * sizeof(float), VkDeviceSize(first) * 2 * sizeof(float), cmdPool_, queue_);
 }
 
 void MPMEngine::fillPC(MPMSimPC& pc) const {
@@ -71,4 +142,6 @@ void MPMEngine::fillPC(MPMSimPC& pc) const {
   pc.q_cohesion   = q_cohesion;
   pc.q_max        = q_max;
   pc.plasticModel = plasticModel;
+  pc.phaseIdx     = phaseIdx_;
+  pc.surfaceTension = surfaceTension;
 }

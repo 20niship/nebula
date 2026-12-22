@@ -4,7 +4,7 @@
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 
-// ── MPMSimPC Push Constants (200 bytes) ───────────────────────
+// ── MPMSimPC Push Constants (208 bytes) ───────────────────────
 // C++側 src/core/MPMSimPC.h と同一オフセット順であること。vec3系フィールド直前のスカラー数を
 // 4の倍数に揃えてパディングなしで16byte境界に一致させている(順序変更時は要再検証)。
 // ドメイン下限は常に原点固定 (worldMinは廃止、ワールド座標=ローカル座標)。
@@ -37,7 +37,7 @@ layout(push_constant) uniform PC {
     uint  B0Idx;         // 96  B 列0 (xyz, APIC) + σ_xy (w)
     uint  B1Idx;         // 100 B 列1 (xyz, APIC) + σ_xz (w)
     uint  B2Idx;         // 104 B 列2 (xyz, APIC) + σ_yz (w)
-    uint  reserved144;   // 108 旧NanoVDB SDF境界条件用、未使用化(MESH_SDFに統一)
+    uint  phaseIdx;      // 108 二相の引数バッファ (PHASE_*)。0=無効
 
     vec3  worldMax;   // 112 ドメイン上限座標 [m] (= domainSize、下限は常に原点)
     uint  gridMomIdx; // 124
@@ -65,7 +65,28 @@ layout(push_constant) uniform PC {
     uint  sortCap;           // 192 粒子数の上限 cap
 
     uint  gridLinear;        // 196 0=Morton、1=線形 (src/core/MPMSimPC.h 参照)
+
+    uint  alphaIdx;          // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷]。二相の流体粒子は [濃度, 0]
+
+    float surfaceTension;    // 204 表面張力係数 σ [N/m]。0=無効
 } pc;
+
+// ── 二相 (固体と流体で別の速度場) の引数バッファ (MPMEngine::solidMask != 0 のとき) ──
+// pc.phaseIdx のバッファの語番号。固体の粒子は PHASE_MASS / PHASE_MOM の格子を使い、流体側とは抗力と浮力で結合する
+#define PHASE_MASS      0u // 固体の格子質量バッファ
+#define PHASE_MOM       1u // 固体の格子運動量/速度バッファ
+#define PHASE_MASK      2u // 固体とする material id のビットマスク
+#define PHASE_DRAG      3u // 抗力で相対速度が緩和する時定数 [s]
+#define PHASE_RHO_F     4u // 流体の密度 [kg/m^3]
+#define PHASE_RHO_S     5u // 固体の密度 [kg/m^3]
+#define PHASE_CONC      6u // 流体の濃度の格子バッファ (0=溶出なし)
+#define PHASE_DISSOLVE  7u // 固体に触れた流体の濃度が増える速さ [1/s]
+#define PHASE_DIFFUSE   8u // 濃度が拡散する速さ (格子平均へ寄せる率) [1/s]
+#define PHASE_SETTLE    9u // 濃度が 1 セル下へ沈む速さ [1/s]
+#define PHASE_FLOOR    10u // 沈んだ濃度が溜まる床の高さ [m]
+#define PHASE_VOL     11u // 流体側の格子体積バッファ (値は体積 × 1000)。密度の違う液体が隣り合っても体積分率で圧力を決める
+#define phaseWord(k)    buffers[pc.phaseIdx].data[(k)]
+#define phaseFloat(k)   uintBitsToFloat(buffers[pc.phaseIdx].data[(k)])
 
 // ── Buffer read/write マクロ ──────────────────────────────────────────────
 #define readVec4(bufIdx, i) vec4( \
@@ -144,6 +165,7 @@ layout(push_constant) uniform PC {
 #define MAT_GRANULAR_POWDER  3u
 #define MAT_FLUID            4u
 #define MAT_VISCOPLASTIC_MUD 5u
+#define MAT_NACC             6u
 
 struct MaterialParams {
     float    mu;           // 0
@@ -161,7 +183,7 @@ struct MaterialParams {
     float    pad0;         // 48
     float    pad1;         // 52
     float    pad2;         // 56
-    float    pad3;         // 60
+    float    settleSpeed;  // 60
 };
 
 // MoltenVK: buffers[] を直接関数で返せないため、materials バッファは
@@ -315,6 +337,11 @@ void svd3(mat3 F, out mat3 U, out vec3 sigma, out mat3 V) {
         U[0][2] = -U[0][2]; U[1][2] = -U[1][2]; U[2][2] = -U[2][2];
         sigma[2] = -sigma[2];
     }
+    // ここまでの U, V は添字を (行, 列) の順に書いた数学的な行列で、GLSL の列優先とは転置の関係にある。
+    // 呼び出し側は F = U * diag(σ) * transpose(V) と書くので、ここで転置して揃える
+    // (揃っていないと主軸が座標軸からずれた変形で応力と塑性射影の向きが逆回転し、軟らかい弾性体が発散する)
+    U = transpose(U);
+    V = transpose(V);
 }
 
 // ── Hencky 弾性 Kirchhoff 応力 ────────────────────────────────────────────
@@ -346,6 +373,31 @@ mat3 henckyStressFromEigen(mat3 U, vec3 eps, float mu, float lam) {
 mat3 fluidStressJ(float J, float bulkK) {
     float pressure = bulkK * (J - 1.0);
     return pressure * mat3(1.0);
+}
+
+// 壁から符号付き距離 d [セル] の点で、2 次 B-spline の支えのうち壁の中に入る割合 (壁際の密度の欠けを埋める)
+float wallFraction(float d) {
+    float a = min(abs(d), 1.5);
+    float t = a >= 0.5 ? (1.5 - a) * (1.5 - a) * (1.5 - a) / 6.0 : 0.5 - (0.75 * a - a * a * a / 3.0);
+    return d < 0.0 ? 1.0 - t : t;
+}
+
+// 静止メッシュ SDF コライダー (容器) の位置 xq_ での符号付き距離。無ければ 1e6
+#define CONTAINER_SDF(xq_, out_) \
+{ \
+    out_ = 1e6; \
+    for (uint ci_ = 0u; ci_ < pc.colliderCount; ci_++) { \
+        uint cb_ = ci_ * 24u; \
+        if (buffers[pc.colliderIdx].data[cb_] != COLL_MESH_SDF) continue; \
+        vec3 cp_ = vec3(uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 1u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 2u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 3u])); \
+        vec3 lm_ = vec3(uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 4u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 5u]), uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 6u])); \
+        float cs_ = uintBitsToFloat(buffers[pc.colliderIdx].data[cb_ + 7u]); \
+        uint bi_ = buffers[pc.colliderIdx].data[cb_ + 13u]; \
+        uint rs_ = buffers[pc.colliderIdx].data[cb_ + 14u]; \
+        float sv_; \
+        MESH_SDF_TRILERP(bi_, (xq_) - cp_, lm_, cs_, rs_, sv_) \
+        out_ = min(out_, sv_); \
+    } \
 }
 
 #endif // MPM_COMMON_GLSL

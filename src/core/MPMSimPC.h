@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 
-// MPM 専用 Push Constants — 200 bytes。各vec3系フィールド直前のスカラー数を4の倍数に揃え16byte境界に一致させている(要再検証)。hashCellsは空間ハッシュ/MPMグリッドバッファの実要素数(cubeRes^3)。worldMinは廃止(ワールド座標=ローカル座標)。colliderForceIdx/colliderTorqueIdxは末尾に追加。
+// MPM 専用 Push Constants — 208 bytes。各vec3系フィールド直前のスカラー数を4の倍数に揃え16byte境界に一致させている(要再検証)。hashCellsは空間ハッシュ/MPMグリッドバッファの実要素数(cubeRes^3)。worldMinは廃止(ワールド座標=ローカル座標)。colliderForceIdx/colliderTorqueIdxは末尾に追加。
 // mpm_p2g.comp の local_size_x (P2G_WG)。dispatch のグループ数計算に使う
 static constexpr uint32_t kMpmP2GGroupSize = 128u;
 
@@ -37,7 +37,7 @@ struct MPMSimPC {
   uint32_t B0Idx;         // 96  APIC B行列 列0 (xyz) + σ_xy (w)
   uint32_t B1Idx;         // 100 APIC B行列 列1 (xyz) + σ_xz (w)
   uint32_t B2Idx;         // 104 APIC B行列 列2 (xyz) + σ_yz (w)
-  uint32_t reserved144;   // 108 旧NanoVDB SDF境界条件用(mpm_nanovdb_bc.comp削除に伴い未使用化、colliderIdx/MESH_SDFに統一)
+  uint32_t phaseIdx;      // 108 二相 (固体と流体で別の速度場) の引数バッファ。0=無効 (MPM のみ、並びは mpm_common.glsl の PHASE_*)
 
   // ── ワールド上限境界 + 直後1個のスカラーで16byte境界を維持 ──────────────
   glm::vec3 worldMax;  // 112 ドメイン上限座標 [m] (= domainSize、下限は常に原点)
@@ -71,5 +71,10 @@ struct MPMSimPC {
 
   // ── 格子のセル配置 (4 bytes) ──────────────────────────────────────────
   uint32_t gridLinear; // 196 0=Morton (hashCells = 2 のべき乗の立方体)、1=線形 (x 最速, hashCells = nx*ny*nz)
+
+  uint32_t alphaIdx; // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷] (MPM のみ)
+
+  // ── 表面張力 (4 bytes) ───────────────────────────────────────────────
+  float surfaceTension; // 204 表面張力係数 σ [N/m]。0=無効 (既定)。格子の質量から曲率を求め、界面の節点に圧力の飛びを与える (MPM のみ)
 };
-static_assert(sizeof(MPMSimPC) == 200, "MPMSimPC must be 200 bytes");
+static_assert(sizeof(MPMSimPC) == 208, "MPMSimPC must be 208 bytes");

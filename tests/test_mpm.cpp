@@ -2,6 +2,7 @@
 // セクション1-2: CPU-onlyテスト (形状関数、構成式)
 // セクション2-6: GPUテスト (P2G/GridUpdate/G2P/統合)
 #include "core/Emitter.h"
+#include "Force.h"
 #include "engine/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include "helpers/MPMHarness.h"
@@ -1089,4 +1090,245 @@ TEST_CASE("MPM GPU - 10-1: active grid box + P2G tile aggregation + particle ord
     CHECK(std::isfinite(minY));
     CHECK(minY < 1.0f);
   }
+}
+
+// ── 粒子の離散化 (MPMEngine::separation) ─────────────────────────────────────
+TEST_CASE("MPM Separation - 近すぎる粒子の組は最小距離まで離れ、対象外の材料は動かない") {
+  HeadlessCtx ctx;
+  ctx.init();
+  MPMEngine e;
+  e.domainSize         = glm::vec3(4.0f);
+  e.cellSize           = 0.25f;
+  e.maxParticles       = 4;
+  e.separation         = 0.1f;
+  e.separationInterval = 1;
+  e.separationMask     = 1u; // material 0 だけ
+  e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  e.numSubsteps = 20;
+
+  float other;
+  const uint32_t id = 1;
+  std::memcpy(&other, &id, 4);
+  const float Vp = 1e-3f;
+  e.appendParticles({{2.0f, 2.0f, 2.0f, Vp}, {2.02f, 2.0f, 2.0f, Vp}, {1.0f, 2.0f, 2.0f, Vp}, {1.02f, 2.0f, 2.0f, Vp}},
+                    {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, other}, {0, 0, 0, other}});
+  VkCommandBuffer cmd = ctx.beginCmd();
+  e.step(cmd, 1e-3f);
+  ctx.submitCmd(cmd);
+
+  std::vector<glm::vec4> pos(4);
+  ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), sizeof(glm::vec4) * 4);
+  CHECK(glm::distance(glm::vec3(pos[0]), glm::vec3(pos[1])) == doctest::Approx(0.1f).epsilon(0.02));
+  CHECK(glm::distance(glm::vec3(pos[2]), glm::vec3(pos[3])) == doctest::Approx(0.02f).epsilon(0.02));
+  e.cleanup();
+  ctx.cleanup();
+}
+
+// ── 密度ベースの流体圧力 (MaterialParams::hardening > 0) と二相 (MPMEngine::solidMask) ──
+namespace {
+// 一辺 n 粒子の立方体を center に置く。spacing が粒子の体積 sp^3 の 1 辺より小さければ圧縮状態
+void addBlock(std::vector<glm::vec4>& pos, std::vector<glm::vec4>& vel, glm::vec3 center, int n, float spacing, float sp, uint32_t mat) {
+  float w;
+  std::memcpy(&w, &mat, 4);
+  for(int z = 0; z < n; z++)
+    for(int y = 0; y < n; y++)
+      for(int x = 0; x < n; x++) {
+        pos.emplace_back(center + (glm::vec3(x, y, z) - 0.5f * float(n - 1)) * spacing, sp * sp * sp);
+        vel.emplace_back(0.0f, 0.0f, 0.0f, w);
+      }
+}
+std::vector<glm::vec4> run(MPMEngine& e, HeadlessCtx& ctx, int steps, float dt) {
+  for(int i = 0; i < steps; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    e.step(cmd, dt);
+    ctx.submitCmd(cmd);
+  }
+  std::vector<glm::vec4> pos(e.liveParticleCount());
+  ctx.readBuffer(e.getPositionBuffer(), 0, pos.data(), pos.size() * sizeof(glm::vec4));
+  return pos;
+}
+} // namespace
+
+TEST_CASE("MPM Fluid - 密度ベースの圧力は圧縮を押し戻し、引張は持たない") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  MaterialParams water = presetWater(1000.0f, 1e4f);
+  water.hardening      = 1.0f;
+  // 静止長の 0.6 倍に詰めた塊は広がる。外向きの速度を持つまばらな塊は引き戻されない
+  auto extent = [&](float spacing, float outward, float densityOnly = 1.0f) {
+    water.hardening = densityOnly;
+    MPMEngine e;
+    e.domainSize   = glm::vec3(3.2f);
+    e.cellSize     = h;
+    e.maxParticles = 1000;
+    e.setFixedPointScale(1e7f);
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    e.setMaterials({water});
+    e.numSubsteps = 20;
+    e.flip_ratio  = -1.0f; // APIC: PIC は膨張の速度場を数十ステップで散逸させる
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, glm::vec3(1.6f), 8, spacing, sp, 0);
+    for(size_t i = 0; i < pos.size(); i++) vel[i] = glm::vec4((glm::vec3(pos[i]) - 1.6f) * outward, vel[i].w);
+    e.appendParticles(pos, vel);
+    float r = 0.0f;
+    for(const auto& p : run(e, ctx, 20, 2e-3f)) r += glm::length(glm::vec3(p) - 1.6f) / 512.0f;
+    float r0 = 0.0f;
+    for(const auto& p : pos) r0 += glm::length(glm::vec3(p) - 1.6f) / 512.0f;
+    e.cleanup();
+    return r / r0;
+  };
+  CHECK(extent(0.6f * sp, 0.0f) > 1.05f);
+  const float free = extent(sp, 1.0f);
+  CHECK(free > 1.02f);                      // 0.04 s で約 4% 広がる速度が残る
+  CHECK(free > extent(sp, 1.0f, 0.0f));     // 履歴の J を使う流体は引張で引き戻す
+  ctx.cleanup();
+}
+
+TEST_CASE("MPM TwoPhase - 流体に浸かった固体は密度が小さければ浮き、大きければ沈む") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  // 固体の重心と流体の重心の高さの差の変化 (正 = 固体が相対的に上がった)
+  auto rise = [&](float rhoS) {
+    MPMEngine e;
+    e.domainSize    = {1.0f, 1.6f, 1.0f}; // 壁は端の 2 セルなので内側は一辺 0.6 m
+    e.cellSize      = h;
+    e.maxParticles  = 8000;
+    e.solidMask     = 1u << 1;
+    e.dragTime      = 0.1f;
+    e.phaseFluidRho = 1000.0f;
+    e.phaseSolidRho = rhoS;
+    e.setFixedPointScale(1e6f); // 既定の 65536 では 1 粒子の運動量が丸められて速度が積算されない
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    MaterialParams water = presetWater(1000.0f, 2e4f), grain = presetSand(1e4f, 0.3f, rhoS);
+    water.hardening = 1.0f;
+    e.setMaterials({water, grain});
+    e.numSubsteps = 20;
+    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, {0.5f, 0.5f, 0.5f}, 12, sp, sp, 0); // 床の上の水
+    const size_t nWater = pos.size();
+    addBlock(pos, vel, {0.5f, 0.45f, 0.5f}, 4, sp, sp, 1); // その中の固体
+    e.appendParticles(pos, vel);
+    const auto out = run(e, ctx, 100, 2e-3f);
+    float d = 0.0f;
+    for(size_t i = 0; i < out.size(); i++) d += (out[i].y - pos[i].y) * (i < nWater ? -1.0f / float(nWater) : 1.0f / float(out.size() - nWater));
+    e.cleanup();
+    return d;
+  };
+  CHECK(rise(500.0f) > 0.01f);
+  CHECK(rise(2000.0f) < -0.01f);
+  ctx.cleanup();
+}
+
+TEST_CASE("MPM TwoPhase - 濃度の沈降は床に溜まり、上を薄くする") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  MPMEngine e;
+  e.domainSize    = {1.0f, 1.6f, 1.0f};
+  e.cellSize      = h;
+  e.maxParticles  = 4000;
+  e.solidMask     = 1u << 1;
+  e.phaseFluidRho = 1000.0f;
+  e.settleRate    = 2.0f;
+  e.settleFloor   = 0.2f; // 壁は端の 2 セル
+  e.setFixedPointScale(1e6f);
+  e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  MaterialParams water = presetWater(1000.0f, 2e4f);
+  water.hardening      = 1.0f;
+  e.setMaterials({water});
+  e.numSubsteps = 20;
+  e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+  std::vector<glm::vec4> pos, vel;
+  addBlock(pos, vel, {0.5f, 0.5f, 0.5f}, 12, sp, sp, 0); // 床の上の水 (高さ 0.2..0.8)
+  e.appendParticles(pos, vel);
+  e.setConcentration(std::vector<float>(pos.size(), 0.4f));
+  const auto out = run(e, ctx, 100, 5e-3f);
+  std::vector<float> alpha(2 * out.size());
+  ctx.readBuffer(e.getConcentrationBuffer(), 0, alpha.data(), alpha.size() * sizeof(float));
+  float bottom = 0.0f, top = 0.0f;
+  int nb = 0, nt = 0;
+  for(size_t i = 0; i < out.size(); i++) {
+    if(out[i].y < 0.3f) bottom += alpha[2 * i], nb++;
+    if(out[i].y > 0.65f) top += alpha[2 * i], nt++;
+  }
+  REQUIRE(nb > 0);
+  REQUIRE(nt > 0);
+  CHECK(bottom / float(nb) > 0.55f);
+  CHECK(top / float(nt) < 0.25f);
+  e.cleanup();
+  ctx.cleanup();
+}
+
+// 軟らかい弾性体の塊は、重力で自由落下しても発散しない。
+// svd3 が返す U, V が転置のままだと、主軸が座標軸からずれた微小な変形で応力の向きが逆回転し、APIC でも FLIP でも指数的に発散した
+TEST_CASE("MPM Elastic - 軟らかい弾性体の塊は自由落下しても発散しない") {
+  HeadlessCtx ctx;
+  ctx.init();
+  struct Case { float flip, E, nu; };
+  for(const Case c : {Case{-1.0f, 5e4f, 0.3f}, Case{-1.0f, 5e4f, 0.45f}, Case{0.5f, 5e4f, 0.3f}, Case{0.0f, 5e4f, 0.3f}}) {
+    const float sp = 0.001f, h = 0.002f, dt = 1.25e-5f;
+    MPMEngine e;
+    e.domainSize   = glm::vec3(0.08f);
+    e.cellSize     = h;
+    e.maxParticles = 2000;
+    e.setFixedPointScale(2.5e12f); // 粒子 1 個の応力の力積が丸められて消えない細かさ
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    e.flip_ratio = c.flip;
+    MaterialParams jelly = presetJelly(c.E, c.nu, 850.0f);
+    jelly.flipOverride   = 1e-6f;
+    e.setMaterials({jelly});
+    e.numSubsteps = 1;
+    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, {0.04f, 0.04f, 0.04f}, 10, sp, sp, 0);
+    e.appendParticles(pos, vel);
+    const int steps = int(0.02f / dt);
+    for(int i = 0; i < steps; i++) {
+      VkCommandBuffer cmd = ctx.beginCmd();
+      e.step(cmd, dt);
+      ctx.submitCmd(cmd);
+    }
+    std::vector<glm::vec4> v(e.liveParticleCount());
+    ctx.readBuffer(e.getVelocityBuffer(), 0, v.data(), v.size() * sizeof(glm::vec4));
+    float vmax = 0.0f;
+    for(const auto& q : v) vmax = std::max(vmax, glm::length(glm::vec3(q)));
+    CHECK(vmax < 0.25f); // 自由落下の速さは 9.8 * 0.02 = 0.196 m/s
+    e.cleanup();
+  }
+  ctx.cleanup();
+}
+
+// 表面張力: 無重力で浮かべた水の立方体は、σ > 0 なら角が丸まって中心へ縮む。σ = 0 (既定) なら従来どおり縮まない
+TEST_CASE("MPM SurfaceTension - 水の立方体の角は表面張力で中心へ引かれる") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  auto cornerRadius = [&](float sigma) {
+    MPMEngine e;
+    e.domainSize     = {1.6f, 1.6f, 1.6f};
+    e.cellSize       = h;
+    e.maxParticles   = 4000;
+    e.surfaceTension = sigma;
+    e.setFixedPointScale(1e6f);
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    MaterialParams water = presetWater(1000.0f, 2e4f);
+    water.hardening      = 1.0f;
+    e.setMaterials({water});
+    e.numSubsteps = 1;
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, glm::vec3(0.8f), 12, sp, sp, 0);
+    e.appendParticles(pos, vel);
+    const auto out = run(e, ctx, 150, 2e-3f);
+    float r = 0.0f;
+    for(const auto& p : out) r = std::max(r, glm::length(glm::vec3(p) - 0.8f));
+    e.cleanup();
+    return r;
+  };
+  const float r0 = cornerRadius(0.0f), r1 = cornerRadius(200.0f);
+  std::printf("surface tension: corner radius sigma=0 %.4f  sigma=200 %.4f\n", r0, r1);
+  CHECK(r1 < r0 - 0.02f);
+  ctx.cleanup();
 }

@@ -34,11 +34,16 @@ void main() {
   }
 
   // P2G(scatter)はgridMass/gridMomを固定小数点整数atomicAddで蓄積している。ここで最初に通常floatへデコードする
-  float mass = decodeFixed(readUint(pc.gridMassIdx, gid));
-  if(mass < 1e-10) return;
+  float mass  = decodeFixed(readUint(pc.gridMassIdx, gid));
+  float massS = pc.phaseIdx != 0u ? decodeFixed(readUint(phaseWord(PHASE_MASS), gid)) : 0.0; // 二相の固体側
+  if(mass < 1e-10 && massS < 1e-10) return;
 
-  vec3 mom = vec3(decodeFixed(readUint(pc.gridMomIdx, gid * 4u)), decodeFixed(readUint(pc.gridMomIdx, gid * 4u + 1u)), decodeFixed(readUint(pc.gridMomIdx, gid * 4u + 2u)));
-  vec3 v   = mom / mass;
+  vec3 v = vec3(0.0), vS = vec3(0.0);
+  if(mass >= 1e-10) v = vec3(decodeFixed(readUint(pc.gridMomIdx, gid * 4u)), decodeFixed(readUint(pc.gridMomIdx, gid * 4u + 1u)), decodeFixed(readUint(pc.gridMomIdx, gid * 4u + 2u))) / mass;
+  if(massS >= 1e-10) {
+    uint mb = phaseWord(PHASE_MOM);
+    vS      = vec3(decodeFixed(readUint(mb, gid * 4u)), decodeFixed(readUint(mb, gid * 4u + 1u)), decodeFixed(readUint(mb, gid * 4u + 2u))) / massS;
+  }
 
   // グリッド速度キャップ: 過圧縮粒子の弾性応力蓄積による速度爆発を防ぐ
   // 自由落下 10m の終端速度 ~14 m/s を上限として非物理的なピークを除去
@@ -49,6 +54,8 @@ void main() {
 #endif
     float vmax_grid = GRID_VMAX; // m/s
     if(vspeed > vmax_grid) v *= vmax_grid / vspeed;
+    float sspeed = length(vS);
+    if(sspeed > vmax_grid) vS *= vmax_grid / sspeed;
   }
 
   // FLIP: 物理適用前の速度を後半バッファへ退避 (G2P が v_i_old として参照)
@@ -57,6 +64,7 @@ void main() {
   // Force(空間ノイズ用の位置)より前倒しで計算 (issue #30)
   vec3 forcePos      = (vec3(ijk) + 0.5) * pc.cellSize;
   uint forceTypeFlag = 0u; // MPMグリッドセルにtypeFlagはないため常時全Force適用
+  vec3 vBeforeForce  = v;
 
   // FORCE_AUTOGEN_BEGIN
   // Engine::addForce/removeForce/setForces() 実行時に ForceShaderCompiler が
@@ -67,14 +75,64 @@ void main() {
   // FORCE_AUTOGEN_POST マーカー(位置制約)はここには存在しない。
   // FORCE_AUTOGEN_END
 
+  float wallSdf = 1e6; // 容器の壁までの距離 (二相のときだけ)
+  if(pc.phaseIdx != 0u) CONTAINER_SDF(forcePos, wallSdf)
+
+  // ── 二相の結合 (抗力と浮力) ──
+  // 流体の圧力は流体の格子にしか働かないので、固体に働く浮力は静水圧の近似で足し、反作用を流体に返す
+  if(massS >= 1e-10) {
+    vS += v - vBeforeForce; // 外力 (重力など) は固体にも同じ加速度
+    if(mass >= 1e-10) {
+      float rhoF = phaseFloat(PHASE_RHO_F), rhoS = phaseFloat(PHASE_RHO_S);
+      float h3   = pc.cellSize * pc.cellSize * pc.cellSize;
+      float phiF = decodeFixed(readUint(phaseWord(PHASE_VOL), gid)) / (1000.0 * h3), phiS = massS / (rhoS * h3);
+      // 固体のすき間が流体で満たされている割合。壁の中の体積は数えない (壁際の欠片だけが乾いた扱いになって張り付くのを防ぐ)
+      float wet  = clamp(phiF / max(1.0 - wallFraction(wallSdf / pc.cellSize) - phiS, 0.2), 0.0, 1.0);
+      vec3 lift  = -(v - vBeforeForce) * (rhoF / rhoS) * wet;    // 浮力による固体の速度変化
+      vS += lift;
+      v  -= lift * (massS / mass);
+      vec3 u  = v - vS;
+      float k = (1.0 - exp(-pc.dt / max(phaseFloat(PHASE_DRAG), 1e-6))) * wet; // 運動量を保存して相対速度を緩和
+      vS += u * (k * mass / (mass + massS));
+      v  -= u * (k * massS / (mass + massS));
+    }
+  }
+
+  // ── 表面張力 (CSF) ──
+  // 流体の格子質量から占有率 c を作り、a = σ κ ∇c / ρ を足す。κ = -div(∇c / |∇c|)。界面の節点に曲率に比例した圧力の飛びが生じ、
+  // 液面を縮めて丸くする (王冠の盛り上がり・飛沫のくびれ)。c は 1 セルを満たす質量 ρ h^3 で正規化する
+  // 壁際 (2 セル以内) は占有率が壁で欠けて偽の界面になるので掛けない
+  if(pc.surfaceTension > 0.0 && mass >= 1e-10 && wallSdf > 2.0 * pc.cellSize) {
+    float h    = pc.cellSize;
+    float rhoS = pc.phaseIdx != 0u ? phaseFloat(PHASE_RHO_F) : (pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[2]) : 1000.0);
+    float mref = rhoS * h * h * h;
+    uint  cbuf = pc.gridMassIdx;
+    if(pc.phaseIdx != 0u) cbuf = phaseWord(PHASE_VOL), mref = 1000.0 * h * h * h; // 二相では体積分率 (密度の違う液体の境目に偽の界面を作らない)
+    ivec3 Nn   = ivec3(pc.gridRes);
+#define STC(q) ((all(greaterThanEqual((q), ivec3(0))) && all(lessThan((q), Nn))) ? clamp(decodeFixed(readUint(cbuf, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
+#define STG(q) (vec3(STC((q) + ivec3(1, 0, 0)) - STC((q) - ivec3(1, 0, 0)), STC((q) + ivec3(0, 1, 0)) - STC((q) - ivec3(0, 1, 0)), STC((q) + ivec3(0, 0, 1)) - STC((q) - ivec3(0, 0, 1))) * (0.5 / h))
+#define STN(q) (STG(q) / max(length(STG(q)), 0.05 / h))
+    vec3 g0 = STG(ijk);
+    if(length(g0) > 0.05 / h) {
+      float kappa = -0.5 / h * ((STN(ijk + ivec3(1, 0, 0)).x - STN(ijk - ivec3(1, 0, 0)).x) + (STN(ijk + ivec3(0, 1, 0)).y - STN(ijk - ivec3(0, 1, 0)).y) + (STN(ijk + ivec3(0, 0, 1)).z - STN(ijk - ivec3(0, 0, 1)).z));
+      v += pc.dt * pc.surfaceTension * kappa * g0 / rhoS;
+    }
+  }
+
+  // 壁とコライダーの境界条件は相ごとに適用する
+  for(int phase = 0; phase < 2; phase++) {
+  float phaseMass = phase == 0 ? mass : massS;
+  if(phaseMass < 1e-10) continue;
+  vec3 vp = phase == 0 ? v : vS;
+
   // ② 軸平行壁 BC (B-spline support = 1.5h → 境界 2 ノード以内を不透過)
   ivec3 N = ivec3(pc.gridRes) - ivec3(1);
-  if(ijk.x <= 1 && v.x < 0.0) v.x = 0.0;
-  if(ijk.x >= N.x - 1 && v.x > 0.0) v.x = 0.0;
-  if(ijk.y <= 1 && v.y < 0.0) v.y = 0.0;
-  if(ijk.y >= N.y - 1 && v.y > 0.0) v.y = 0.0;
-  if(ijk.z <= 1 && v.z < 0.0) v.z = 0.0;
-  if(ijk.z >= N.z - 1 && v.z > 0.0) v.z = 0.0;
+  if(ijk.x <= 1 && vp.x < 0.0) vp.x = 0.0;
+  if(ijk.x >= N.x - 1 && vp.x > 0.0) vp.x = 0.0;
+  if(ijk.y <= 1 && vp.y < 0.0) vp.y = 0.0;
+  if(ijk.y >= N.y - 1 && vp.y > 0.0) vp.y = 0.0;
+  if(ijk.z <= 1 && vp.z < 0.0) vp.z = 0.0;
+  if(ijk.z >= N.z - 1 && vp.z > 0.0) vp.z = 0.0;
 
   // ③ 解析コライダー BC
   // MoltenVK: buffers[] は main() でのみアクセス可（関数内不可）
@@ -113,19 +171,31 @@ void main() {
         vec3 nLocal;
         MESH_SDF_SAMPLE(sdfBufIdx, localP, cnrm, cr, meshRes, sdf, nLocal)
         col_n           = quatRotate(cq, nLocal);
-        float vApproach = -dot(v - vColl, col_n); // 法線方向の接近速度(正=接近中)
+        float vApproach = -dot(vp - vColl, col_n); // 法線方向の接近速度(正=接近中)
         band            = max(0.0, vApproach) * pc.dt * 1.5;
       } else {
         // COLL_PLANE (default)
         sdf = planeSDF(xi, cpos, cnrm, col_n);
       }
 
-      if(sdf <= band) {
-        vec3 dv = applyColliderBC(v, col_n, vColl, crest, cfric);
+      // MESH_SDF の壁を「節点が内側か外側か」の二値で扱うと、格子の軸に沿った段差が壁際の粒子の数や流れの偏りになる。
+      // softBand > 0 のときは、表面の前後 softBand の帯で壁条件を距離に比例してかける (表面で半分、内側 softBand で全部、外側 softBand でゼロ)。壁の位置は表面のまま変わらない
+      bool softWall = false;
+      if(ctype == COLL_MESH_SDF) {
+        float softBand = uintBitsToFloat(buffers[pc.colliderIdx].data[cbase + 15u]);
+        if(softBand > 0.0 && sdf > -softBand && sdf < softBand) {
+          softWall = true;
+          vec3 vb = vp;
+          applyColliderBC(vb, col_n, vColl, crest, cfric);
+          vp = mix(vp, vb, 0.5 - 0.5 * sdf / softBand);
+        }
+      }
+      if(!softWall && sdf <= band) {
+        vec3 dv = applyColliderBC(vp, col_n, vColl, crest, cfric);
         // colliderForceIdx==0は反力フィードバック無効(既定)を意味しatomicAdd自体を発行しない(colliderIdxと同じ「0=無効」規約)。有効時のみ: mass*(v_after-v_before)=コライダーが物体(粒子)に及ぼした力積=接地反力そのもの(実測:
         // 静止重量とほぼ一致する符号・大きさで検証済み)。全サブステップ分をatomicAddで積算し、CPU側でΣ/frame_dtして平均反力[N]に変換する
         if(pc.colliderForceIdx != 0u) {
-          vec3 impulseOnCollider = -mass * dv;
+          vec3 impulseOnCollider = -phaseMass * dv;
           atomicAdd(buffers[pc.colliderForceIdx].data[ci * 4u + 0u], encodeFixed(impulseOnCollider.x));
           atomicAdd(buffers[pc.colliderForceIdx].data[ci * 4u + 1u], encodeFixed(impulseOnCollider.y));
           atomicAdd(buffers[pc.colliderForceIdx].data[ci * 4u + 2u], encodeFixed(impulseOnCollider.z));
@@ -138,5 +208,10 @@ void main() {
     }
   }
 
-  writeVec4(pc.gridMomIdx, gid, vec4(v, 0.0));
+  if(phase == 0) {
+    writeVec4(pc.gridMomIdx, gid, vec4(vp, 0.0));
+  } else {
+    writeVec4(phaseWord(PHASE_MOM), gid, vec4(vp, 0.0));
+  }
+  } // phase
 }

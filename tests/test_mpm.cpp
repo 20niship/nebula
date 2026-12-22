@@ -1261,3 +1261,74 @@ TEST_CASE("MPM TwoPhase - 濃度の沈降は床に溜まり、上を薄くする
   e.cleanup();
   ctx.cleanup();
 }
+
+// 軟らかい弾性体の塊は、重力で自由落下しても発散しない。
+// svd3 が返す U, V が転置のままだと、主軸が座標軸からずれた微小な変形で応力の向きが逆回転し、APIC でも FLIP でも指数的に発散した
+TEST_CASE("MPM Elastic - 軟らかい弾性体の塊は自由落下しても発散しない") {
+  HeadlessCtx ctx;
+  ctx.init();
+  struct Case { float flip, E, nu; };
+  for(const Case c : {Case{-1.0f, 5e4f, 0.3f}, Case{-1.0f, 5e4f, 0.45f}, Case{0.5f, 5e4f, 0.3f}, Case{0.0f, 5e4f, 0.3f}}) {
+    const float sp = 0.001f, h = 0.002f, dt = 1.25e-5f;
+    MPMEngine e;
+    e.domainSize   = glm::vec3(0.08f);
+    e.cellSize     = h;
+    e.maxParticles = 2000;
+    e.setFixedPointScale(2.5e12f); // 粒子 1 個の応力の力積が丸められて消えない細かさ
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    e.flip_ratio = c.flip;
+    MaterialParams jelly = presetJelly(c.E, c.nu, 850.0f);
+    jelly.flipOverride   = 1e-6f;
+    e.setMaterials({jelly});
+    e.numSubsteps = 1;
+    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, {0.04f, 0.04f, 0.04f}, 10, sp, sp, 0);
+    e.appendParticles(pos, vel);
+    const int steps = int(0.02f / dt);
+    for(int i = 0; i < steps; i++) {
+      VkCommandBuffer cmd = ctx.beginCmd();
+      e.step(cmd, dt);
+      ctx.submitCmd(cmd);
+    }
+    std::vector<glm::vec4> v(e.liveParticleCount());
+    ctx.readBuffer(e.getVelocityBuffer(), 0, v.data(), v.size() * sizeof(glm::vec4));
+    float vmax = 0.0f;
+    for(const auto& q : v) vmax = std::max(vmax, glm::length(glm::vec3(q)));
+    CHECK(vmax < 0.25f); // 自由落下の速さは 9.8 * 0.02 = 0.196 m/s
+    e.cleanup();
+  }
+  ctx.cleanup();
+}
+
+// 表面張力: 無重力で浮かべた水の立方体は、σ > 0 なら角が丸まって中心へ縮む。σ = 0 (既定) なら従来どおり縮まない
+TEST_CASE("MPM SurfaceTension - 水の立方体の角は表面張力で中心へ引かれる") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  auto cornerRadius = [&](float sigma) {
+    MPMEngine e;
+    e.domainSize     = {1.6f, 1.6f, 1.6f};
+    e.cellSize       = h;
+    e.maxParticles   = 4000;
+    e.surfaceTension = sigma;
+    e.setFixedPointScale(1e6f);
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    MaterialParams water = presetWater(1000.0f, 2e4f);
+    water.hardening      = 1.0f;
+    e.setMaterials({water});
+    e.numSubsteps = 1;
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, glm::vec3(0.8f), 12, sp, sp, 0);
+    e.appendParticles(pos, vel);
+    const auto out = run(e, ctx, 150, 2e-3f);
+    float r = 0.0f;
+    for(const auto& p : out) r = std::max(r, glm::length(glm::vec3(p) - 0.8f));
+    e.cleanup();
+    return r;
+  };
+  const float r0 = cornerRadius(0.0f), r1 = cornerRadius(200.0f);
+  std::printf("surface tension: corner radius sigma=0 %.4f  sigma=200 %.4f\n", r0, r1);
+  CHECK(r1 < r0 - 0.02f);
+  ctx.cleanup();
+}

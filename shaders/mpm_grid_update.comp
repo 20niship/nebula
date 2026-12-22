@@ -94,6 +94,24 @@ void main() {
     }
   }
 
+  // ── 表面張力 (CSF) ──
+  // 流体の格子質量から占有率 c を作り、a = σ κ ∇c / ρ を足す。κ = -div(∇c / |∇c|)。界面の節点に曲率に比例した圧力の飛びが生じ、
+  // 液面を縮めて丸くする (王冠の盛り上がり・飛沫のくびれ)。c は 1 セルを満たす質量 ρ h^3 で正規化する
+  if(pc.surfaceTension > 0.0 && mass >= 1e-10) {
+    float h    = pc.cellSize;
+    float rhoS = pc.phaseIdx != 0u ? phaseFloat(PHASE_RHO_F) : (pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[2]) : 1000.0);
+    float mref = rhoS * h * h * h;
+    ivec3 Nn   = ivec3(pc.gridRes);
+#define STC(q) ((all(greaterThanEqual((q), ivec3(0))) && all(lessThan((q), Nn))) ? clamp(decodeFixed(readUint(pc.gridMassIdx, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
+#define STG(q) (vec3(STC((q) + ivec3(1, 0, 0)) - STC((q) - ivec3(1, 0, 0)), STC((q) + ivec3(0, 1, 0)) - STC((q) - ivec3(0, 1, 0)), STC((q) + ivec3(0, 0, 1)) - STC((q) - ivec3(0, 0, 1))) * (0.5 / h))
+#define STN(q) (STG(q) / max(length(STG(q)), 0.05 / h))
+    vec3 g0 = STG(ijk);
+    if(length(g0) > 0.05 / h) {
+      float kappa = -0.5 / h * ((STN(ijk + ivec3(1, 0, 0)).x - STN(ijk - ivec3(1, 0, 0)).x) + (STN(ijk + ivec3(0, 1, 0)).y - STN(ijk - ivec3(0, 1, 0)).y) + (STN(ijk + ivec3(0, 0, 1)).z - STN(ijk - ivec3(0, 0, 1)).z));
+      v += pc.dt * pc.surfaceTension * kappa * g0 / rhoS;
+    }
+  }
+
   // 壁とコライダーの境界条件は相ごとに適用する
   for(int phase = 0; phase < 2; phase++) {
   float phaseMass = phase == 0 ? mass : massS;
@@ -153,7 +171,19 @@ void main() {
         sdf = planeSDF(xi, cpos, cnrm, col_n);
       }
 
-      if(sdf <= band) {
+      // MESH_SDF の壁を「節点が内側か外側か」の二値で扱うと、格子の軸に沿った段差が壁際の粒子の数や流れの偏りになる。
+      // softBand > 0 のときは、表面の前後 softBand の帯で壁条件を距離に比例してかける (表面で半分、内側 softBand で全部、外側 softBand でゼロ)。壁の位置は表面のまま変わらない
+      bool softWall = false;
+      if(ctype == COLL_MESH_SDF) {
+        float softBand = uintBitsToFloat(buffers[pc.colliderIdx].data[cbase + 15u]);
+        if(softBand > 0.0 && sdf > -softBand && sdf < softBand) {
+          softWall = true;
+          vec3 vb = vp;
+          applyColliderBC(vb, col_n, vColl, crest, cfric);
+          vp = mix(vp, vb, 0.5 - 0.5 * sdf / softBand);
+        }
+      }
+      if(!softWall && sdf <= band) {
         vec3 dv = applyColliderBC(vp, col_n, vColl, crest, cfric);
         // colliderForceIdx==0は反力フィードバック無効(既定)を意味しatomicAdd自体を発行しない(colliderIdxと同じ「0=無効」規約)。有効時のみ: mass*(v_after-v_before)=コライダーが物体(粒子)に及ぼした力積=接地反力そのもの(実測:
         // 静止重量とほぼ一致する符号・大きさで検証済み)。全サブステップ分をatomicAddで積算し、CPU側でΣ/frame_dtして平均反力[N]に変換する

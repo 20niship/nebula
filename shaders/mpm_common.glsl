@@ -4,7 +4,7 @@
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 
-// ── MPMSimPC Push Constants (204 bytes) ───────────────────────
+// ── MPMSimPC Push Constants (208 bytes) ───────────────────────
 // C++側 src/core/MPMSimPC.h と同一オフセット順であること。vec3系フィールド直前のスカラー数を
 // 4の倍数に揃えてパディングなしで16byte境界に一致させている(順序変更時は要再検証)。
 // ドメイン下限は常に原点固定 (worldMinは廃止、ワールド座標=ローカル座標)。
@@ -67,6 +67,8 @@ layout(push_constant) uniform PC {
     uint  gridLinear;        // 196 0=Morton、1=線形 (src/core/MPMSimPC.h 参照)
 
     uint  alphaIdx;          // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷]。二相の流体粒子は [濃度, 0]
+
+    float surfaceTension;    // 204 表面張力係数 σ [N/m]。0=無効
 } pc;
 
 // ── 二相 (固体と流体で別の速度場) の引数バッファ (MPMEngine::solidMask != 0 のとき) ──
@@ -334,6 +336,11 @@ void svd3(mat3 F, out mat3 U, out vec3 sigma, out mat3 V) {
         U[0][2] = -U[0][2]; U[1][2] = -U[1][2]; U[2][2] = -U[2][2];
         sigma[2] = -sigma[2];
     }
+    // ここまでの U, V は添字を (行, 列) の順に書いた数学的な行列で、GLSL の列優先とは転置の関係にある。
+    // 呼び出し側は F = U * diag(σ) * transpose(V) と書くので、ここで転置して揃える
+    // (揃っていないと主軸が座標軸からずれた変形で応力と塑性射影の向きが逆回転し、軟らかい弾性体が発散する)
+    U = transpose(U);
+    V = transpose(V);
 }
 
 // ── Hencky 弾性 Kirchhoff 応力 ────────────────────────────────────────────

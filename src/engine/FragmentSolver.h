@@ -35,6 +35,7 @@ public:
   void step(float dt, const std::vector<Capsule>& tools);
 
   uint32_t fragmentCount() const { return uint32_t(frags_.size()); }
+  uint32_t sphereCount() const { return uint32_t(rest_.size()); }
   // 欠片の剛体変換: 現在の位置 = q * 初期のワールド座標 + t
   void pose(uint32_t f, glm::quat& q, glm::vec3& t) const;
   glm::vec3 velocityAt(uint32_t f, const glm::vec3& rest) const;

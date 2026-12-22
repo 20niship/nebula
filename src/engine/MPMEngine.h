@@ -30,6 +30,7 @@ public:
   float diffuseRate     = 0.0f;    // 濃度が拡散する速さ [1/s]。濃度は NACC の状態 (alpha) と同じ領域を使うので、NACC を流体側の材料にする場合は併用できない
   float settleRate      = 0.0f;    // 流体の濃度 (細かい粉) が 1 セル下へ沈む速さ [1/s] (= 沈降速度 / cellSize)。0=沈まない
   float settleFloor     = 0.0f;    // 沈んだ粉が溜まる床の高さ y [m]
+  float surfaceTension  = 0.0f;    // 表面張力係数 σ [N/m] (水 0.072)。0=無効。流体 (密度の基準は流体の密度) の格子質量から曲率を求めて界面に圧力の飛びを与える。注ぎの飛沫や王冠状の盛り上がりが出る
   // 流体の濃度 (0..1) は粒子ごとの float2 の第 1 成分 (NACC の履歴と同じバッファ。流体は NACC を使わない)
   VkBuffer getConcentrationBuffer() const { return attrBuf_.getBuffer("alpha"); }
   // 粒子 [0, conc.size()) の濃度を設定する (前の計算の続きから始めるとき。appendParticles の後に呼ぶ)

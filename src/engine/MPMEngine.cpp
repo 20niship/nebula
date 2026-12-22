@@ -128,4 +128,5 @@ void MPMEngine::fillPC(MPMSimPC& pc) const {
   pc.q_max        = q_max;
   pc.plasticModel = plasticModel;
   pc.phaseIdx     = phaseIdx_;
+  pc.surfaceTension = surfaceTension;
 }

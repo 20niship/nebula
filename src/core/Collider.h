@@ -35,7 +35,7 @@ struct alignas(16) ColliderPrimitive {
   float vx, vy, vz;        // [8-10] コライダー線速度 (移動境界)
   float restitution;       // [11]
   float friction;          // [12]
-  float pad0, pad1, pad2;  // [13-15] MESH_SDF: bindlessバッファindex(pad0)/グリッド解像度(pad1)/予約(pad2)。他typeは未使用
+  float pad0, pad1, pad2;  // [13-15] MESH_SDF: bindlessバッファindex(pad0)/グリッド解像度(pad1)/壁をなだらかにする帯の厚さ[m](pad2、0=従来どおり節点が内側のときだけ壁条件)。他typeは未使用
   float qx, qy, qz, qw;    // [16-19] 姿勢クォータニオン(BOX/CYLINDER/MESH_SDF)。他typeは(0,0,0,1)=無回転
   float wx, wy, wz;        // [20-22] 角速度[rad/s](BOX/CYLINDER/MESH_SDF)。他typeは(0,0,0)
   float pad3;              // [23] 予約(16byteアライメント維持)
@@ -59,7 +59,7 @@ public:
   void addCapsule(glm::vec3 start, glm::vec3 axisVec, float radius, float restitution = 0.3f, float friction = 0.0f, glm::vec3 vel = {0, 0, 0});
   // 任意メッシュ(bakeMeshSDFで焼いたローカルSDF)。回転なし利用は rot=glm::quat(1,0,0,0), angVel={0,0,0}。
   void addMeshSDF(uint32_t sdfBufIdx, const LocalMeshSDF& grid, glm::vec3 worldPos, glm::quat rot,
-                   glm::vec3 linVel = {0, 0, 0}, glm::vec3 angVel = {0, 0, 0}, float restitution = 0.3f, float friction = 0.0f);
+                   glm::vec3 linVel = {0, 0, 0}, glm::vec3 angVel = {0, 0, 0}, float restitution = 0.3f, float friction = 0.0f, float softBand = 0.0f);
 
   void clear() { primitives_.clear(); }
   uint32_t count() const { return uint32_t(primitives_.size()); }
@@ -155,9 +155,10 @@ inline void ColliderSet::addCylinder(glm::vec3 center, float radius, float halfH
 }
 
 inline void ColliderSet::addMeshSDF(uint32_t sdfBufIdx, const LocalMeshSDF& grid, glm::vec3 worldPos, glm::quat rot,
-                                     glm::vec3 linVel, glm::vec3 angVel, float restitution, float friction) {
+                                     glm::vec3 linVel, glm::vec3 angVel, float restitution, float friction, float softBand) {
   ColliderPrimitive p{};
   p.type        = uint32_t(ColliderType::MESH_SDF);
+  p.pad2        = softBand;
   p.px          = worldPos.x;
   p.py          = worldPos.y;
   p.pz          = worldPos.z;

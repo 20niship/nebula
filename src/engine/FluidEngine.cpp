@@ -102,7 +102,12 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
     extraForceDefines_ = {{"HALF_VEC4", "1"}, {"HALF_VEC4_V", "1"}};
   } else if(cfg_.halfVec4Vel) {
     extraForceDefines_ = {{"HALF_VEC4_V", "1"}};
+  } else {
+    extraForceDefines_.clear();
   }
+  // predict_sdf.comp の速度制限マクロ (コライダー存在時のみ効く)
+  extraForceDefines_.emplace_back("LIMIT_VEL", cfg_.limitVel ? "1" : "0");
+  extraForceDefines_.emplace_back("LIMIT_VEL_CFL", std::to_string(cfg_.limitVelCfl));
 
   initForces();
 

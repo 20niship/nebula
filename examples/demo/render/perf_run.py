@@ -28,6 +28,10 @@ SIM_STAGES = ["crush", "milk", "froth", "choco", "whip"]
 ALL_STAGES = SIM_STAGES + ["render_crush", "render_latte"]
 # 描画する画像 (比較タイルの 1:00 から 1:30 に対応するフレーム)
 CRUSH_FRAMES = ["0", "48", "106", "144", "192"]
+# 動画用: 全フレームを描画する (--stages video_crush,video_latte で明示したときだけ。既定の段階には含めない)。カメラは既定 (whip だけ専用)
+SHOT_FRAMES = {"milk": 73, "froth": 140, "choco": 61, "whip": 111}  # 出力ファイルの数 (0 から)
+CRUSH_ALL = [str(i) for i in range(217)]
+LATTE_ALL = [f"{k}:{i}" + (":whip" if k == "whip" else "") for k, n in SHOT_FRAMES.items() for i in range(n)]
 LATTE_TARGETS = ["milk:0", "milk:30", "froth:18", "froth:30", "froth:42:near", "froth:54:far", "froth:139", "choco:30", "choco:60", "whip:36:whip", "whip:80:whip"]
 
 
@@ -141,6 +145,8 @@ def run(label, build, stages):
     perf = build / "exp" / "perf"
     perf.mkdir(parents=True, exist_ok=True)
     result = {"label": label, "machine": machine(), "spacing_m": 0.001, "stages": {}}
+    if (perf / f"{label}.json").exists():  # 一部の段階だけやり直したときは前の記録を残す
+        result["stages"] = json.loads((perf / f"{label}.json").read_text()).get("stages", {})
     blender = os.path.expanduser(os.environ.get("BLENDER", "~/.local/opt/blender-4.5.18-linux-x64/blender"))
     render_dir = ROOT / "examples" / "demo" / "render"
     for st in stages:
@@ -153,6 +159,14 @@ def run(label, build, stages):
             cmd = [str(build / "examples/demo/demo_cookie_latte"), "--shot", st, "--spacing", "0.001", "--out", str(out), "--crumbs", str(out / "crush")]
             r = run_process(cmd, log, build)
             r.update(parse_latte(log))
+        elif st == "video_crush":
+            cmd = [blender, "-b", "-P", str(render_dir / "render_cookie_crush.py"), "--", str(out / "crush"), str(out / "video" / "crush"), *CRUSH_ALL]
+            r = run_process(cmd, log, build)
+            r.update({"images": len(CRUSH_ALL)})
+        elif st == "video_latte":
+            cmd = [blender, "-b", "-P", str(render_dir / "render_cookie_latte.py"), "--", str(out), str(out / "video" / "latte"), "0.001", *LATTE_ALL]
+            r = run_process(cmd, log, build)
+            r.update({"images": len(LATTE_ALL)})
         elif st == "render_crush":
             cmd = [blender, "-b", "-P", str(render_dir / "render_cookie_crush.py"), "--", str(out / "crush"), str(out / "png"), *CRUSH_FRAMES]
             r = run_process(cmd, log, build)

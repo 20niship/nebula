@@ -169,8 +169,9 @@ struct ParcelSystem {
     for(auto& j : J) {
       if(ty == "dome") { // 水面の飛沫ドーム: 打ち上げ速度が爆心からの距離で下がる (スポール速度)
         const float R = os.x, r = R * std::pow(rng.u(), float(e.number("radial_pow", 0.7))), a = rng.u(0, 6.2831853f);
-        const float f  = std::pow(std::max(0.0f, 1.0f - r / R), float(e.number("falloff", 1.3)));
-        const float vy = (sp.x + (sp.y - sp.x) * f) * std::exp(jitter * rng.n());
+        // profile_pow > 1: 爆心付近の打ち上げ速度の差を小さくして、頂を丸くする
+        const float fr = std::pow(std::max(0.0f, 1.0f - std::pow(r / R, float(e.number("profile_pow", 1.0)))), float(e.number("falloff", 1.3)));
+        const float vy = (sp.x + (sp.y - sp.x) * fr) * std::exp(jitter * rng.n());
         const float vr = float(e.number("radial_speed", 0)) * (r / R);
         const glm::vec3 radial(std::cos(a), 0.0f, std::sin(a));
         const glm::vec3 vel = radial * vr + glm::vec3(0.0f, vy, 0.0f);
@@ -343,12 +344,16 @@ struct Body {
   uint32_t kind;
   bool live = false, asleep = false, hidden = false; // hidden: release まで描かない (内部から飛び出す破片)
   glm::vec3 kickV, kickW; // release の瞬間に与える速度
+  float age = 0.0f;
+  int generation = 0; // 割れた回数
 };
 
 struct BodySystem {
   std::vector<Body> b;
   std::vector<Box> solids;
   Rng rng;
+  bool collide     = false; // shot "body_collisions"
+  float breakSpeed = 0.0f;  // shot "body_break": 地面・壁にこの速さ [m/s] で当たった細長い部材は折れる (0 = 折れない)
 
   void add(const Json& j) {
     // region: 箱状の領域にばらまく破片 / それ以外: 1 個の部材 (split で割る)
@@ -406,7 +411,116 @@ struct BodySystem {
       if(j.number("solid", 1) != 0 && j.number("body_solid", 1) != 0 && j.text("shape", "box") == "box") solids.push_back({v3(j["center"]), v3(j["size"], glm::vec3(1.0f)) * 0.5f});
   }
 
+  static glm::mat3 invInertia(const Body& o, const glm::mat3& R) {
+    const glm::vec3 I = o.mass / 3.0f * glm::vec3(o.half.y * o.half.y + o.half.z * o.half.z, o.half.x * o.half.x + o.half.z * o.half.z, o.half.x * o.half.x + o.half.y * o.half.y);
+    return R * glm::mat3(glm::vec3(1 / I.x, 0, 0), glm::vec3(0, 1 / I.y, 0), glm::vec3(0, 0, 1 / I.z)) * glm::transpose(R);
+  }
+
+  /// 破片どうしの衝突。A の頂点と長軸上の点が B の箱に入ったら、相対速度に力積を返して押し出す
+  void collidePairs() {
+    const float cs = 1.5f; // ブロードフェーズの格子 [m]
+    std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
+    auto key = [](glm::ivec3 c) { return (uint64_t(uint32_t(c.x + 1024)) << 42) | (uint64_t(uint32_t(c.y + 1024)) << 21) | uint64_t(uint32_t(c.z + 1024)); };
+    std::vector<glm::mat3> R(b.size());
+    std::vector<float> rad(b.size());
+    std::vector<uint8_t> on(b.size(), 0);
+    for(uint32_t i = 0; i < b.size(); i++) {
+      const Body& o = b[i];
+      if(!o.live || o.age < 0.12f) continue; // 放出直後は元の位置で重なっているので解かない
+      on[i] = 1, R[i] = glm::mat3_cast(o.q), rad[i] = glm::length(o.half);
+      const glm::ivec3 lo = glm::ivec3(glm::floor((o.pos - rad[i]) / cs)), hi = glm::ivec3(glm::floor((o.pos + rad[i]) / cs));
+      for(int z = lo.z; z <= hi.z; z++)
+        for(int y = lo.y; y <= hi.y; y++)
+          for(int x = lo.x; x <= hi.x; x++) grid[key({x, y, z})].push_back(i);
+    }
+    std::vector<uint32_t> seen(b.size(), ~0u);
+    for(uint32_t i = 0; i < b.size(); i++) {
+      if(!on[i] || b[i].asleep) continue;
+      const glm::ivec3 lo = glm::ivec3(glm::floor((b[i].pos - rad[i]) / cs)), hi = glm::ivec3(glm::floor((b[i].pos + rad[i]) / cs));
+      for(int z = lo.z; z <= hi.z; z++)
+        for(int y = lo.y; y <= hi.y; y++)
+          for(int x = lo.x; x <= hi.x; x++) {
+            auto it = grid.find(key({x, y, z}));
+            if(it == grid.end()) continue;
+            for(uint32_t j : it->second) {
+              if(j == i || seen[j] == i) continue;
+              seen[j] = i;
+              const glm::vec3 d = b[i].pos - b[j].pos;
+              if(glm::dot(d, d) > (rad[i] + rad[j]) * (rad[i] + rad[j])) continue;
+              contact(b[i], R[i], b[j], R[j]);
+            }
+          }
+    }
+  }
+
+  void contact(Body& A, const glm::mat3& Ra, Body& B, const glm::mat3& Rb) {
+    const int ax       = A.half.x > A.half.y ? (A.half.x > A.half.z ? 0 : 2) : (A.half.y > A.half.z ? 1 : 2);
+    const float thin   = std::min({A.half.x, A.half.y, A.half.z});
+    float best         = 0.0f;
+    glm::vec3 bestP(0.0f), bestN(0.0f);
+    auto test = [&](const glm::vec3& local, float r) {
+      const glm::vec3 p  = A.pos + Ra * local;
+      const glm::vec3 q  = glm::transpose(Rb) * (p - B.pos);
+      const glm::vec3 d  = B.half + r - glm::abs(q);
+      if(d.x <= 0 || d.y <= 0 || d.z <= 0) return;
+      const int m = d.x < d.y ? (d.x < d.z ? 0 : 2) : (d.y < d.z ? 1 : 2);
+      if(d[m] > best) best = d[m], bestP = p, bestN = Rb[m] * (q[m] >= 0 ? 1.0f : -1.0f);
+    };
+    for(int k = 0; k < 8; k++) test(A.half * glm::vec3(k & 1 ? 1 : -1, k & 2 ? 1 : -1, k & 4 ? 1 : -1), 0.0f);
+    for(int k = -2; k <= 2; k++) { // 棒どうしの交差は頂点では拾えない
+      glm::vec3 l(0.0f);
+      l[ax] = A.half[ax] * float(k) * 0.4f;
+      test(l, thin);
+    }
+    if(best <= 0.0f) return;
+    const glm::vec3 ra = bestP - A.pos, rb = bestP - B.pos, n = bestN;
+    const glm::mat3 Ia = invInertia(A, Ra), Ib = invInertia(B, Rb);
+    const glm::vec3 vr = A.vel + glm::cross(A.omega, ra) - B.vel - glm::cross(B.omega, rb);
+    const float vn     = glm::dot(vr, n);
+    const float ima = 1.0f / A.mass, imb = 1.0f / B.mass;
+    const float push = std::min(0.25f * best, 0.02f);
+    A.pos += n * (push * ima / (ima + imb));
+    B.pos -= n * (push * imb / (ima + imb));
+    if(vn >= 0.0f) return;
+    const float m = ima + imb + glm::dot(n, glm::cross(Ia * glm::cross(ra, n), ra) + glm::cross(Ib * glm::cross(rb, n), rb));
+    const float jn = -1.15f * vn / m;
+    glm::vec3 J    = n * jn;
+    const glm::vec3 vt = vr - n * vn;
+    const float st     = glm::length(vt);
+    if(st > 1e-4f) J -= vt / st * std::min(st / (ima + imb), 0.4f * jn);
+    A.vel += J * ima, A.omega += Ia * glm::cross(ra, J);
+    B.vel -= J * imb, B.omega -= Ib * glm::cross(rb, J);
+    if(B.asleep && jn * imb > 0.3f) B.asleep = false;
+  }
+
+  /// 強くぶつかった細長い部材を長軸の途中で 2 つに折る
+  void fracture(const std::vector<uint32_t>& hit) {
+    for(uint32_t i : hit) {
+      Body o         = b[i];
+      const int ax   = o.half.x > o.half.y ? (o.half.x > o.half.z ? 0 : 2) : (o.half.y > o.half.z ? 1 : 2);
+      const float f  = rng.u(0.32f, 0.68f), len = o.half[ax] * 2.0f;
+      const glm::mat3 R = glm::mat3_cast(o.q);
+      Body c[2]      = {o, o};
+      for(int k = 0; k < 2; k++) {
+        const float part = k == 0 ? f : 1.0f - f;
+        const float off  = k == 0 ? -0.5f * len + 0.5f * len * f : 0.5f * len - 0.5f * len * (1.0f - f);
+        const glm::vec3 r = R[ax] * off;
+        c[k].half[ax]     = 0.5f * len * part * 0.97f;
+        c[k].mass         = o.mass * part;
+        c[k].pos          = o.pos + r;
+        c[k].vel          = o.vel + glm::cross(o.omega, r) + rng.ball() * 0.8f;
+        c[k].omega        = o.omega + rng.ball() * 4.0f;
+        c[k].generation   = o.generation + 1;
+        c[k].age          = 0.0f; // 折れた直後の片割れどうしは解かない
+        c[k].asleep       = false;
+      }
+      b[i] = c[0];
+      b.push_back(c[1]);
+    }
+  }
+
   void step(float t, float h, const Air& air) {
+    std::vector<uint8_t> broke(b.size(), 0);
     parallelFor(uint32_t(b.size()), [&](uint32_t a0, uint32_t a1, uint32_t) {
       for(uint32_t i = a0; i < a1; i++) {
         Body& o = b[i];
@@ -414,6 +528,7 @@ struct BodySystem {
           if(t + h <= o.release) continue;
           o.live = true, o.vel = o.kickV, o.omega = o.kickW;
         }
+        o.age += h;
         if(o.asleep) continue;
         const glm::mat3 R = glm::mat3_cast(o.q);
         // 気流の抗力 F = 1/2 ρ Cd A |u-v| (u-v)
@@ -455,6 +570,10 @@ struct BodySystem {
           const glm::vec3 vp = o.vel + glm::cross(o.omega, r);
           const float vn     = glm::dot(vp, nn);
           if(vn >= 0.0f) continue;
+          if(breakSpeed > 0.0f && -vn > breakSpeed && o.generation < 2) {
+            const float longest = std::max({o.half.x, o.half.y, o.half.z});
+            if(longest > 0.3f && longest > 2.5f * (o.half.x + o.half.y + o.half.z - longest) * 0.5f) broke[i] = 1;
+          }
           const float m = 1.0f / o.mass + glm::dot(nn, glm::cross(invI * glm::cross(r, nn), r));
           const float jn = -(1.2f) * vn / m;
           glm::vec3 J = nn * jn;
@@ -474,6 +593,13 @@ struct BodySystem {
         if(wl > 40.0f) o.omega *= 40.0f / wl;
       }
     });
+    if(collide) collidePairs();
+    if(breakSpeed > 0.0f) {
+      std::vector<uint32_t> hit;
+      for(uint32_t i = 0; i < broke.size(); i++)
+        if(broke[i]) hit.push_back(i);
+      fracture(hit);
+    }
   }
 
   void write(const std::string& out, int frame) const {
@@ -545,12 +671,18 @@ struct ClothSystem {
     // bulge: 中央を膨らませた初期形状 (ガス圧で張った覆い)、wrinkle: 細かい皺
     const glm::vec3 bulge = v3(c["bulge"]);
     const float wrinkle   = float(c.number("wrinkle", 0));
+    const glm::vec2 span  = v2(c["bulge_span"], {0, 0}); // x の範囲。指定すると隣の布と 1 つの覆いになるように膨らむ
+    const float bpow      = float(c.number("bulge_pow", 1.0)); // < 1 で天面が平らで縁が丸い形
     const uint32_t base   = uint32_t(x.size());
     const float area    = glm::length(glm::cross(U, V)) / float((nu - 1) * (nv - 1));
     for(int j = 0; j < nv; j++)
       for(int i = 0; i < nu; i++) {
         const float su = float(i) / (nu - 1), sv = float(j) / (nv - 1);
-        glm::vec3 p    = o + U * su + V * sv + bulge * (std::sin(3.14159265f * su) * std::sin(3.14159265f * sv));
+        const glm::vec3 flat = o + U * su + V * sv;
+        const float gu       = span.y > span.x ? glm::clamp((flat.x - span.x) / (span.y - span.x), 0.0f, 1.0f) : su;
+        // 天面 (v が水平) は手前の縁で膨らみ 0、正面の上端は天面の縁とつながる
+        const float gv = span.y > span.x && std::abs(V.y) > std::abs(V.z) ? sv * 0.5f : sv;
+        glm::vec3 p          = flat + bulge * std::pow(std::max(0.0f, std::sin(3.14159265f * gu) * std::sin(3.14159265f * gv)), bpow);
         if(wrinkle > 0.0f) p += abcFlow(p * 4.0f, 0.0f) * wrinkle;
         x.push_back(p);
         v.push_back(glm::vec3(0.0f));
@@ -706,11 +838,13 @@ struct System {
   int parcelSubsteps = 0; // shot "parcel_substeps" (0 = 呼び出し側の刻み数)
 
   /// 重い追加要素は --no-parcels / --no-bodies / --no-cloth か shot "features": {"cloth": 0} で切れる
-  void init(const Json& shot, glm::vec3 domain, bool useParcels = true, bool useBodies = true, bool useCloth = true) {
+  void init(const Json& shot, glm::vec3 domain, bool useParcels = true, bool useBodies = true, bool useCloth = true, bool useCollide = true, bool useBreak = true) {
     const Json& f  = shot["features"];
     parcelSubsteps = int(shot.number("parcel_substeps", 0));
     if(useParcels && f.number("parcels", 1) != 0) parcels.init(shot, domain);
     if(useBodies && f.number("bodies", 1) != 0) bodies.init(shot);
+    bodies.collide    = useCollide && f.number("collisions", 1) != 0 && shot.number("body_collisions", 0) != 0;
+    bodies.breakSpeed = useBreak && f.number("break", 1) != 0 ? float(shot.number("body_break", 0)) : 0.0f;
     if(useCloth && f.number("cloth", 1) != 0) cloth.init(shot);
   }
   bool empty() const { return parcels.empty() && bodies.b.empty() && cloth.x.empty(); }

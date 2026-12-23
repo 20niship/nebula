@@ -162,10 +162,11 @@ ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx26
 | `--velocity` + `render_pyro.py --motion-blur` | 速度場も書き出してモーションブラーをかける |
 | `--no-output` / `--report-residual` | 体積を書き出さない (速度計測) / 圧力残差と最大速度を表示 |
 | `--no-parcels` / `--no-bodies` / `--no-cloth` | 爆発試験 (カテゴリ D) の追加要素を切る。既定はすべて有効 (shot に指定があるときだけ動く) |
+| `--no-body-collisions` / `--no-body-break` | 破片どうしの衝突 (shot の `body_collisions`) と、強くぶつかった部材が折れる処理 (`body_break` [m/s]) を切る |
 | `--no-upres` | 2 倍解像度のスカラー (下記) を切る。shot の `"features": {"upres": 0}` でも切れる |
 
 追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`)、剛体の破片 (`bodies`)、XPBD の布 (`cloth`) を
-shot の JSON に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0}` でも切れる。
+shot の JSON に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0, "collisions": 0, "break": 0}` でも切れる。
 液滴は計算と描画の両方が重いので、`"parcel_res"` (密度格子の解像度) と `"parcel_substeps"` (1 フレームの刻み数) で調整する。
 
 physics に `"upres": 2` がある shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。

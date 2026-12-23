@@ -52,6 +52,8 @@ struct Args : public argparse::Args {
   bool& no_parcels       = flag("no-parcels", "液滴・土砂の塊 (shot の parcels) を切る");
   bool& no_bodies        = flag("no-bodies", "剛体の破片 (shot の bodies) を切る");
   bool& no_cloth         = flag("no-cloth", "XPBD の布 (shot の cloth) を切る");
+  bool& no_body_collide  = flag("no-body-collisions", "剛体の破片どうしの衝突 (shot の body_collisions) を切る");
+  bool& no_body_break    = flag("no-body-break", "剛体の破片が折れる処理 (shot の body_break) を切る");
   bool& no_upres         = flag("no-upres", "2 倍解像度のスカラー (physics の upres) を切る");
   bool& velocity         = flag("velocity", "速度も書き出す (モーションブラー用)");
   bool& report_residual  = flag("report-residual", "最後に圧力ポアソン残差と発散の RMS を表示する");
@@ -266,7 +268,7 @@ int main(int argc, char* argv[]) {
     fs::create_directories(out);
 
     lag::System lagr; // shot に parcels / bodies / cloth があるときだけ使う
-    lagr.init(shot, domain, !args.no_parcels, !args.no_bodies, !args.no_cloth);
+    lagr.init(shot, domain, !args.no_parcels, !args.no_bodies, !args.no_cloth, !args.no_body_collide, !args.no_body_break);
     // 前回の実行の出力が残っていると、切った要素が描かれてしまう
     for(const auto& e : fs::directory_iterator(out)) {
       const std::string f = e.path().filename().string();

@@ -7,12 +7,19 @@
   "substeps": 2,
   "time_scale": 1.0,
   "camera": {"position": [12, 17, 60], "target": [13.5, 10.4, 18], "vfov": 36, "resolution": [864, 576]},
-  "physics": {"burn_rate": 0.0, "cooling": 0.0, "temp_diss": 0.3, "dens_diss": 0.18, "dens_diss_core": 2.0, "soot_weight": 0.75, "turbulence": 5.0, "turb_scale": 1.8, "vorticity": 9.0, "buoyancy": 0.033, "wind": [-1.0, 0, 0.4], "wind_rate": 0.15},
+  "physics": {"burn_rate": 0.0, "cooling": 0.0, "temp_diss": 0.3, "dens_diss": 0.24, "dens_diss_core": 2.0, "soot_weight": 0.9, "turbulence": 5.0, "turb_scale": 1.4, "vorticity": 12.0, "buoyancy": 0.033, "wind": [-1.0, 0, 0.4], "wind_rate": 0.15},
   "sources": [
     {"shape": "box", "center": [22, 1.5, 16], "size": [5.5, 1.4, 5.5], "t0": 0.05, "t1": 0.5, "density": 3.0, "temperature": 10, "expansion": 1.6, "radial": 9, "velocity": [-1.5, 0.5, 2], "noise": 0.7, "breakup": 0.8, "noise_scale": 1.8, "churn": 2, "seed": 141},
     {"shape": "box", "center": [18.5, 13, 18.5], "size": [2.5, 0.8, 2.5], "t0": 0.45, "t1": 1.1, "density": 2.2, "temperature": 8, "velocity": [-7, 0, 3], "vel_rate": 6, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.2, "churn": 2, "seed": 143},
-    {"shape": "cylinder", "center": [22, 2.2, 16], "size": [5.5, 2.2, 5.5], "t0": 0.6, "t1": 2.9, "fade_in": 0.4, "fade_out": 1.0, "density": 2.6, "temperature": 5, "expansion": 0.45, "radial": 3.5, "velocity": [-1.5, 1.0, 2.5], "noise": 0.7, "breakup": 0.85, "noise_scale": 2.0, "churn": 1.2, "seed": 142},
-    {"shape": "ring", "center": [22, 5.5, 16], "size": [5.2, 2.0, 1.6], "t0": 0.9, "t1": 3.0, "fade_out": 1.0, "density": 2.2, "temperature": 16, "velocity": [-0.5, 5.5, 0.8], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.6, "churn": 1.5, "seed": 144}
+    {"shape": "cylinder", "center": [22, 2.2, 16], "size": [5.5, 2.2, 5.5], "t0": 0.6, "t1": 2.6, "fade_in": 0.4, "fade_out": 0.8, "density": 2.8, "temperature": 5, "expansion": 0.3, "radial": 3.0, "velocity": [-1.5, 1.0, 2.5], "noise": 0.7, "breakup": 0.85, "noise_scale": 2.0, "churn": 1.2, "seed": 142},
+    {"shape": "ring", "center": [22, 5.5, 16], "size": [5.2, 2.0, 1.6], "t0": 0.9, "t1": 2.7, "fade_out": 0.8, "density": 2.2, "temperature": 10, "velocity": [-0.5, 4.5, 0.8], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.6, "churn": 1.5, "seed": 144},
+    {"shape": "sphere", "center": [16.5, 3, 18], "size": [1.1, 1.1, 1.1], "t0": 0.9, "t1": 1.35, "density": 7.0, "temperature": 6, "velocity": [-11, 3, 2], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 160},
+    {"shape": "sphere", "center": [20, 2, 21.5], "size": [1.1, 1.1, 1.1], "t0": 1.2, "t1": 1.65, "density": 7.0, "temperature": 6, "velocity": [-3, 2, 12], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 161},
+    {"shape": "sphere", "center": [26, 2.5, 21], "size": [1.1, 1.1, 1.1], "t0": 1.6, "t1": 2.0500000000000003, "density": 7.0, "temperature": 6, "velocity": [5, 4, 10], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 162},
+    {"shape": "sphere", "center": [16.5, 6, 14], "size": [1.1, 1.1, 1.1], "t0": 1.9, "t1": 2.35, "density": 7.0, "temperature": 6, "velocity": [-10, 6, -1], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 163},
+    {"shape": "sphere", "center": [27.5, 4, 17], "size": [1.1, 1.1, 1.1], "t0": 2.1, "t1": 2.5500000000000003, "density": 7.0, "temperature": 6, "velocity": [9, 6, 3], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 164},
+    {"shape": "sphere", "center": [22, 9, 20.5], "size": [1.1, 1.1, 1.1], "t0": 2.4, "t1": 2.85, "density": 7.0, "temperature": 6, "velocity": [-2, 8, 6], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 165},
+    {"shape": "sphere", "center": [18, 5, 20], "size": [1.1, 1.1, 1.1], "t0": 2.8, "t1": 3.25, "density": 7.0, "temperature": 6, "velocity": [-7, 7, 7], "vel_rate": 14, "noise": 0.5, "breakup": 0.6, "noise_scale": 0.8, "churn": 3, "seed": 166}
   ],
   "obstacles": [
     {"shape": "box", "center": [22, 15.0, 16], "size": [11, 30, 9], "look": "none", "color": [0.62, 0.45, 0.16], "collapse_start": 0.5, "collapse_duration": 3.2, "sink": 0.92, "tilt": 7},
@@ -21,7 +28,7 @@
     {"shape": "box", "center": [3, 1.5, 24], "size": [4, 3.0, 14], "look": "none", "color": [0.55, 0.55, 0.52]}
   ],
   "particles": [
-    {"type": "debris", "count": 350, "t": 0.7, "center": [22, 3, 16], "radius": 4, "speed_min": 2, "speed_max": 11, "up": 0.3, "size_min": 0.08, "size_max": 0.45, "life_min": 2, "life_max": 6},
-    {"type": "debris", "count": 250, "t": 2.0, "center": [22, 8, 16], "radius": 4, "speed_min": 1, "speed_max": 8, "up": 0.2, "size_min": 0.1, "size_max": 0.55, "life_min": 2, "life_max": 6}
+    {"type": "debris", "count": 350, "t": 0.7, "center": [22, 3, 16], "radius": 4, "speed_min": 2, "speed_max": 11, "up": 0.3, "size_min": 0.08, "size_max": 0.45, "life_min": 2, "life_max": 6, "trails": 24, "trail_density": 5, "trail_radius": 0.4, "trail_time": 1.0},
+    {"type": "debris", "count": 250, "t": 2.0, "center": [22, 8, 16], "radius": 4, "speed_min": 1, "speed_max": 8, "up": 0.2, "size_min": 0.1, "size_max": 0.55, "life_min": 2, "life_max": 6, "trails": 16, "trail_density": 4, "trail_radius": 0.35, "trail_time": 0.8}
   ]
 }

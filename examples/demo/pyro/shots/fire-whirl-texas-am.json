@@ -32,15 +32,15 @@
   "ignition_k": 250,
   "heat_k": 1700,
   "max_temp_k": 2000,
-  "soot_yield": 0.18,
+  "soot_yield": 0.25,
   "expansion": 0.15,
   "cooling": 1.4,
   "temp_diss": 0.15,
   "dens_diss": 0.7,
   "dens_diss_core": 0.3,
   "soot_weight": 0.5,
-  "turbulence": 14,
-  "turb_scale": 0.45,
+  "turbulence": 35,
+  "turb_scale": 0.25,
   "vorticity": 14,
   "buoyancy": 0.016,
   "swirl": 8,
@@ -63,7 +63,11 @@
   "mixing": 0.9,
   "flame_decay": 14,
   "flame_gain": 10,
-  "sponge_cells": 6
+  "sponge_cells": 6,
+  "upres": 2,
+  "upres_turb": 1.6,
+  "upres_rate": 5,
+  "turb_evolve": 4
  },
  "sources": [
   {
@@ -74,12 +78,12 @@
     3.5
    ],
    "size": [
-    0.75,
+    0.62,
     0.25,
-    0.75
+    0.62
    ],
    "t0": 0,
-   "fade_in": 0.6,
+   "fade_in": 0.1,
    "fuel": 4.0,
    "temperature": 1200,
    "velocity": [

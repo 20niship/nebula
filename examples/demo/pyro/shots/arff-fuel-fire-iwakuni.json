@@ -55,7 +55,8 @@
   "turb_evolve": 2,
   "upres": 2,
   "upres_turb": 1.6,
-  "upres_rate": 5
+  "upres_rate": 5,
+  "maccormack": 0
  },
  "sources": [
   {

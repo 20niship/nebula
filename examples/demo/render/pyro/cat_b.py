@@ -659,10 +659,10 @@ def whirl(shot):
 
 SHOTS = {
     "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=1.2, albedo=(0.42, 0.35, 0.32), hot_clear=0.85, flame_sigma=2.5, flame_power=2.0,
-                                                          flame_radiance=5.0, emission_power=3.0, emission_start=100, temp_bias=450, emission_tint=(1.0, 0.93, 0.9),
-                                                          step_scale=2.0, glare=0.08, view="AgX", exposure=-0.1)},
+                                                          flame_radiance=3.2, emission_power=3.0, emission_start=100, temp_bias=450, emission_tint=(1.0, 0.93, 0.9),
+                                                          step_scale=2.0, glare=0.08, view="AgX", exposure=-0.25)},
     "ul-fsri-room-flashover": {"scene": room, "look": dict(FIRE, density_scale=4.0, albedo=(0.22, 0.09, 0.065), hot_clear=0.55, flame_sigma=3.0, flame_power=2.0,
-                                                         flame_radiance=7.0, emission_power=3.0, emission_start=150, temp_bias=700, emission=0.2,
+                                                         flame_radiance=5.0, emission_power=3.0, emission_start=150, temp_bias=700, emission=0.2,
                                                          emission_tint=(1.0, 0.95, 0.93), step_scale=2.0, glare=0.45, glare_threshold=1.2, view="AgX",
                                                          exposure=0.0, bounces=1)},
     "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=1.0, albedo=(0.8, 0.79, 0.77), hot_clear=0.9, emission=0.1, emission_start=150,

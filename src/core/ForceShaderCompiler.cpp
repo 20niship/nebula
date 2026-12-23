@@ -1,4 +1,5 @@
 #include "ForceShaderCompiler.h"
+#include "ShaderCache.h"
 
 #include <fstream>
 #include <shaderc/shaderc.hpp>
@@ -153,6 +154,11 @@ std::vector<uint32_t> ForceShaderCompiler::compile(const std::vector<std::shared
   if(mainPos == std::string::npos) throw std::runtime_error("ForceShaderCompiler: void main() not found in " + shaderSourceName);
   source = source.substr(0, mainPos) + buildForceFunctions(forces) + "\n" + source.substr(mainPos);
 
+  // 組み立て後のソース (Force の GLSL 込み) をキーにする
+  const std::string cacheKey = shadercache::key(SHADER_SRC_DIR, shaderSourceName, source, extraDefines, 2);
+  std::vector<uint32_t> cached;
+  if(shadercache::load(cacheKey, cached)) return cached;
+
   shaderc::Compiler compiler;
   shaderc::CompileOptions options;
   options.SetIncluder(std::make_unique<ForceGlslIncluder>());
@@ -164,5 +170,7 @@ std::vector<uint32_t> ForceShaderCompiler::compile(const std::vector<std::shared
   if(result.GetCompilationStatus() != shaderc_compilation_status_success)
     throw std::runtime_error("ForceShaderCompiler: compile failed (" + shaderSourceName + "): " + result.GetErrorMessage());
 
-  return {result.cbegin(), result.cend()};
+  std::vector<uint32_t> spirv(result.cbegin(), result.cend());
+  shadercache::store(cacheKey, spirv);
+  return spirv;
 }

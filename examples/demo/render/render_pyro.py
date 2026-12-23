@@ -48,6 +48,7 @@ LOOK = dict(
     glare=0.6,
     glare_threshold=1.5,
     density_cut=0.01,  # これ未満の薄い霧は描かない
+    emission_mask=0.0,  # >0 なら密度がこれ未満の所の黒体発光を弱める (成層の重力波で温度偏差だけがある澄んだ空気を光らせない)
     bounces=0,  # 体積の多重散乱回数の下限 (白い煙・粉塵は増やすと明るく柔らかくなる)
 )
 
@@ -177,6 +178,8 @@ def volume_material(look):
     hot = math_("MAXIMUM", math_("SUBTRACT", temp, look["emission_start"]), 0.0)
     hot = math_("POWER", math_("DIVIDE", hot, 1500.0 - look["emission_start"]), look["emission_power"])
     strength = math_("ADD", math_("MULTIPLY", hot, look["emission"]), math_("MULTIPLY", flame if look["flame_power"] == 1.0 else math_("POWER", flame, look["flame_power"]), look["flame_emission"]))
+    if look["emission_mask"] > 0:
+        strength = math_("MULTIPLY", strength, math_("MINIMUM", math_("DIVIDE", dens, look["emission_mask"]), 1.0))
     tint = N("ShaderNodeMix")
     tint.data_type = "RGBA"
     tint.blend_type = "MULTIPLY"

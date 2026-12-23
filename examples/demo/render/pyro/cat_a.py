@@ -1,4 +1,5 @@
 """カテゴリ A (火球・キノコ雲) の背景と見た目。"""
+import bpy
 from scene_common import *  # noqa: F401,F403
 
 # 火球の共通設定。AgX は鮮やかな橙が白っぽくなるので Standard を使う
@@ -34,10 +35,115 @@ def moab_site(shot):
         box((-2 + k * 1.7, 0.25, 40 - k * 2), (0.5, 0.5, 0.5), mat((0.7, 0.7, 0.68), 0.7))
 
 
+def haze_disc(center, radius, thick, color, density=0.06, glow=1.0, seed=0):
+    """薄い円盤状の体積 (ウィルソン雲・水平の層雲)。流体計算には無い現象を描くための演出。"""
+    import bmesh
+
+    m = bpy.data.materials.new("haze%d" % seed)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    N, L = nt.nodes.new, nt.links.new
+    tc = N("ShaderNodeTexCoord")
+    ln = N("ShaderNodeVectorMath")
+    ln.operation = "LENGTH"
+    L(tc.outputs["Object"], ln.inputs[0])
+    noise = N("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 3.5
+    noise.inputs["Detail"].default_value = 5.0
+    mp = N("ShaderNodeMapping")
+    mp.inputs["Location"].default_value = (seed * 1.7, seed * 0.9, 0)
+    mp.inputs["Scale"].default_value = (1.0, 1.0, 3.0)
+    L(tc.outputs["Object"], mp.inputs["Vector"])
+    L(mp.outputs["Vector"], noise.inputs["Vector"])
+
+    def op(o, a, b):
+        n = N("ShaderNodeMath")
+        n.operation = o
+        for i, v in enumerate((a, b)):
+            if isinstance(v, (int, float)):
+                n.inputs[i].default_value = v
+            else:
+                L(v, n.inputs[i])
+        return n.outputs[0]
+
+    fall = op("MAXIMUM", op("SUBTRACT", 1.0, op("POWER", ln.outputs["Value"], 2.0)), 0.0)
+    nz = op("MAXIMUM", op("MULTIPLY", op("SUBTRACT", noise.outputs["Fac"], 0.38), 5.0), 0.0)
+    dens = op("MULTIPLY", op("MULTIPLY", fall, nz), 1.0)
+    dmul = N("ShaderNodeMath")
+    dmul.operation = "MULTIPLY"
+    L(dens, dmul.inputs[0])
+    dmul.inputs[1].default_value = density
+    ab = N("ShaderNodeVolumeAbsorption")
+    ab.inputs["Color"].default_value = (0, 0, 0, 1)
+    L(dmul.outputs[0], ab.inputs["Density"])
+    em = N("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (*color, 1)
+    emul = N("ShaderNodeMath")
+    emul.operation = "MULTIPLY"
+    L(dmul.outputs[0], emul.inputs[0])
+    emul.inputs[1].default_value = glow
+    L(emul.outputs[0], em.inputs["Strength"])
+    add = N("ShaderNodeAddShader")
+    L(ab.outputs[0], add.inputs[0])
+    L(em.outputs[0], add.inputs[1])
+    out = N("ShaderNodeOutputMaterial")
+    L(add.outputs[0], out.inputs["Volume"])
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+    o = mesh_obj("haze", bm, m)
+    o.location = B(center)
+    o.scale = (radius, radius * 0.6, thick)
+    return o
+
+
+def track(keys, t):
+    """(時刻, 値...) の列を線形補間する。"""
+    if t <= keys[0][0]:
+        return keys[0][1:]
+    for a, b in zip(keys, keys[1:]):
+        if t <= b[0]:
+            u = (t - a[0]) / (b[0] - a[0])
+            return tuple(x + (y - x) * u if not isinstance(x, tuple) else tuple(i + (j - i) * u for i, j in zip(x, y)) for x, y in zip(a[1:], b[1:]))
+    return keys[-1][1:]
+
+
 def castle(shot):
     world((0.85, 0.42, 0.05), (1.0, 0.72, 0.18), strength=0.9, clouds=0.25, cloud_color=(1.0, 0.8, 0.3))
-    sun((-0.3, 0.4, 0.8), 2.0, color=(1.0, 0.85, 0.55))
+    light = sun((-0.55, 0.45, 0.7), 5.5, color=(1.0, 0.92, 0.58))
     box((24, -0.2, -600), (3000, 0.4, 2000), mat((0.16, 0.075, 0.012), 0.45, noise=0.4, noise_scale=3.0))
+    # ウィルソン雲の円盤 (衝撃波後の凝結)。(オブジェクト, 出現時刻, 消える時刻) は計算時刻 [s]
+    discs = [
+        (haze_disc((24, 25, 24), 26, 1.1, (1.0, 0.95, 0.5), 0.16, 1.3, 1), 1.2, 99.0),
+        (haze_disc((20, 21, 30), 20, 0.7, (1.0, 0.92, 0.45), 0.18, 1.2, 2), 1.6, 9.0),
+        (haze_disc((28, 17.5, 20), 24, 0.6, (1.0, 0.86, 0.34), 0.12, 1.1, 3), 2.0, 12.0),
+    ]
+    for i, (x, y, r) in enumerate(((-30, 3.5, 40), (55, 5.0, 46), (10, 2.0, 60), (70, 10.0, 30), (-20, 12.0, 26))):
+        haze_disc((x, y, -60 - 5 * i), r, 0.8, (1.0, 0.62, 0.16), 0.08, 0.85, 10 + i)
+    w = bpy.context.scene.world.node_tree
+    ramp = next(n for n in w.nodes if n.type == "VALTORGB").color_ramp
+    bg = next(n for n in w.nodes if n.type == "BACKGROUND")
+    #       時刻, 地平線, 天頂, 明るさ (フィルムの露出と色の推移)
+    sky = [
+        (0.0, (1.0, 0.16, 0.05), (0.55, 0.02, 0.02), 0.9),
+        (1.0, (1.0, 0.55, 0.12), (0.8, 0.25, 0.04), 1.1),
+        (2.6, (0.95, 0.85, 0.2), (0.75, 0.55, 0.06), 1.1),
+        (6.0, (1.0, 0.72, 0.18), (0.8, 0.4, 0.05), 0.95),
+        (11.0, (0.75, 0.3, 0.05), (0.10, 0.04, 0.02), 0.8),
+        (15.5, (0.12, 0.05, 0.03), (0.004, 0.004, 0.008), 0.7),
+    ]
+
+    def hook(t):
+        horizon, zenith, strength = track(sky, t)
+        ramp.elements[0].color = (*horizon, 1)
+        ramp.elements[1].color = (*[a * 0.6 + b * 0.4 for a, b in zip(horizon, zenith)], 1)
+        ramp.elements[2].color = (*zenith, 1)
+        bg.inputs["Strength"].default_value = strength
+        light.data.energy = track([(0, 1.0), (2.6, 7.0), (11.0, 7.5), (15.5, 3.5)], t)[0]
+        for o, t0, t1 in discs:
+            o.hide_render = not (t0 <= t <= t1)
+
+    return hook
 
 
 def bleve(shot):
@@ -78,7 +184,7 @@ SHOTS = {
     "houdini-pyro-fireball": {"scene": houdini, "look": dict(FIREBALL, albedo=(0.22, 0.21, 0.2), emission=14, temp_bias=1300)},
     "moab-ground-fireball": {"scene": moab_site, "look": dict(FIREBALL, density_scale=2.2, bounces=4, albedo=(0.93, 0.92, 0.90), emission=5, flame_emission=0.8, temp_bias=900, glare=0.35, glare_threshold=1.2)},
     "moab-dust-ring": {"scene": moab_site, "look": dict(FIREBALL, density_scale=2.0, bounces=4, albedo=(0.93, 0.90, 0.84), emission=5, flame_emission=0.8, temp_bias=900, glare=0.3)},
-    "castle-bravo-mushroom": {"scene": castle, "look": dict(FIREBALL, density_scale=1.2, albedo=(0.95, 0.85, 0.55), emission=1.2, flame_emission=0.3, temp_bias=1400, glare=0.5)},
+    "castle-bravo-mushroom": {"scene": castle, "look": dict(FIREBALL, density_scale=2.0, bounces=4, albedo=(0.98, 0.95, 0.74), emission_mask=0.15, emission=0.7, flame_emission=0.3, temp_scale=0.9, temp_bias=2100, emission_start=60, emission_power=1.5, emission_tint=(1.0, 0.95, 0.55), glare=0.5)},
     "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, density_scale=2.6, albedo=(0.2, 0.13, 0.09), emission=9, flame_emission=1.2, temp_bias=600, temp_scale=1.15, emission_start=150, emission_power=1.6)},
     "slowmo-petrol-fireball": {"scene": petrol, "look": dict(FIREBALL, density_scale=14, albedo=(0.45, 0.42, 0.38), emission=14, flame_emission=2.0, temp_bias=500, debris_color=(0.03, 0.025, 0.02))},
 }

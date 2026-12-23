@@ -127,7 +127,7 @@ def wet_apron():
     nt.links.new(mul.outputs[0], mix.inputs["A"])
     mix.inputs["B"].default_value = (0.035, 0.045, 0.075, 1)
     nt.links.new(mix.outputs["Result"], b.inputs["Base Color"])
-    nt.links.new(remap(wet, 0, 1, 0.9, 0.22), b.inputs["Roughness"])
+    nt.links.new(remap(wet, 0, 1, 0.9, 0.3), b.inputs["Roughness"])
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, x_segments=2, y_segments=2, size=2000)
     mesh_obj("apron", bm, m)
@@ -163,7 +163,7 @@ def engine(center, r, material, dark):
 
 def arff(shot):
     """MCAS 岩国の航空機火災訓練装置 (黒く焼けた輸送機の模型) と濡れたエプロン。"""
-    world((0.20, 0.34, 0.62), (0.50, 0.62, 0.78), clouds=0.0)
+    world((0.32, 0.50, 0.90), (0.75, 0.88, 1.08), clouds=0.0)
     sun((-0.55, 0.55, 0.6), 2.6)
     cam = Cam(shot)
     wet_apron()
@@ -275,7 +275,7 @@ def room(shot):
     cam = Cam(shot, 570, 420)
     for a, b in (((4, 34), (566, 34)), ((4, 34), (4, 440)), ((566, 34), (566, 440))):
         cylinder(cam.at(*a, 8.7), cam.at(*b, 8.7), 0.012, red, seg=6)
-    area_light((2.2, 2.3, 7.5), 55, 2.5, (0.9, 0.93, 1.0), target=(3, 0.8, 2))
+    area_light((2.2, 2.3, 7.5), 260, 2.5, (0.9, 0.93, 1.0), target=(3, 0.8, 2))
     point_light((4.75, 0.9, 1.9), 25, (1.0, 0.5, 0.18), 0.25)
 
     fabric = mat((0.33, 0.14, 0.055), 1.0, noise=0.2, noise_scale=0.04, bump=0.6)
@@ -427,7 +427,7 @@ def oak(pos, height, seed, detail=True):
         p += Vector((rng.uniform(-0.04, 0.04), 0.14, rng.uniform(-0.04, 0.04))) * height
     for i in range(5):
         cylinder(pts[i], pts[i + 1], r * (1 - 0.13 * i), bark, r1=r * (1 - 0.13 * (i + 1)), seg=8, caps=False)
-    mesh = _leaves((0.10, 0.17, 0.035) if seed % 2 else (0.16, 0.21, 0.06), seed % 6)
+    mesh = _leaves((0.20, 0.27, 0.09) if seed % 2 else (0.30, 0.34, 0.16), seed % 6)
     for i in range(9 if detail else 6):
         base = Vector(pts[rng.randint(2, 5)])
         q = base + Vector((rng.uniform(-1, 1), rng.uniform(-0.15, 0.6), rng.uniform(-1, 1))) * height * 0.22
@@ -460,9 +460,9 @@ def usfs(shot):
     rng = random.Random(12)
     line = shot["fireline"]
     ground("drygrass")
-    pale = [straw_clump(i, (0.50, 0.38, 0.19), 70, 0.06, 0.6) for i in range(4)]
-    tan = [straw_clump(10 + i, (0.26, 0.18, 0.07), 90, 0.08, 0.8) for i in range(3)]
-    green = [straw_clump(20 + i, (0.09, 0.14, 0.035), 60, 0.07, 0.9) for i in range(2)]
+    pale = [straw_clump(i, (0.52, 0.43, 0.27), 70, 0.06, 0.6) for i in range(4)]
+    tan = [straw_clump(10 + i, (0.22, 0.155, 0.065), 90, 0.08, 0.8) for i in range(3)]
+    green = [straw_clump(20 + i, (0.075, 0.12, 0.03), 60, 0.07, 0.9) for i in range(2)]
     cx = shot["camera"]["position"][0]
     camz = shot["camera"]["position"][2]
     burnt = []
@@ -472,7 +472,7 @@ def usfs(shot):
         z = rng.uniform(2.0, camz - 1.6) if near else rng.uniform(-14, 3.0)
         d, u = seg_dist(x, z, line)
         kind = rng.random()
-        mesh = rng.choice(pale if kind < 0.55 else tan if kind < 0.85 else green)
+        mesh = rng.choice(pale if kind < 0.45 else tan if kind < 0.75 else green)
         h = rng.uniform(0.25, 0.75) if kind < 0.85 else rng.uniform(0.15, 0.35)
         if d < 0.22:
             if rng.random() < 0.65:
@@ -502,6 +502,8 @@ def usfs(shot):
         x, z = cx + rng.uniform(-3.0, 3.2), rng.uniform(3.5, camz - 2.2)
         if seg_dist(x, z, line)[0] > 0.3:
             scatter(rng.choice(pale), (x, 0, z), rng.uniform(0.6, 0.95), rng, tilt=0.35)
+    for _ in range(55):  # 画面手前を横切る白っぽい長い茎
+        scatter(rng.choice(pale), (cx + rng.uniform(-2.2, 2.4), 0, camz - rng.uniform(1.5, 2.4)), rng.uniform(0.8, 1.15), rng, tilt=0.7)
     worker = firefighter(cam.ground(690, 470), 0.98)
     # 樹木: 手前左の太い幹、中景の疎林、奥の林
     big = mat((0.06, 0.048, 0.038), 0.95, noise=0.9, noise_scale=0.07, bump=1.0)
@@ -517,10 +519,10 @@ def usfs(shot):
         oak((x, 0, z), rng.uniform(4.0, 7.0), i + 40, detail=False)
     for i in range(80):
         x, _, z = cam.at(-250 + i * 22 + rng.uniform(-10, 10), 250, rng.uniform(55, 90))
-        broadleaf((x, rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.11, 0.15, 0.045), seed=i, trunk=False)
+        broadleaf((x, rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.22, 0.27, 0.12), seed=i, trunk=False)
     for _ in range(160):  # 低木と下枝の葉
         x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(9, 36))
-        o = link(bpy.data.objects.new("bush", _leaves((0.13, 0.15, 0.05), rng.randrange(6))))
+        o = link(bpy.data.objects.new("bush", _leaves((0.24, 0.26, 0.11), rng.randrange(6))))
         o.location = B((x, rng.uniform(0.1, 0.5), z))
         r = rng.uniform(0.25, 0.7)
         o.scale = (r, r, r * 0.7)
@@ -623,8 +625,8 @@ def whirl(shot):
 
 
 SHOTS = {
-    "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=1.0, albedo=(0.22, 0.2, 0.19), hot_clear=0.85, emission=0.02, emission_start=550,
-                                                          flame_emission=6.0, flame_power=1.7, temp_bias=800, emission_tint=(1.0, 0.8, 0.68), glare=0.08, view="AgX", exposure=0.05)},
+    "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=2.0, albedo=(0.34, 0.26, 0.23), hot_clear=0.85, emission=0.02, emission_start=550,
+                                                          flame_emission=3.8, flame_power=1.7, temp_bias=650, emission_tint=(1.0, 0.8, 0.68), glare=0.05, view="AgX", exposure=-0.1)},
     "ul-fsri-room-flashover": {"scene": room, "look": dict(FIRE, density_scale=3.5, albedo=(0.18, 0.075, 0.055), hot_clear=0.55, emission=0.5, emission_start=250,
                                                          flame_emission=7.0, flame_power=1.3, temp_bias=1500, emission_tint=(1.0, 0.93, 0.95),
                                                          glare=0.5, glare_threshold=1.2, view="AgX", exposure=-0.1, bounces=2)},

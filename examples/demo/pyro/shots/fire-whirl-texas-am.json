@@ -32,14 +32,14 @@
   "ignition_k": 250,
   "heat_k": 1700,
   "max_temp_k": 2000,
-  "soot_yield": 0.35,
+  "soot_yield": 0.25,
   "expansion": 0.15,
   "cooling": 1.4,
   "temp_diss": 0.15,
   "dens_diss": 0.08,
   "dens_diss_core": 3.0,
   "soot_weight": 0.5,
-  "turbulence": 12,
+  "turbulence": 14,
   "turb_scale": 0.45,
   "vorticity": 14,
   "buoyancy": 0.016,
@@ -63,7 +63,8 @@
   "mixing": 0.9,
   "flame_decay": 14,
   "flame_gain": 10,
-  "sponge_cells": 6
+  "sponge_cells": 6,
+  "maccormack": 0
  },
  "sources": [
   {

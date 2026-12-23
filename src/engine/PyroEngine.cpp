@@ -134,6 +134,8 @@ void PyroEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool 
   load(kPressureGS_, "pyro_pressure_gs.comp");
   load(kProject_, "pyro_project.comp");
 
+  if(fx.enabled) initFx(shaderDir);
+
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
   descriptorSet       = attrBuf_.descriptorSet;
 }
@@ -143,6 +145,7 @@ void PyroEngine::cleanup() {
 #ifdef NEBULA_GPU_PROFILING
   if(profPool_ != VK_NULL_HANDLE) vkDestroyQueryPool(device_, profPool_, nullptr);
 #endif
+  cleanupFx();
   cleanupEngineBase();
 }
 
@@ -155,6 +158,7 @@ void PyroEngine::setColliderSDF(const std::vector<float>& linearSDF) {
     colliderSDFIdx_ = attrBuf_.addAttribute("colliderSDF", sizeof(float), totalCells());
   }
   attrBuf_.upload("colliderSDF", linearSDF.data(), linearSDF.size() * sizeof(float), cmdPool_, queue_);
+  if(fx.enabled) uploadCoarseSolid(linearSDF);
 }
 
 void PyroEngine::clearCollider() {
@@ -309,6 +313,10 @@ PyroSimPC PyroEngine::buildPC(float dt) const {
 void PyroEngine::step(VkCommandBuffer cmd, float dt) {
   ZoneScoped;
   FrameMark;
+  if(fx.enabled) {
+    stepFx(cmd, dt);
+    return;
+  }
   uploadForces(dt);
 
   const float subDt = dt / float(std::max(1, numSubsteps));
@@ -386,11 +394,11 @@ void PyroEngine::step(VkCommandBuffer cmd, float dt) {
 
 // ── バッファ取得 ──────────────────────────────────────────────────────────
 
-VkBuffer PyroEngine::getDensityBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "densA" : "densB"); }
-VkBuffer PyroEngine::getTemperatureBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "tempA" : "tempB"); }
-VkBuffer PyroEngine::getFuelBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "fuelA" : "fuelB"); }
+VkBuffer PyroEngine::getDensityBuffer() const { return attrBuf_.getBuffer(densityName_[cur_]); }
+VkBuffer PyroEngine::getTemperatureBuffer() const { return attrBuf_.getBuffer(temperatureName_[cur_]); }
+VkBuffer PyroEngine::getFuelBuffer() const { return attrBuf_.getBuffer(fuelName_[cur_]); }
 VkBuffer PyroEngine::getFlameBuffer() const { return attrBuf_.getBuffer("flame"); }
-VkBuffer PyroEngine::getVelocityBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "velA" : "velB"); }
+VkBuffer PyroEngine::getVelocityBuffer() const { return attrBuf_.getBuffer(velName_[cur_]); }
 
 // ── ボクセルダンプ ────────────────────────────────────────────────────────
 

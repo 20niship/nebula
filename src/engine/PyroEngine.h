@@ -11,6 +11,7 @@
 
 #include "../core/Domain.h"
 #include "../core/Emitter.h"
+#include "../core/PyroFx.h"
 #include "../core/PyroSimPC.h"
 #include "ComputePipeline.h"
 #include "EngineBase.h"
@@ -48,6 +49,12 @@ public:
 
   int numPressureIters = 10; // CPU側ループ回数(PyroSimPCに対応フィールドなし)
   int numSubsteps      = 1;  // CPU側ループ回数(PyroSimPCに対応フィールドなし)
+
+  // ── 拡張機能 (爆発・火災・粉塵向け。詳細は core/PyroFx.h) ──
+  // fx.enabled を init() の前に true にすると有効。fx.enabled=false (既定) の step() は従来と完全に同じ。
+  // 有効時は Force (addForce) と Emitter (addEmitter) を使わず、fx の設定と fxSources を使う。
+  PyroFx fx;
+  std::vector<PyroSource> fxSources; // step() のたびに適用する体積ソース (呼び出し側が毎ステップ詰め直す)
 
   // GPU側状態の唯一の格納先。バッファindex類はinit()で一度だけ設定される。
   PyroSimPC pc_{};
@@ -107,6 +114,11 @@ protected:
 private:
   // ダブルバッファ (A/B): cur_==0 なら [0]が現在値/[1]が次フレーム書き込み先
   uint32_t velIdx_[2]         = {0, 0};
+  // バッファ名 (MacCormack で作業用バッファと入れ替わるので固定ではない)
+  const char* velName_[2]         = {"velA", "velB"};
+  const char* densityName_[2]     = {"densA", "densB"};
+  const char* temperatureName_[2] = {"tempA", "tempB"};
+  const char* fuelName_[2]        = {"fuelA", "fuelB"};
   uint32_t densityIdx_[2]     = {0, 0};
   uint32_t temperatureIdx_[2] = {0, 0};
   uint32_t fuelIdx_[2]        = {0, 0};
@@ -138,6 +150,24 @@ private:
   ComputePipeline kDivergence_;
   ComputePipeline kPressureGS_;
   ComputePipeline kProject_;
+
+  // fx 用 (PyroEngineFx.cpp)
+  void initFx(const std::string& shaderDir);
+  void cleanupFx();
+  void stepFx(VkCommandBuffer cmd, float dt);
+  void stepFxSub(VkCommandBuffer cmd, float dt);
+  void solvePressureMG(VkCommandBuffer cmd, const PyroSimPC& pc);
+  void uploadCoarseSolid(const std::vector<float>& linearSDF);
+  void dispatchFx(VkCommandBuffer cmd, ComputePipeline& k, const void* pcData, uint32_t pcSize, uint32_t gx, uint32_t gy, uint32_t gz);
+  struct MGLevel {
+    glm::uvec3 res;
+    uint32_t offset;
+  };
+  std::vector<MGLevel> mgLevels_; // [0] は fine (offset 未使用)
+  uint32_t velScratch_ = 0, densityScratch_ = 0, temperatureScratch_ = 0, fuelScratch_ = 0;
+  const char *velScratchName_ = "velC", *densityScratchName_ = "densC", *temperatureScratchName_ = "tempC", *fuelScratchName_ = "fuelC";
+  uint32_t expIdx_ = 0, noiseIdx_ = 0, mgPIdx_ = 0, mgRhsIdx_ = 0, mgSolidIdx_ = 0;
+  ComputePipeline kFxSource_, kFxCombust_, kFxForce_, kFxAdvect_, kFxPost_, kFxMG_;
 
   PyroSimPC buildPC(float dt) const;
   void dispatchPyro(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc);

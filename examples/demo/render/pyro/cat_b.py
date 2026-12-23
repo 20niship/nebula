@@ -633,5 +633,5 @@ SHOTS = {
     "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=1.0, albedo=(0.8, 0.79, 0.77), hot_clear=0.9, emission=0.2, emission_start=400,
                                                             flame_emission=5.0, flame_power=1.4, temp_bias=550, glare=0.1, view="Standard", exposure=0.05)},
     "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.0, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, emission=0.06, emission_start=500,
-                                                        flame_emission=0.7, flame_power=2.0, temp_bias=150, temp_scale=1.0, emission_tint=(1.0, 0.75, 0.55), glare=0.05, view="Standard", exposure=-0.15)},
+                                                        flame_emission=0.55, flame_power=2.0, temp_bias=100, temp_scale=1.0, emission_tint=(1.0, 0.75, 0.55), glare=0.05, view="Standard", exposure=-0.15)},
 }

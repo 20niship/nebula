@@ -63,8 +63,7 @@
   "mixing": 0.9,
   "flame_decay": 14,
   "flame_gain": 10,
-  "sponge_cells": 6,
-  "maccormack": 0
+  "sponge_cells": 6
  },
  "sources": [
   {

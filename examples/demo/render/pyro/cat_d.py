@@ -468,7 +468,7 @@ def blast(shot):
 
 SHOTS = {
     "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.5, 0.22, 0.08), bounces=3, emission=0.5, emission_start=350, flame_emission=0.18, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.8, bounces=3, albedo=(0.92, 0.90, 0.88), emission=7, flame_emission=1.2, temp_bias=800, view="Standard", exposure=-0.1, glare=0.25)},
+    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.8, bounces=5, albedo=(0.92, 0.90, 0.88), emission=7, flame_emission=1.2, temp_bias=800, view="Standard", exposure=-0.1, glare=0.25)},
     "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, view="Standard", glare=0.1, exposure=0.0)},
     "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=10, flame_emission=1.8, temp_bias=600, view="Standard", glare=0.3)},
 }

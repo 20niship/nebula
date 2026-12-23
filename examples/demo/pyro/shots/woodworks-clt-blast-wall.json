@@ -1,26 +1,400 @@
 {
-  "category": "D",
-  "domain": [36, 24, 36],
-  "res": 192,
-  "fps": 30,
-  "duration": 7.5,
-  "substeps": 2,
-  "time_scale": 1.0,
-  "camera": {"position": [14, 4, 56], "target": [14, 8, 18], "vfov": 30, "resolution": [960, 540]},
-  "physics": {"burn_rate": 5.0, "ignition_k": 250, "heat_k": 1900, "max_temp_k": 2000, "soot_yield": 1.6, "expansion": 0.45, "cooling": 1.3, "temp_diss": 0.15, "dens_diss": 0.12, "dens_diss_core": 3.0, "soot_weight": 0.2, "turbulence": 10, "turb_scale": 2.5, "vorticity": 9.0, "buoyancy": 0.022, "lift": 1.2, "lift_height": 17, "lift_max_vel": 2.5},
-  "sources": [
-    {"shape": "sphere", "center": [11, 2.5, 18], "size": [2.5, 2.5, 2.5], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 2.2, "temperature": 2000, "density": 0.8, "radial": 10, "velocity": [0, 6, 0], "noise": 0.4, "breakup": 0.5, "noise_scale": 1.5, "seed": 171},
-    {"shape": "sphere", "center": [11, 2.5, 18], "size": [2.0, 2.0, 2.0], "t0": 0, "t1": 0.5, "fuel": 3.0, "temperature": 1600, "density": 2.0, "expansion": 2.0, "radial": 5, "velocity": [0, 9, 0], "noise": 0.6, "breakup": 0.7, "noise_scale": 1.3, "churn": 3, "seed": 172},
-    {"shape": "cylinder", "center": [11, 1.5, 18], "size": [1.5, 1.5, 1.5], "t0": 0.4, "t1": 5.5, "fade_out": 2.5, "density": 3.0, "temperature": 260, "velocity": [0, 8, 0], "vel_rate": 2, "noise": 0.5, "breakup": 0.8, "noise_scale": 1.1, "churn": 2, "seed": 173},
-    {"shape": "ring", "center": [12, 0.7, 18], "size": [3, 0.9, 1.5], "t0": 0.15, "t1": 2.0, "fade_out": 1.2, "density": 2.5, "radial": 9, "grow": 9, "grow_decay": 1.3, "noise": 0.5, "breakup": 0.8, "noise_scale": 1.3, "seed": 174}
+ "category": "D",
+ "domain": [
+  40,
+  32,
+  36
+ ],
+ "res": 192,
+ "parcel_res": 160,
+ "fps": 30,
+ "duration": 7.5,
+ "substeps": 2,
+ "time_scale": 1.0,
+ "camera": {
+  "position": [
+   18,
+   3,
+   58
   ],
-  "obstacles": [
-    {"shape": "box", "center": [20, 2.2, 18], "size": [1.0, 4.4, 7], "look": "concrete", "color": [0.45, 0.28, 0.13]},
-    {"shape": "box", "center": [24.5, 1.3, 16], "size": [3, 2.6, 6], "look": "concrete", "color": [0.5, 0.2, 0.06]},
-    {"shape": "box", "center": [28, 1.3, 19], "size": [3, 2.6, 6], "look": "concrete", "color": [0.45, 0.17, 0.05]},
-    {"shape": "box", "center": [34, 1.5, 14], "size": [4, 3, 5], "look": "concrete", "color": [0.5, 0.5, 0.5]}
+  "target": [
+   18,
+   9.8,
+   18
   ],
-  "particles": [
-    {"type": "debris", "count": 600, "t": 0.02, "center": [11, 1.5, 18], "radius": 1.5, "speed_min": 6, "speed_max": 30, "up": 0.4, "size_min": 0.05, "size_max": 0.35, "life_min": 1, "life_max": 4, "trails": 8, "trail_density": 3, "trail_radius": 0.4, "trail_time": 0.7}
+  "vfov": 30,
+  "resolution": [
+   960,
+   540
   ]
+ },
+ "physics": {
+  "burn_rate": 5.0,
+  "ignition_k": 250,
+  "heat_k": 1900,
+  "max_temp_k": 2000,
+  "soot_yield": 0.85,
+  "expansion": 0.3,
+  "cooling": 0.5,
+  "temp_diss": 0.1,
+  "dens_diss": 0.18,
+  "dens_diss_core": 1.0,
+  "soot_weight": 0.0,
+  "turbulence": 5,
+  "turb_scale": 2.5,
+  "vorticity": 10,
+  "buoyancy": 0.022,
+  "lift": 0.0,
+  "lift_height": 20,
+  "lift_max_vel": 4.0,
+  "strat_height": 8.0,
+  "strat_lapse": 90.0
+ },
+ "sources": [
+  {
+   "shape": "ellipsoid",
+   "center": [
+    15,
+    2.2,
+    18
+   ],
+   "size": [
+    5.0,
+    2.6,
+    4.0
+   ],
+   "set": 1,
+   "t0": 0.0,
+   "t1": 0.01,
+   "fuel": 2.0,
+   "temperature": 2000,
+   "density": 0.7,
+   "radial": 10,
+   "velocity": [
+    0,
+    9,
+    0
+   ],
+   "noise": 0.45,
+   "breakup": 0.55,
+   "noise_scale": 2.0,
+   "seed": 171
+  },
+  {
+   "shape": "ellipsoid",
+   "center": [
+    15,
+    2.0,
+    18
+   ],
+   "size": [
+    4.0,
+    2.2,
+    3.4
+   ],
+   "t0": 0,
+   "t1": 0.35,
+   "fuel": 3.0,
+   "temperature": 1600,
+   "density": 0.8,
+   "expansion": 1.2,
+   "radial": 2,
+   "velocity": [
+    0,
+    14,
+    0
+   ],
+   "noise": 0.6,
+   "breakup": 0.7,
+   "noise_scale": 1.8,
+   "churn": 3,
+   "seed": 172
+  },
+  {
+   "shape": "ring",
+   "center": [
+    15,
+    0.9,
+    18
+   ],
+   "size": [
+    4.5,
+    1.2,
+    2.0
+   ],
+   "t0": 0.02,
+   "t1": 0.3,
+   "fuel": 1.2,
+   "temperature": 1500,
+   "density": 0.0,
+   "radial": 9,
+   "noise": 0.5,
+   "breakup": 0.8,
+   "noise_scale": 1.3,
+   "seed": 175
+  },
+  {
+   "shape": "sphere",
+   "center": [
+    15,
+    4.0,
+    18
+   ],
+   "size": [
+    2.0,
+    2.0,
+    2.0
+   ],
+   "t0": 0.3,
+   "t1": 1.0,
+   "fade_out": 0.3,
+   "density": 0.12,
+   "temperature": 700,
+   "velocity": [
+    0,
+    14,
+    0
+   ],
+   "vel_rate": 3,
+   "noise": 0.5,
+   "breakup": 0.7,
+   "noise_scale": 1.4,
+   "churn": 2,
+   "seed": 176
+  }
+ ],
+ "obstacles": [
+  {
+   "shape": "box",
+   "center": [
+    23.3,
+    2.6,
+    13
+   ],
+   "size": [
+    2.8,
+    5.2,
+    4.5
+   ],
+   "look": "none"
+  },
+  {
+   "shape": "box",
+   "center": [
+    26.6,
+    2.6,
+    13
+   ],
+   "size": [
+    2.8,
+    5.2,
+    4.5
+   ],
+   "look": "none"
+  },
+  {
+   "shape": "box",
+   "center": [
+    30.0,
+    1.2,
+    15
+   ],
+   "size": [
+    2.2,
+    2.4,
+    3
+   ],
+   "look": "none"
+  },
+  {
+   "shape": "box",
+   "center": [
+    34.0,
+    1.9,
+    20
+   ],
+   "size": [
+    5.0,
+    3.8,
+    4
+   ],
+   "look": "none"
+  }
+ ],
+ "parcels": [
+  {
+   "turbulence": 2.0,
+   "turb_scale": 1.6,
+   "fade": 0.5,
+   "emitters": [
+    {
+     "type": "jet",
+     "t": 0.15,
+     "duration": 1.2,
+     "count": 200000,
+     "jets": 300,
+     "origin": [
+      15,
+      0.3,
+      18
+     ],
+     "origin_size": [
+      2.0,
+      0.3,
+      2.0
+     ],
+     "dir": [
+      0,
+      1,
+      0
+     ],
+     "spread": 0.3,
+     "speed": [
+      8,
+      22
+     ],
+     "jitter": 0.2,
+     "thickness": 0.08,
+     "along": 0.8,
+     "blob": 0.5,
+     "drag": 0.09,
+     "life": [
+      4,
+      8
+     ],
+     "weight": 0.45
+    },
+    {
+     "type": "jet",
+     "t": 1.0,
+     "duration": 4.5,
+     "count": 800000,
+     "jets": 1200,
+     "origin": [
+      15,
+      0.3,
+      18
+     ],
+     "origin_size": [
+      1.0,
+      0.3,
+      1.0
+     ],
+     "dir": [
+      0,
+      1,
+      0
+     ],
+     "spread": 0.05,
+     "speed": [
+      6,
+      15
+     ],
+     "jitter": 0.2,
+     "thickness": 0.05,
+     "along": 0.6,
+     "blob": 0.5,
+     "drag": 0.12,
+     "life": [
+      3,
+      5
+     ],
+     "weight": 0.7
+    }
+   ]
+  },
+  {
+   "turbulence": 3.0,
+   "turb_scale": 2.5,
+   "fade": 0.6,
+   "emitters": [
+    {
+     "type": "ring",
+     "t": 0.08,
+     "duration": 0.4,
+     "count": 350000,
+     "jets": 1500,
+     "origin": [
+      15,
+      0.1,
+      18
+     ],
+     "origin_size": [
+      3.5,
+      0.8,
+      3.5
+     ],
+     "speed": [
+      6,
+      26
+     ],
+     "up": 0.09,
+     "thickness": 0.08,
+     "along": 0.9,
+     "blob": 0.6,
+     "drag": 0.13,
+     "life": [
+      4,
+      8
+     ],
+     "weight": 0.045
+    },
+    {
+     "type": "ring",
+     "t": 0.8,
+     "duration": 4.0,
+     "count": 250000,
+     "jets": 900,
+     "origin": [
+      15,
+      0.1,
+      18
+     ],
+     "origin_size": [
+      2.0,
+      0.6,
+      2.0
+     ],
+     "speed": [
+      2,
+      11
+     ],
+     "up": 0.05,
+     "thickness": 0.1,
+     "along": 0.9,
+     "blob": 0.8,
+     "drag": 0.1,
+     "life": [
+      3,
+      6
+     ],
+     "weight": 0.03
+    }
+   ]
+  }
+ ],
+ "particles": [
+  {
+   "type": "debris",
+   "count": 350,
+   "t": 0.02,
+   "center": [
+    15,
+    1.5,
+    18
+   ],
+   "radius": 1.5,
+   "speed_min": 6,
+   "speed_max": 30,
+   "up": 0.4,
+   "size_min": 0.05,
+   "size_max": 0.25,
+   "life_min": 1,
+   "life_max": 4,
+   "trails": 8,
+   "trail_density": 2,
+   "trail_radius": 0.4,
+   "trail_time": 0.6
+  }
+ ]
 }

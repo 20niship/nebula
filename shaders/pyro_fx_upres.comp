@@ -13,7 +13,7 @@ layout(push_constant) uniform PC {
     uint velIdx, densC, tempC, flameC;
     uint densA, tempA, flameA, densB;
     uint tempB, flameB, lowD, lowT;
-    uint lowF, noiseIdx, mode, pad;
+    uint lowF, noiseIdx, mode, maskIdx;
     uvec4 res;  // 粗い格子の解像度
     vec4 p0;    // dt, 粗いセル幅, 乱流の強さ, 低周波を寄せる速さ [1/s]
     vec4 p1;    // 表面の放射冷却 [1/s], 不透明度 [1/m/密度], 光路長 [m], 時刻
@@ -77,8 +77,28 @@ void main() {
     ivec3 n = ivec3(pc.res.xyz), nh = n * 2;
     float dt = pc.p0.x, h = pc.p0.y;
 
+    if (pc.mode == 3u) {
+        // 粗いセルごとの印: そのセル・隣・移流の出発点のどこかに物があれば 1。空の所の高解像度セルは何もしない
+        if (any(greaterThanEqual(c, n))) return;
+        vec3 gd = vec3(c) - velCoarse(c) * (dt / h);
+        bool a = coarseAt(pc.densC, gd) > 1e-4 || coarseAt(pc.tempC, gd) > 1.0;
+        for (int k = 0; k < 7 && !a; k++) {
+            ivec3 o = ivec3(0);
+            if (k > 0) o[(k - 1) >> 1] = ((k - 1) & 1) != 0 ? 2 : -2;
+            uint q = hiId(c + o, n);
+            a = readFloat(pc.densC, q) > 1e-4 || readFloat(pc.tempC, q) > 1.0 || readFloat(pc.flameC, q) > 1e-4;
+        }
+        writeFloat(pc.maskIdx, CELL(c, pc.res.xyz), a ? 1.0 : 0.0);
+        return;
+    }
+
     if (pc.mode == 1u) {
         if (any(greaterThanEqual(c, n))) return;
+        if (readFloat(pc.maskIdx, CELL(c, pc.res.xyz)) == 0.0) {
+            uint e = CELL(c, pc.res.xyz);
+            writeFloat(pc.lowD, e, 0.0); writeFloat(pc.lowT, e, 0.0); writeFloat(pc.lowF, e, 0.0);
+            return;
+        }
         vec3 sum = vec3(0.0);
         for (int k = 0; k < 8; k++) {
             uint id = hiId(c * 2 + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), nh);
@@ -91,6 +111,11 @@ void main() {
     }
     if (any(greaterThanEqual(c, nh))) return;
     uint id = CELL(c, uvec3(nh));
+    if (readFloat(pc.maskIdx, CELL(c / 2, pc.res.xyz)) == 0.0) {
+        uint db = pc.mode == 0u ? pc.densB : pc.densA, tb = pc.mode == 0u ? pc.tempB : pc.tempA, fb = pc.mode == 0u ? pc.flameB : pc.flameA;
+        writeFloat(db, id, 0.0); writeFloat(tb, id, 0.0); writeFloat(fb, id, 0.0);
+        return;
+    }
     vec3 g = (vec3(c) + 0.5) * 0.5 - 0.5; // 粗い格子の添字座標
 
     if (pc.mode == 2u) {
@@ -113,12 +138,6 @@ void main() {
 
     // mode 0: 移流
     vec3 u = velAt(g);
-    // 高解像度場は粗い場に寄せているので、行き先にも出発点にも粗い物が無ければ残りの計算は要らない
-    vec3 gd = g - u * (dt / h);
-    if (coarseAt(pc.densC, g) < 1e-4 && coarseAt(pc.densC, gd) < 1e-4 && coarseAt(pc.tempC, g) < 1.0 && coarseAt(pc.tempC, gd) < 1.0) {
-        writeFloat(pc.densB, id, 0.0); writeFloat(pc.tempB, id, 0.0); writeFloat(pc.flameB, id, 0.0);
-        return;
-    }
     ivec3 ci = ivec3(floor(g + 0.5));
     vec3 dx = velCoarse(ci + ivec3(1,0,0)) - velCoarse(ci - ivec3(1,0,0));
     vec3 dy = velCoarse(ci + ivec3(0,1,0)) - velCoarse(ci - ivec3(0,1,0));

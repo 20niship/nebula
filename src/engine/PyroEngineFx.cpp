@@ -79,7 +79,7 @@ struct PostPC {
   glm::vec4 cool, diss, sponge, rad;
 };
 struct UpresPC {
-  uint32_t velIdx, densC, tempC, flameC, densA, tempA, flameA, densB, tempB, flameB, lowD, lowT, lowF, noiseIdx, mode, pad;
+  uint32_t velIdx, densC, tempC, flameC, densA, tempA, flameA, densB, tempB, flameB, lowD, lowT, lowF, noiseIdx, mode, maskIdx;
   glm::uvec4 res;
   glm::vec4 p0, p1;
 };
@@ -147,16 +147,17 @@ void PyroEngine::initUpres(const std::string& shaderDir) {
   hiTemp_[0] = add("hiTempA", NH), hiTemp_[1] = add("hiTempB", NH);
   hiFlame_[0] = add("hiFlameA", NH), hiFlame_[1] = add("hiFlameB", NH);
   lowD_ = add("hiLowD", NC), lowT_ = add("hiLowT", NC), lowF_ = add("hiLowF", NC);
+  upresMask_ = add("hiMask", NC);
   kFxUpres_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/pyro_fx_upres.comp.spv");
 }
 
 void PyroEngine::stepUpres(VkCommandBuffer cmd, float dt) {
   const glm::uvec3 r = gridRes();
-  UpresPC p{velIdx_[cur_], densityIdx_[cur_], temperatureIdx_[cur_], flameIdx_, hiDens_[0], hiTemp_[0], hiFlame_[0], hiDens_[1], hiTemp_[1], hiFlame_[1], lowD_, lowT_, lowF_, noiseIdx_, 0u, 0u,
+  UpresPC p{velIdx_[cur_], densityIdx_[cur_], temperatureIdx_[cur_], flameIdx_, hiDens_[0], hiTemp_[0], hiFlame_[0], hiDens_[1], hiTemp_[1], hiFlame_[1], lowD_, lowT_, lowF_, noiseIdx_, 0u, upresMask_,
             glm::uvec4(r, 0u), glm::vec4(dt, cellSize, fx.upresTurb, fx.upresRate), glm::vec4(fx.upresShell, fx.radOpacity, fx.radLength, fx.time)};
-  for(uint32_t mode = 0; mode < 3; mode++) {
+  for(uint32_t mode : {3u, 0u, 1u, 2u}) { // 3: 物がある粗いセルの印
     p.mode             = mode;
-    const glm::uvec3 d = mode == 1u ? r : r * 2u;
+    const glm::uvec3 d = mode == 1u || mode == 3u ? r : r * 2u;
     dispatchFx(cmd, kFxUpres_, &p, sizeof(p), grp(d.x, 8), grp(d.y, 8), grp(d.z, 4));
   }
 }

@@ -177,7 +177,7 @@ private:
   const char *velScratchName_ = "velC", *densityScratchName_ = "densC", *temperatureScratchName_ = "tempC", *fuelScratchName_ = "fuelC";
   uint32_t expIdx_ = 0, noiseIdx_ = 0, mgPIdx_ = 0, mgRhsIdx_ = 0, mgSolidIdx_ = 0;
   ComputePipeline kFxSource_, kFxCombust_, kFxForce_, kFxAdvect_, kFxPost_, kFxMG_, kFxUpres_;
-  uint32_t hiDens_[2] = {0, 0}, hiTemp_[2] = {0, 0}, hiFlame_[2] = {0, 0}, lowD_ = 0, lowT_ = 0, lowF_ = 0;
+  uint32_t hiDens_[2] = {0, 0}, hiTemp_[2] = {0, 0}, hiFlame_[2] = {0, 0}, lowD_ = 0, lowT_ = 0, lowF_ = 0, upresMask_ = 0;
 
   PyroSimPC buildPC(float dt) const;
   void dispatchPyro(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc);

@@ -662,3 +662,75 @@ TEST_CASE("TC13: --large scale pool settles without rain (bounding box z_max sta
   engine.cleanup();
   ctx.cleanup();
 }
+
+// ── TC-LimitVel: 高速流体粒子がコライダー(境界粒子の壁)をすり抜けないこと ─────────
+// predict_sdf.comp の LIMIT_VEL マクロ (FluidConfig::limitVel) の検証。
+// 境界粒子の薄い壁へ初速 vel[m/s] の流体塊を打ち込み、壁の向こう側へ抜けた粒子数を返す。
+// 重力なし・ドメイン壁クランプは壁の背後 (x=3m) にあるので、抜けた粒子は背後に滞留する。
+static uint32_t runWallImpact(bool limitVel, float speed, float& maxX) {
+  HeadlessCtx ctx;
+  ctx.init();
+
+  FluidConfig cfg;
+  cfg.particleRadius = 0.03f; // spacing 0.06m
+  cfg.domainSize     = glm::vec3(3.0f);
+  cfg.cellSize       = 0.1f; // h。1 substep(1/60s) の上限は 0.4h*60=2.4m/s (制限有効時)
+  cfg.max_boundary   = 16384;
+  cfg.limitVel       = limitVel;
+
+  FluidEngine engine;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS, cfg);
+
+  constexpr int kLayers = 3;
+  // x=1.5 に 3 層の壁 (間隔 spacing)。y,z は 0.9〜2.1m。
+  const float wallX = 1.5f;
+  const float d     = cfg.particleSpacing();
+  std::vector<glm::vec4> wall;
+  for(int l = 0; l < kLayers; ++l)
+    for(float y = 0.0f; y <= 3.0f; y += d)
+      for(float z = 0.0f; z <= 3.0f; z += d) wall.emplace_back(wallX + l * d, y, z, 1.0f);
+  engine.loadBoundaryParticles(wall);
+
+  auto src                = std::make_shared<AABBEmitter>();
+  src->center             = glm::vec3(0.8f, 1.5f, 1.5f);
+  src->size               = glm::vec3(0.3f, 0.3f, 0.3f);
+  src->vel                = glm::vec3(speed, 0.0f, 0.0f);
+  src->particles_per_step = 125;
+  src->step_count         = 1;
+  src->particleType       = 1u;
+  engine.addEmitter(src);
+
+  const float dt = 1.0f / 30.0f; // substep(numSubsteps=2) あたり 1/60s
+  for(int f = 0; f < 45; ++f) {
+    engine.emitFromEmitters(dt);
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, dt);
+    ctx.submitCmd(cmd);
+  }
+
+  std::vector<glm::vec4> pos(engine.nFluid());
+  ctx.readBuffer(engine.getPositionBuffer(), cfg.max_boundary * sizeof(glm::vec4), pos.data(), pos.size() * sizeof(glm::vec4));
+  uint32_t leaked = 0;
+  maxX            = 0.0f;
+  for(const auto& p : pos) {
+    maxX = std::max(maxX, p.x);
+    if(p.x > wallX + (kLayers - 1) * d + cfg.particleRadius) ++leaked; // 壁の裏面より奥
+  }
+
+  engine.cleanup();
+  ctx.cleanup();
+  return leaked;
+}
+
+TEST_CASE("PBF Fluid - LIMIT_VEL prevents fast particles from tunneling through boundary wall") {
+  float maxX = 0.0f;
+  // 速度制限あり: 低速・高速ともに壁を抜けない
+  for(float speed : {1.0f, 8.0f, 12.0f}) {
+    CHECK(runWallImpact(true, speed, maxX) == 0u);
+    MESSAGE("limitVel=1 speed=", speed, " maxX=", maxX);
+  }
+  // 速度制限なし: 高速では壁を抜ける (制限が実際に効いていることの確認)
+  const uint32_t leaked = runWallImpact(false, 12.0f, maxX);
+  MESSAGE("limitVel=0 speed=12 leaked=", leaked, " maxX=", maxX);
+  CHECK(leaked > 0u);
+}

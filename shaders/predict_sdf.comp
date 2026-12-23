@@ -6,6 +6,16 @@
 
 layout(local_size_x = 256) in;
 
+// コライダー(境界粒子)がある時の速度制限。1 で有効 (既定)、0 で従来挙動。
+// FluidEngine は FluidConfig::limitVel / limitVelCfl から -D 相当で注入する。
+#ifndef LIMIT_VEL
+#define LIMIT_VEL 1
+#endif
+// 1 substep の最大移動量 = LIMIT_VEL_CFL * cellSize (cellSize = 平滑化長 h)
+#ifndef LIMIT_VEL_CFL
+#define LIMIT_VEL_CFL 0.4
+#endif
+
 // Merged predict + SDF-collision pass (saves 1 dispatch + 1 barrier per substep).
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -35,6 +45,17 @@ void main() {
     if (forceTypeFlag == 4u) {
         v.z += pc.smokeRiseAccel * pc.dt;
     }
+
+#if LIMIT_VEL
+    // コライダー(先頭スロットが境界粒子 typeFlag==3)がある時のみ、高速な流体粒子が
+    // 境界粒子層をすり抜けないよう 1 substep の移動量を LIMIT_VEL_CFL*h に制限する。
+    // コライダーが無い通常の流体 (先頭スロットが境界でない) には影響しない。
+    if (pc.fluidStart > 0u && readUint(pc.typeFlagIdx, 0u) == 3u) {
+        float maxSpeed = pc.cellSize * float(LIMIT_VEL_CFL) / pc.dt;
+        float speed    = length(v.xyz);
+        if (speed > maxSpeed) v.xyz *= maxSpeed / speed;
+    }
+#endif
 
     vec4 predP = p + vec4(v.xyz * pc.dt, 0.0);
 

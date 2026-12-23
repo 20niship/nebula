@@ -76,7 +76,12 @@ struct PostPC {
   uint32_t velIdx, densIdx, tempIdx, fuelIdx, expIdx, sdfIdx, cells;
   float dt;
   glm::uvec4 res;
-  glm::vec4 cool, diss, sponge;
+  glm::vec4 cool, diss, sponge, rad;
+};
+struct UpresPC {
+  uint32_t velIdx, densC, tempC, flameC, densA, tempA, flameA, densB, tempB, flameB, lowD, lowT, lowF, noiseIdx, mode, pad;
+  glm::uvec4 res;
+  glm::vec4 p0, p1;
 };
 struct MGPC {
   uint32_t presIdx, divIdx, sdfIdx, expIdx, mgP, mgRhs, mgSolid, mode, offF, offC, color, openMask;
@@ -127,10 +132,37 @@ void PyroEngine::initFx(const std::string& shaderDir) {
   load(kFxAdvect_, "pyro_fx_advect.comp");
   load(kFxPost_, "pyro_fx_post.comp");
   load(kFxMG_, "pyro_fx_mg.comp");
+  if(fx.upres == 2) initUpres(shaderDir);
+}
+
+void PyroEngine::initUpres(const std::string& shaderDir) {
+  const uint32_t NC = totalCells(), NH = NC * 8u;
+  const std::vector<float> zero(NH, 0.0f);
+  auto add = [&](const char* name, uint32_t count) {
+    const uint32_t idx = attrBuf_.addAttribute(name, sizeof(float), count);
+    attrBuf_.upload(name, zero.data(), size_t(count) * sizeof(float), cmdPool_, queue_);
+    return idx;
+  };
+  hiDens_[0] = add("hiDensA", NH), hiDens_[1] = add("hiDensB", NH);
+  hiTemp_[0] = add("hiTempA", NH), hiTemp_[1] = add("hiTempB", NH);
+  hiFlame_[0] = add("hiFlameA", NH), hiFlame_[1] = add("hiFlameB", NH);
+  lowD_ = add("hiLowD", NC), lowT_ = add("hiLowT", NC), lowF_ = add("hiLowF", NC);
+  kFxUpres_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/pyro_fx_upres.comp.spv");
+}
+
+void PyroEngine::stepUpres(VkCommandBuffer cmd, float dt) {
+  const glm::uvec3 r = gridRes();
+  UpresPC p{velIdx_[cur_], densityIdx_[cur_], temperatureIdx_[cur_], flameIdx_, hiDens_[0], hiTemp_[0], hiFlame_[0], hiDens_[1], hiTemp_[1], hiFlame_[1], lowD_, lowT_, lowF_, noiseIdx_, 0u, 0u,
+            glm::uvec4(r, 0u), glm::vec4(dt, cellSize, fx.upresTurb, fx.upresRate), glm::vec4(fx.upresShell, fx.radOpacity, fx.radLength, fx.time)};
+  for(uint32_t mode = 0; mode < 3; mode++) {
+    p.mode             = mode;
+    const glm::uvec3 d = mode == 1u ? r : r * 2u;
+    dispatchFx(cmd, kFxUpres_, &p, sizeof(p), grp(d.x, 8), grp(d.y, 8), grp(d.z, 4));
+  }
 }
 
 void PyroEngine::cleanupFx() {
-  for(auto* k : {&kFxSource_, &kFxCombust_, &kFxForce_, &kFxAdvect_, &kFxPost_, &kFxMG_}) k->cleanup();
+  for(auto* k : {&kFxSource_, &kFxCombust_, &kFxForce_, &kFxAdvect_, &kFxPost_, &kFxMG_, &kFxUpres_}) k->cleanup();
 }
 
 void PyroEngine::uploadCoarseSolid(const std::vector<float>& linearSDF) {
@@ -219,6 +251,7 @@ void PyroEngine::stepFx(VkCommandBuffer cmd, float dt) {
 #endif
   const int n = std::max(1, numSubsteps);
   for(int s = 0; s < n; s++) stepFxSub(cmd, dt / float(n));
+  if(hiDens_[0] != 0) stepUpres(cmd, dt);
 }
 
 void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
@@ -329,6 +362,7 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
     p.cool   = glm::vec4(fx.ambientK, fx.cooling, fx.coolingSoot, fx.tempDiss);
     p.diss   = glm::vec4(fx.densDiss, fx.densDissCore, fx.fuelDiss, fx.spongeRate);
     p.sponge = glm::vec4(float(fx.spongeCells), fx.stratLapse, fx.stratHeight, cellSize);
+    p.rad    = glm::vec4(fx.radOpacity, fx.radLength, 0.0f, 0.0f);
     dispatchFx(cmd, kFxPost_, &p, sizeof(p), g1, 1, 1);
   }
   PyroSimPC post = pc;

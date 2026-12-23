@@ -93,6 +93,11 @@ public:
   VkBuffer getFuelBuffer() const;
   VkBuffer getFlameBuffer() const;
   VkBuffer getVelocityBuffer() const;
+  // 描画・出力用のスカラー場。fx.upres=2 のときは 2 倍解像度 (配置は gridRes()*2 の線形順)、それ以外は上の場そのもの
+  uint32_t outputScale() const { return hiDens_[0] != 0 ? 2u : 1u; }
+  VkBuffer getOutputDensityBuffer() const { return hiDens_[0] != 0 ? attrBuf_.getBuffer("hiDensA") : getDensityBuffer(); }
+  VkBuffer getOutputTemperatureBuffer() const { return hiDens_[0] != 0 ? attrBuf_.getBuffer("hiTempA") : getTemperatureBuffer(); }
+  VkBuffer getOutputFlameBuffer() const { return hiDens_[0] != 0 ? attrBuf_.getBuffer("hiFlameA") : getFlameBuffer(); }
   // 圧力・発散 (色優先レイアウト: shaders/pyro_common.glsl の pyroRBIndex。テスト・デバッグ用)
   VkBuffer getPressureBuffer() const { return attrBuf_.getBuffer("pres"); }
   VkBuffer getDivergenceBuffer() const { return attrBuf_.getBuffer("div"); }
@@ -156,6 +161,8 @@ private:
   void cleanupFx();
   void stepFx(VkCommandBuffer cmd, float dt);
   void stepFxSub(VkCommandBuffer cmd, float dt);
+  void initUpres(const std::string& shaderDir);
+  void stepUpres(VkCommandBuffer cmd, float dt);
   void solvePressureMG(VkCommandBuffer cmd, const PyroSimPC& pc);
   void uploadCoarseSolid(const std::vector<float>& linearSDF);
   void dispatchFx(VkCommandBuffer cmd, ComputePipeline& k, const void* pcData, uint32_t pcSize, uint32_t gx, uint32_t gy, uint32_t gz);
@@ -167,7 +174,8 @@ private:
   uint32_t velScratch_ = 0, densityScratch_ = 0, temperatureScratch_ = 0, fuelScratch_ = 0;
   const char *velScratchName_ = "velC", *densityScratchName_ = "densC", *temperatureScratchName_ = "tempC", *fuelScratchName_ = "fuelC";
   uint32_t expIdx_ = 0, noiseIdx_ = 0, mgPIdx_ = 0, mgRhsIdx_ = 0, mgSolidIdx_ = 0;
-  ComputePipeline kFxSource_, kFxCombust_, kFxForce_, kFxAdvect_, kFxPost_, kFxMG_;
+  ComputePipeline kFxSource_, kFxCombust_, kFxForce_, kFxAdvect_, kFxPost_, kFxMG_, kFxUpres_;
+  uint32_t hiDens_[2] = {0, 0}, hiTemp_[2] = {0, 0}, hiFlame_[2] = {0, 0}, lowD_ = 0, lowT_ = 0, lowF_ = 0;
 
   PyroSimPC buildPC(float dt) const;
   void dispatchPyro(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc);

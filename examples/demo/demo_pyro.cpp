@@ -314,6 +314,8 @@ int main(int argc, char* argv[]) {
     engine.cellSize        = cell;
     engine.domainSize      = glm::vec3(cells) * cell * (1.0f - 1e-6f);
     engine.fx.enabled      = true;
+    // 2 倍解像度のスカラー出力は確保前に決める (速度の出力とは併用しない)
+    engine.fx.upres = args.velocity ? 1 : int(shot["physics"].number("upres", 1));
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
 
     const Json& ph = shot["physics"];
@@ -354,6 +356,11 @@ int main(int argc, char* argv[]) {
     P(spongeRate, "sponge_rate");
     P(stratLapse, "strat_lapse");
     P(stratHeight, "strat_height");
+    P(upresTurb, "upres_turb");
+    P(upresRate, "upres_rate");
+    P(upresShell, "upres_shell");
+    P(radOpacity, "rad_opacity");
+    P(radLength, "rad_length");
     P(confinementMax, "confinement_max");
     P(maxSpeed, "max_speed");
 #undef P
@@ -446,7 +453,9 @@ int main(int argc, char* argv[]) {
       s.ptr = info.pMappedData;
       return s;
     };
-    Staging stDens = makeStaging(NC * 4ull), stTemp = makeStaging(NC * 4ull), stFlame = makeStaging(NC * 4ull), stVel = makeStaging(NC * 16ull);
+    const uint32_t os_ = engine.outputScale(); // スカラー出力の解像度の倍率
+    const uint64_t NO  = uint64_t(NC) * os_ * os_ * os_;
+    Staging stDens = makeStaging(NO * 4ull), stTemp = makeStaging(NO * 4ull), stFlame = makeStaging(NO * 4ull), stVel = makeStaging(NC * 16ull);
     auto readback = [&](const std::vector<std::pair<VkBuffer, Staging*>>& list) {
       VkCommandBuffer cmd = ctx.beginCmd();
       VkMemoryBarrier b{};
@@ -463,12 +472,15 @@ int main(int argc, char* argv[]) {
     };
 
     // ── 疎タイル書き出し ──
-    const glm::uvec3 nt = n / 8u;
+    const glm::uvec3 outN = n * os_;
+    const float outCell   = cell / float(os_);
+    const glm::uvec3 nt   = outN / 8u;
+    auto outIndex = [&](uint32_t x, uint32_t y, uint32_t z) { return size_t(x) + size_t(outN.x) * (size_t(y) + size_t(outN.y) * z); };
     double writeSeconds = 0.0;
     uint64_t bytesWritten = 0;
     auto writeFrame = [&](int frame, float t) {
       const auto t0 = Clock::now();
-      std::vector<std::pair<VkBuffer, Staging*>> list{{engine.getDensityBuffer(), &stDens}, {engine.getTemperatureBuffer(), &stTemp}, {engine.getFlameBuffer(), &stFlame}};
+      std::vector<std::pair<VkBuffer, Staging*>> list{{engine.getOutputDensityBuffer(), &stDens}, {engine.getOutputTemperatureBuffer(), &stTemp}, {engine.getOutputFlameBuffer(), &stFlame}};
       if(args.velocity) list.push_back({engine.getVelocityBuffer(), &stVel});
       readback(list);
       const float *d = static_cast<float*>(stDens.ptr), *T = static_cast<float*>(stTemp.ptr), *f = static_cast<float*>(stFlame.ptr), *v = static_cast<float*>(stVel.ptr);
@@ -479,7 +491,7 @@ int main(int argc, char* argv[]) {
           const glm::uvec3 o = glm::uvec3(ti % nt.x, (ti / nt.x) % nt.y, ti / (nt.x * nt.y)) * 8u;
           for(uint32_t z = 0; z < 8 && !active[ti]; z++)
             for(uint32_t y = 0; y < 8 && !active[ti]; y++) {
-              const uint32_t base = engine.cellIndex(o.x, o.y + y, o.z + z);
+              const size_t base = outIndex(o.x, o.y + y, o.z + z);
               for(uint32_t x = 0; x < 8; x++)
                 if(d[base + x] > 2e-3f || T[base + x] > 60.0f || f[base + x] > 2e-3f) {
                   active[ti] = 1;
@@ -499,7 +511,7 @@ int main(int argc, char* argv[]) {
           const glm::uvec3 o = glm::uvec3(ti % nt.x, (ti / nt.x) % nt.y, ti / (nt.x * nt.y)) * 8u;
           for(uint32_t z = 0; z < 8; z++)
             for(uint32_t y = 0; y < 8; y++) {
-              const uint32_t base = engine.cellIndex(o.x, o.y + y, o.z + z);
+              const size_t base = outIndex(o.x, o.y + y, o.z + z);
               for(uint32_t x = 0; x < 8; x++) {
                 const size_t l = size_t(k) * 512u + x + 8u * (y + 8u * z), stride = tiles.size() * 512u;
                 data[l]              = glm::packHalf1x16(std::min(d[base + x], 6e4f));
@@ -516,8 +528,8 @@ int main(int argc, char* argv[]) {
       std::ofstream os(fn, std::ios::binary);
       const uint32_t cnt = uint32_t(tiles.size());
       os.write("PYV1", 4);
-      os.write(reinterpret_cast<const char*>(&n), 12);
-      os.write(reinterpret_cast<const char*>(&cell), 4);
+      os.write(reinterpret_cast<const char*>(&outN), 12);
+      os.write(reinterpret_cast<const char*>(&outCell), 4);
       os.write(reinterpret_cast<const char*>(&t), 4);
       os.write(reinterpret_cast<const char*>(&nc), 4);
       os.write(reinterpret_cast<const char*>(&cnt), 4);

@@ -14,6 +14,7 @@ layout(push_constant) uniform PC {
     vec4 cool;   // ambientK, cooling, coolingSoot, tempDiss
     vec4 diss;   // densDiss, densDissCore, fuelDiss, spongeRate
     vec4 sponge; // spongeCells, 成層の温位勾配 [K/m], 成層が始まる高さ [m], cellSize
+    vec4 rad;    // 煤の消散係数 [1/m/密度] (0 で無効), 逃げる度合いを調べる距離 [m]
 } pc;
 
 void main() {
@@ -39,6 +40,23 @@ void main() {
         float Ta = pc.cool.x, Ta3 = Ta * Ta * Ta;
         float Tabs = temp + Ta;
         float c = pc.cool.y * (1.0 + pc.cool.z * min(dens, 4.0)) / (1500.0 * 1500.0 * 1500.0);
+        if (pc.rad.x > 0.0) {
+            // 6 方向へ放射が逃げる割合。煤に囲まれた芯は冷めにくく、表面だけが先に黒くなる
+            int r = max(1, int(0.5 * pc.rad.y / pc.sponge.w + 0.5));
+            ivec3 p = ivec3(x, y, z), n = ivec3(pc.res.xyz);
+            float esc = 0.0;
+            for (int k = 0; k < 6; k++) {
+                ivec3 o = ivec3(0);
+                o[k >> 1] = (k & 1) != 0 ? r : -r;
+                float rho = 0.0;
+                for (int j = 1; j <= 2; j++) {
+                    ivec3 q = p + o * j;
+                    if (all(greaterThanEqual(q, ivec3(0))) && all(lessThan(q, n))) rho += readFloat(pc.densIdx, CELL(q, pc.res.xyz));
+                }
+                esc += exp(-pc.rad.x * pc.rad.y * 0.5 * rho);
+            }
+            c *= esc / 6.0;
+        }
         Tabs *= pow(1.0 + 3.0 * c * Tabs * Tabs * Tabs * dt, -1.0 / 3.0);
         temp = max(Tabs - Ta, 0.0);
     }

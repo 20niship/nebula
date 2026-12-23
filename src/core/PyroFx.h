@@ -71,6 +71,13 @@ struct PyroFx {
 
   // ── 安定成層 (キノコ雲の傘が圏界面で水平に広がる)。stratLapse=0 (既定) で無効 ──
   // 温度は環境の温位からの偏差とみなし、stratHeight より上では上昇 1m あたり stratLapse [K] だけ冷たくなる (dT'/dt = -w dθ/dy)。
+  // ── 細部の強化 (どれも既定は無効) ──
+  int upres        = 1;    // 2: 密度・温度・炎を 2 倍解像度で移流する (描画・出力用。init() の前に設定する)
+  float upresTurb  = 1.0f; // 格子より細かい渦の強さ (渦度 × セル幅に対する倍率)
+  float upresRate  = 4.0f; // 高解像度場の低周波成分を粗い計算へ寄せる速さ [1/s]
+  float upresShell = 0.0f; // 高解像度場の表面の放射冷却 [1/s]
+  float radOpacity = 0.0f; // >0: 放射冷却を放射が逃げる度合いで重み付けする (煤の消散係数 [1/m/密度])
+  float radLength  = 0.6f; // 逃げる度合いを調べる距離 [m]
   float stratLapse  = 0.0f; // [K/m]
   float stratHeight = 0.0f; // [m]
 

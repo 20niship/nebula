@@ -116,6 +116,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/pyro_fx_advect.comp
     ${SHADER_SRC_DIR}/pyro_fx_post.comp
     ${SHADER_SRC_DIR}/pyro_fx_mg.comp
+    ${SHADER_SRC_DIR}/pyro_fx_upres.comp
 )
 
 set(SHADER_SPV)

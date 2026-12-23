@@ -13,6 +13,7 @@
 //   MPM_FEAT_FLUID_DENSITY_ONLY 流体の密度ベース圧力 (MaterialParams::hardening > 0)
 //   MPM_FEAT_MAT_FLIP           材料ごとの FLIP 混合率 (MaterialParams::flipOverride > 0)
 //   MPM_FEAT_MAT_SETTLE         材料ごとの沈降速度 (MaterialParams::settleSpeed != 0)
+//   MPM_FEAT_G2P_COLLIDER       G2P の粒子レベルのコライダー補正 (球・箱・メッシュ SDF)
 //   MPM_FLUID_J_CLAMP           流体の J を実密度で補正 (既定 1。0 で補正なし)
 #ifndef MPM_FEAT_TWO_PHASE
 #define MPM_FEAT_TWO_PHASE 0
@@ -41,6 +42,25 @@
 #ifndef MPM_FEAT_MAT_SETTLE
 #define MPM_FEAT_MAT_SETTLE 0
 #endif
+#ifndef MPM_FEAT_G2P_COLLIDER
+#define MPM_FEAT_G2P_COLLIDER 1 // define が無い (エンジンを経由しないテスト用ハーネス等) ときは従来どおり有効
+#endif
+// 材料モデルごとの分岐 (G2P)。define が無いときは全て有効、エンジンは使わないモデルを 0 にする
+#ifndef MPM_MODEL_ELASTIC
+#define MPM_MODEL_ELASTIC 1
+#endif
+#ifndef MPM_MODEL_VON_MISES
+#define MPM_MODEL_VON_MISES 1
+#endif
+#ifndef MPM_MODEL_DP
+#define MPM_MODEL_DP 1
+#endif
+#ifndef MPM_MODEL_MUD
+#define MPM_MODEL_MUD 1
+#endif
+#ifndef MPM_MODEL_FLUID
+#define MPM_MODEL_FLUID 1
+#endif
 #ifndef MPM_FLUID_J_CLAMP
 #define MPM_FLUID_J_CLAMP 1
 #endif
@@ -64,6 +84,9 @@
 
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
+// 同じバッファを vec4 の配列として見る別名 (readVec4 / writeVec4 が 128bit の 1 回のロード/ストアになる。
+// uint の添字で 4 回に分けると、アライメントが分からずコンパイラがまとめられない)。バッファの先頭は 16 byte 境界、要素数は 4 の倍数の領域にだけ使う
+layout(set = 0, binding = 0) buffer StorageBuffersV4 { vec4 data[]; } buffersV4[];
 
 // ── MPMSimPC Push Constants (208 bytes) ───────────────────────
 // C++側 src/core/MPMSimPC.h と同一オフセット順であること。vec3系フィールド直前のスカラー数を
@@ -74,7 +97,7 @@ layout(push_constant) uniform PC {
     uint  velIdx;        // 4   vec4×N  (xyz=vel, w=material id)
     uint  F0Idx;         // 8   vec4×N  F 列0 (xyz) + σ_xx (w)
     uint  F1Idx;         // 12  vec4×N  F 列1 (xyz) + σ_yy (w)
-    uint  typeFlagIdx;   // 16  (reserved)
+    uint  g2pColliders;  // 16  G2P が見るコライダーの範囲 (0=全部。src/core/MPMSimPC.h 参照)
     uint  particleCount; // 20  ライブ粒子数
     uint  hashCells;     // 24  空間ハッシュ/MPMグリッドバッファの実要素数 (=cubeRes^3)
     uint  F2Idx;         // 28  F 列2 (xyz) + σ_zz (w)
@@ -150,18 +173,9 @@ layout(push_constant) uniform PC {
 #define phaseFloat(k)   uintBitsToFloat(buffers[pc.phaseIdx].data[(k)])
 
 // ── Buffer read/write マクロ ──────────────────────────────────────────────
-#define readVec4(bufIdx, i) vec4( \
-    uintBitsToFloat(buffers[(bufIdx)].data[(i)*4u     ]), \
-    uintBitsToFloat(buffers[(bufIdx)].data[(i)*4u + 1u]), \
-    uintBitsToFloat(buffers[(bufIdx)].data[(i)*4u + 2u]), \
-    uintBitsToFloat(buffers[(bufIdx)].data[(i)*4u + 3u]))
+#define readVec4(bufIdx, i) buffersV4[(bufIdx)].data[(i)]
 
-#define writeVec4(bufIdx, i, v) { \
-    uint _wb = (i)*4u; \
-    buffers[(bufIdx)].data[_wb     ] = floatBitsToUint((v).x); \
-    buffers[(bufIdx)].data[_wb + 1u] = floatBitsToUint((v).y); \
-    buffers[(bufIdx)].data[_wb + 2u] = floatBitsToUint((v).z); \
-    buffers[(bufIdx)].data[_wb + 3u] = floatBitsToUint((v).w); }
+#define writeVec4(bufIdx, i, v) buffersV4[(bufIdx)].data[(i)] = (v)
 
 #define readUint(bufIdx, i)       buffers[(bufIdx)].data[(i)]
 #define writeUint(bufIdx, i, v)   buffers[(bufIdx)].data[(i)] = (v)

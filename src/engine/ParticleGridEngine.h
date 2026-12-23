@@ -74,6 +74,15 @@ public:
   // 今の設定が必要とする機能 (自動判定 + 上書き)。step() が activeFeatures() と比較して作り直しを決める
   uint32_t requiredFeatures() const;
 
+  // GPU タイムスタンプでパスごとの時間を測る (性能解析用。既定 false = 追加のコマンドなし)。true にすると step() が各パスの境目に
+  // タイムスタンプを書く。step() を記録して submit が完了した後に gpuPassTimesMs() で読む (直近の step() 分)。
+  // gpuTimestampPeriodNs は VkPhysicalDeviceLimits::timestampPeriod。パスの並びは gpuPassNames()。
+  bool enableGpuTimestamps       = false;
+  float gpuTimestampPeriodNs     = 1.0f;
+  static const char* const* gpuPassNames(); // {"sort","bounds","zero","p2g","grid","g2p+after"}
+  static constexpr int kGpuPasses = 6;
+  std::vector<double> gpuPassTimesMs() const; // kGpuPasses 個。直近の step() の全サブステップ合計
+
   float restitution   = 0.3f;
   float wall_friction = 0.0f;
   int numSubsteps     = 20;
@@ -139,6 +148,7 @@ protected:
   // groupSize: シェーダの local_size_x (既定 256)
   void dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc, uint32_t count, uint32_t groupSize = 256u);
   void computeBarrier(VkCommandBuffer cmd);
+  void bindMPM_(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc);
   // アクティブ領域 (activeBox) を記録した後の indirect dispatch 用: compute 書き込み -> DRAW_INDIRECT 読み取り
   void indirectBarrier(VkCommandBuffer cmd);
   void dispatchMPMIndirect(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc);
@@ -159,11 +169,20 @@ protected:
   // extraForceDefines_ を組み立て直し (userDefines_ + P2G_WG + shaderDefines() + 機能フラグ)、P2G/G2P/グリッド更新を作り直す
   void buildShaderPipelines_(const std::string& shaderDir);
   void refreshFeatures_();
+  VkCommandBuffer boundCmd_ = VK_NULL_HANDLE; // bindMPM_ のキャッシュ (step() ごとに無効化)
+  MPMSimPC boundPc_{};
+  bool pcValid_ = false;
+  VkBuffer activeBoxBuf_ = VK_NULL_HANDLE;
+  VkQueryPool tsPool_ = VK_NULL_HANDLE;
+  uint32_t tsCap_ = 0, tsUsed_ = 0;
+  std::vector<uint8_t> tsPass_; // 各境目の直前のパス番号
   uint32_t activeFeatures_ = 0;
+  bool pipelinesBuilt_ = false;
   uint32_t autoFeatures_   = 0; // 自動判定の累積 (増える方向だけ)
   std::string shaderDir_;
   std::vector<MaterialParams> materialsCpu_; // 材料の CPU 側の写し (機能の判定用)
   bool softBandUsed_ = false;
+  bool g2pColliderUsed_ = false;
 
   ComputePipeline kZeroGrid_;
   ComputePipeline kP2G_;

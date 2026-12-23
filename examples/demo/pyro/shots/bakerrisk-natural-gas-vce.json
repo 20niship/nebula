@@ -797,7 +797,7 @@
    "tear": 1.13,
    "seams": 4,
    "cuts": 0.005,
-   "bend": 0.05,
+   "bulge": [0, 0, 0.28], "wrinkle": 0.07, "bend": 0.12,
    "kick_noise": 7,
    "kick": [
     -11.1,
@@ -828,7 +828,7 @@
    "tear": 1.12,
    "seams": 5,
    "cuts": 0.006,
-   "bend": 0.05,
+   "bulge": [0, 0.32, 0], "wrinkle": 0.09, "bend": 0.12,
    "kick_noise": 8,
    "kick": [
     -11.6,
@@ -859,7 +859,7 @@
    "tear": 1.13,
    "seams": 4,
    "cuts": 0.005,
-   "bend": 0.05,
+   "bulge": [0, 0, 0.28], "wrinkle": 0.07, "bend": 0.12,
    "kick_noise": 7,
    "kick": [
     -3.9,
@@ -890,7 +890,7 @@
    "tear": 1.12,
    "seams": 5,
    "cuts": 0.006,
-   "bend": 0.05,
+   "bulge": [0, 0.32, 0], "wrinkle": 0.09, "bend": 0.12,
    "kick_noise": 8,
    "kick": [
     -6.5,
@@ -921,7 +921,7 @@
    "tear": 1.13,
    "seams": 4,
    "cuts": 0.005,
-   "bend": 0.05,
+   "bulge": [0, 0, 0.28], "wrinkle": 0.07, "bend": 0.12,
    "kick_noise": 7,
    "kick": [
     1.3,
@@ -952,7 +952,7 @@
    "tear": 1.12,
    "seams": 5,
    "cuts": 0.006,
-   "bend": 0.05,
+   "bulge": [0, 0.32, 0], "wrinkle": 0.09, "bend": 0.12,
    "kick_noise": 8,
    "kick": [
     -1.1,
@@ -983,7 +983,7 @@
    "tear": 1.13,
    "seams": 4,
    "cuts": 0.005,
-   "bend": 0.05,
+   "bulge": [0, 0, 0.28], "wrinkle": 0.07, "bend": 0.12,
    "kick_noise": 7,
    "kick": [
     6.4,
@@ -1014,7 +1014,7 @@
    "tear": 1.12,
    "seams": 5,
    "cuts": 0.006,
-   "bend": 0.05,
+   "bulge": [0, 0.32, 0], "wrinkle": 0.09, "bend": 0.12,
    "kick_noise": 8,
    "kick": [
     5.5,
@@ -1045,7 +1045,7 @@
    "tear": 1.13,
    "seams": 4,
    "cuts": 0.005,
-   "bend": 0.05,
+   "bulge": [0, 0, 0.28], "wrinkle": 0.07, "bend": 0.12,
    "kick_noise": 7,
    "kick": [
     8.4,
@@ -1076,7 +1076,7 @@
    "tear": 1.12,
    "seams": 5,
    "cuts": 0.006,
-   "bend": 0.05,
+   "bulge": [0, 0.32, 0], "wrinkle": 0.09, "bend": 0.12,
    "kick_noise": 8,
    "kick": [
     7.8,

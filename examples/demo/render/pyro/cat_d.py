@@ -17,8 +17,10 @@ from scene_common import _clump_mesh
 
 # ── demo_pyro の Lagrange 出力 (液滴・剛体・布) ─────────────
 def parcel_volume(shot, group, look):
-    """parcels<group>_%04d.pyv を体積として読み込む hook を返す。"""
+    """parcels<group>_%04d.pyv を体積として読み込む hook を返す。--look '{"parcels": 0}' で描かない (描画の速さの比較用)。"""
     main = sys.modules["__main__"]
+    if not shot["look"].get("parcels", 1):
+        return lambda f: None
     sim = shot["_sim_dir"]
     lk = dict(main.LOOK, emission=0, flame_emission=0, **look)
     vmat = main.volume_material(lk)
@@ -152,17 +154,34 @@ def sheet_material(color=(0.85, 0.87, 0.9), translucency=0.45, rough=0.3):
     return m
 
 
-def camera_shake(t0, amp, decay=3.0, freq=23.0):
+def camera_shake(t0, amp, decay=3.0, freq=23.0, shot_tilt=False):
     """爆風がカメラに届いた瞬間からの減衰振動 [rad]。"""
     base = {}
 
     def update(t):
         cam = bpy.context.scene.camera
         base.setdefault("r", tuple(cam.rotation_euler))
+        base["r"] = (base["r"][0] if not shot_tilt else cam.rotation_euler.x, base["r"][1], base["r"][2])
         u = t - t0
         a = amp * math.exp(-decay * u) if u > 0 else 0.0
         r = base["r"]
         cam.rotation_euler = (r[0] + a * math.sin(u * freq), r[1] + a * 0.4 * math.sin(u * freq * 1.7), r[2] + a * 0.6 * math.sin(u * freq * 1.31 + 1.0))
+
+    return update
+
+
+def camera_pullback(t0, t1, vfov, tilt=0.0):
+    """t0..t1 [s] で画角を vfov へ広げ (引き)、tilt [rad] だけ上を向く。撮影者の引きの再現 (演出)。"""
+    base = {}
+
+    def update(t):
+        cam = bpy.context.scene.camera
+        base.setdefault("v", cam.data.angle_y)
+        base.setdefault("x", cam.rotation_euler.x)
+        u = min(1.0, max(0.0, (t - t0) / (t1 - t0)))
+        u = u * u * (3.0 - 2.0 * u)
+        cam.data.angle_y = base["v"] + (math.radians(vfov) - base["v"]) * u
+        cam.rotation_euler.x = base["x"] + tilt * u  # camera_shake より先に呼ぶ
 
     return update
 
@@ -184,6 +203,7 @@ def bakerrisk(shot):
     world((0.24, 0.45, 0.72), (0.62, 0.74, 0.84), clouds=0.25)
     sun((0.35, 0.75, 0.55), 3.8)
     ground("concrete")
+    box((13, 0.003, 14), (90, 0.006, 26), mat((0.42, 0.33, 0.22), 0.95, noise=0.3, noise_scale=1.2, bump=0.5))  # 土ぼこりをかぶった舗装
     rng = random.Random(3)
     # 手前の砂利と草
     gravel = mat((0.30, 0.19, 0.10), 0.95, noise=0.5, noise_scale=0.15, bump=1.0)
@@ -205,7 +225,7 @@ def bakerrisk(shot):
     for _ in range(3600):
         x, u = rng.uniform(-55, 85), rng.random()
         # ridge の斜面 (手前の麓 z=-25 → 稜線 z=-70) に灌木を置く
-        tree((x, u * 20.0 - 0.5, -25.0 - u * 45.0), rng.uniform(1.0, 2.4), color=(0.05 + 0.035 * rng.random(), 0.068 + 0.03 * rng.random(), 0.028), seed=rng.randint(0, 40), trunk=False)
+        tree((x, u * 20.0 - 0.5, -25.0 - u * 45.0), rng.uniform(1.0, 2.4), color=(0.062 + 0.06 * rng.random(), 0.068 + 0.045 * rng.random(), 0.03), seed=rng.randint(0, 40), trunk=False)
     steel = mat((0.05, 0.04, 0.032), 0.55, metal=0.6, noise=0.5, noise_scale=0.3)
     rust = mat((0.085, 0.048, 0.028), 0.65, metal=0.5, noise=0.6, noise_scale=0.25)
     # 波板の囲い
@@ -243,7 +263,7 @@ def bakerrisk(shot):
     for x in (sx - 1.0, sx + 1.0):
         cylinder((x, 0, sz), (x, 0.35, sz), 0.045, steel, seg=8)
         sphere((x, 0.07, sz), 0.08, ink, sub=2)
-    cloth = cloth_object(shot, sheet_material((0.82, 0.85, 0.88), translucency=0.35, rough=0.28))
+    cloth = cloth_object(shot, sheet_material((0.72, 0.84, 1.0), translucency=0.06, rough=0.25))
     return hooks(shot, per_frame=(cloth,), per_time=(camera_shake(0.08, 0.006, 4.0),))
 
 
@@ -289,14 +309,14 @@ def woodworks(shot):
         box((34.3 + dx, 1.5, 22.05), (0.14, 3.0, 0.1), conc)
     for _ in range(14):
         box((rng.uniform(-3, 6), 0.3, rng.uniform(8, 16)), (rng.uniform(0.8, 2.5), rng.uniform(0.3, 0.7), 0.8), clt, rot_y=rng.uniform(-0.4, 0.4))
-    stem = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.075, 0.068, 0.06), anisotropy=0.2, density_cut=0.02))
-    dust = parcel_volume(shot, 1, dict(density_scale=1.0, albedo=(0.82, 0.74, 0.62), anisotropy=0.2, bounces=3, density_cut=0.02))
+    stem = parcel_volume(shot, 0, dict(density_scale=2.4, albedo=(0.11, 0.105, 0.1), anisotropy=0.2, density_cut=0.04))
+    dust = parcel_volume(shot, 1, dict(density_scale=1.0, albedo=(0.80, 0.73, 0.62), anisotropy=0.2, bounces=3, density_cut=0.04))
     flash = point_light((15, 4.0, 20), 0.0, (1.0, 0.55, 0.2), radius=3.0)
 
     def light(t):
         flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / 0.35)
 
-    return hooks(shot, per_frame=(stem, dust), per_time=(light, camera_shake(0.1, 0.007, 3.0)))
+    return hooks(shot, per_frame=(stem, dust), per_time=(light, camera_pullback(1.4, 3.6, 36.5, 0.045), camera_shake(0.1, 0.007, 3.0, shot_tilt=True)))
 
 
 def sea(size=60000.0):
@@ -305,7 +325,7 @@ def sea(size=60000.0):
     m.use_nodes = True
     nt = m.node_tree
     b = nt.nodes["Principled BSDF"]
-    b.inputs["Base Color"].default_value = (0.008, 0.022, 0.06, 1)
+    b.inputs["Base Color"].default_value = (0.004, 0.012, 0.045, 1)
     b.inputs["Roughness"].default_value = 0.32
     b.inputs["IOR"].default_value = 1.33
     geo = nt.nodes.new("ShaderNodeNewGeometry")
@@ -341,24 +361,24 @@ def ship(x, z, length, m):
 
 
 def swordfish(shot):
-    world((0.17, 0.27, 0.45), (0.40, 0.52, 0.63), clouds=0.4, cloud_color=(0.45, 0.52, 0.62), cloud_scale=3.0)
+    world((0.14, 0.23, 0.40), (0.36, 0.50, 0.62), clouds=0.65, cloud_color=(0.30, 0.37, 0.48), cloud_scale=2.2)
     sun((-0.25, 0.55, 0.8), 4.6, color=(0.95, 0.98, 1.0))
     sea()
     cx, cz = 650.0, 300.0
     hull = mat((0.015, 0.02, 0.03), 0.7, noise=0.1)
-    ship(cx - 110, cz - 900, 170, hull)
-    ship(cx + 190, cz - 1100, 110, hull)
+    ship(cx - 75, cz + 560, 95, hull)  # 艦は水柱の手前に置かないと隠れる
+    ship(cx + 85, cz + 540, 50, hull)
     # 手前のリーフに砕ける白波
     foam = mat((0.72, 0.77, 0.8), 0.8, noise=0.4, noise_scale=3.0)
     rng = random.Random(6)
     for dist, n, w in ((150, 60, 1.0), (255, 45, 0.7), (520, 25, 0.6)):
         for _ in range(n):
             x = cx + rng.uniform(-0.5, 0.5) * dist * 0.9
-            z = 1900 - dist + rng.gauss(0, 3.0)
+            z = 1900 - dist + rng.gauss(0, 7.0) + 6.0 * math.sin(x * 0.09 + dist)
             L = rng.uniform(1.0, 7.0) * w
             for k in range(6):
                 sphere((x + rng.uniform(-L, L), 0.0, z + rng.uniform(-1, 1)), rng.uniform(0.25, 0.7), foam, scale=(L * 0.5, 0.35, 0.8), rough=0.35, seed=k, sub=1)
-    water = parcel_volume(shot, 0, dict(density_scale=0.18, albedo=(0.99, 0.999, 1.0), anisotropy=0.0, bounces=14, density_cut=0.03))
+    water = parcel_volume(shot, 0, dict(density_scale=0.14, albedo=(0.965, 0.997, 1.0), anisotropy=0.0, bounces=10, density_cut=0.03))  # 1960 年代のカラーフィルムの青緑寄り
     return hooks(shot, per_frame=(water,))
 
 
@@ -467,8 +487,8 @@ def blast(shot):
 
 
 SHOTS = {
-    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.5, 0.22, 0.08), bounces=3, emission=0.8, emission_start=420, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.8, bounces=5, albedo=(0.92, 0.90, 0.88), emission=3.5, emission_start=520, flame_emission=0.7, temp_bias=650, view="Standard", exposure=-0.1, glare=0.25)},
-    "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, view="Standard", glare=0.1, exposure=0.0)},
-    "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=10, flame_emission=1.8, temp_bias=600, view="Standard", glare=0.3)},
+    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.82, 0.74, 0.66), bounces=2, step_scale=1.8, flame_power=2.0, emission=0.8, emission_start=540, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
+    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=2.4, density_cut=0.08, bounces=3, step_scale=1.8, albedo=(0.92, 0.90, 0.88), emission=4.0, emission_start=560, flame_emission=1.0, temp_bias=950, emission_tint=(1.0, 0.82, 0.48), view="Standard", exposure=-0.2, glare=0.15)},
+    "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, step_scale=1.5, view="Standard", glare=0.1, exposure=0.0)},
+    "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=14, flame_emission=2.2, temp_bias=850, bounces=2, step_scale=1.8, view="Standard", glare=0.3)},
 }

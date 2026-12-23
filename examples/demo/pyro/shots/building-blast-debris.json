@@ -8,6 +8,7 @@
  "res": 192,
  "fps": 30,
  "duration": 5.0,
+ "parcel_substeps": 2,
  "substeps": 2,
  "time_scale": 0.4,
  "camera": {
@@ -324,6 +325,7 @@
    "life_min": 1,
    "life_max": 3
   },
+  {"type": "spark", "count": 700, "t": 2.3, "center": [8, 0.6, 12.0], "radius": 5.0, "speed_min": 0.5, "speed_max": 5, "up": 0.5, "drag": 1.2, "size_min": 0.025, "size_max": 0.07, "life_min": 1.0, "life_max": 2.7},
   {
    "type": "spark",
    "count": 900,
@@ -506,8 +508,8 @@
    ]
   },
   {
-   "turbulence": 1.0,
-   "turb_scale": 0.6,
+   "turbulence": 2.2,
+   "turb_scale": 0.9,
    "fade": 0.5,
    "gravity": -0.6,
    "emitters": [
@@ -522,17 +524,13 @@
       0.8,
       11.0
      ],
-     "origin_size": [
-      0.5,
-      0.4,
-      0.3
-     ],
+     "origin_size": [0.9, 0.5, 0.4],
      "dir": [
       0.12,
       1.0,
       0.3
      ],
-     "spread": 0.22,
+     "spread": 0.3,
      "speed": [
       5,
       20
@@ -541,13 +539,13 @@
      "thickness": 0.05,
      "along": 0.9,
      "along_pow": 1.0,
-     "blob": 0.25,
-     "drag": 0.3,
+     "blob": 0.45,
+     "drag": 0.27,
      "life": [
       2.0,
       3.5
      ],
-     "weight": 1.4
+     "weight": 2.4
     },
     {
      "type": "jet",

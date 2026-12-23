@@ -5,10 +5,11 @@
   32,
   36
  ],
- "res": 192,
- "parcel_res": 160,
+ "res": 160,
+ "parcel_res": 128,
  "fps": 30,
  "duration": 7.5,
+ "parcel_substeps": 2,
  "substeps": 2,
  "time_scale": 1.0,
  "camera": {
@@ -35,15 +36,15 @@
   "max_temp_k": 2000,
   "soot_yield": 0.85,
   "expansion": 0.3,
-  "cooling": 0.5,
+  "cooling": 0.8,
   "temp_diss": 0.1,
-  "dens_diss": 0.18,
+  "dens_diss": 0.3,
   "dens_diss_core": 1.0,
   "soot_weight": 0.0,
   "turbulence": 5,
   "turb_scale": 2.5,
   "vorticity": 10,
-  "buoyancy": 0.022,
+  "buoyancy": 0.017,
   "lift": 0.0,
   "lift_height": 20,
   "lift_max_vel": 4.0,
@@ -223,7 +224,7 @@
  ],
  "parcels": [
   {
-   "turbulence": 2.0,
+   "turbulence": 1.2,
    "turb_scale": 1.6,
    "fade": 0.5,
    "emitters": [
@@ -268,7 +269,7 @@
      "type": "jet",
      "t": 1.0,
      "duration": 4.5,
-     "count": 800000,
+     "count": 500000,
      "jets": 1200,
      "origin": [
       15,
@@ -285,7 +286,7 @@
       1,
       0
      ],
-     "spread": 0.05,
+     "spread": 0.025,
      "speed": [
       6,
       15
@@ -295,10 +296,7 @@
      "along": 0.6,
      "blob": 0.5,
      "drag": 0.12,
-     "life": [
-      3,
-      5
-     ],
+     "life": [3.0, 4.8],
      "weight": 0.7
     }
    ]
@@ -337,13 +335,13 @@
       4,
       8
      ],
-     "weight": 0.045
+     "weight": 0.035
     },
     {
      "type": "ring",
      "t": 0.8,
-     "duration": 4.0,
-     "count": 250000,
+     "duration": 2.5,
+     "count": 150000,
      "jets": 900,
      "origin": [
       15,
@@ -364,10 +362,7 @@
      "along": 0.9,
      "blob": 0.8,
      "drag": 0.1,
-     "life": [
-      3,
-      6
-     ],
+     "life": [2.5, 4.5],
      "weight": 0.03
     }
    ]

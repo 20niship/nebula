@@ -43,7 +43,9 @@
   "buoyancy": 0.003,
   "strat_lapse": 90,
   "strat_height": 17,
-  "sponge_rate": 1.0
+  "sponge_rate": 1.0,
+  "upres": 2,
+  "upres_turb": 1.0
  },
  "sources": [
   {

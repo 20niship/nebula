@@ -44,7 +44,9 @@
   "vorticity": 4.5,
   "buoyancy": 0.003,
   "strat_lapse": 35,
-  "strat_height": 9
+  "strat_height": 9,
+  "upres": 2,
+  "upres_turb": 1.2
  },
  "sources": [
   {

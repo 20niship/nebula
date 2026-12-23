@@ -33,16 +33,21 @@
   "max_temp_k": 2000,
   "soot_yield": 1.2,
   "expansion": 0.3,
-  "cooling": 0.35,
+  "cooling": 0.45,
   "temp_diss": 0.15,
-  "dens_diss": 1.9,
+  "dens_diss": 2.2,
   "dens_diss_core": 1.0,
   "soot_weight": 0.5,
   "turbulence": 6,
   "turb_scale": 0.55,
   "vorticity": 10,
   "buoyancy": 0.0055,
-  "lift": 0
+  "lift": 0,
+  "upres": 2,
+  "upres_turb": 1.0,
+  "upres_shell": 1.8,
+  "rad_opacity": 8.0,
+  "rad_length": 0.4
  },
  "sources": [
   {
@@ -115,8 +120,8 @@
     0.22
    ],
    "t0": 0.2,
-   "t1": 0.75,
-   "fade_out": 0.5,
+   "t1": 1.6,
+   "fade_out": 0.6,
    "fuel": 0.5,
    "temperature": 900,
    "velocity": [
@@ -127,7 +132,8 @@
    "noise": 0.5,
    "breakup": 0.8,
    "noise_scale": 0.4,
-   "churn": 5
+   "churn": 5,
+   "density": 0.8
   }
  ],
  "particles": [

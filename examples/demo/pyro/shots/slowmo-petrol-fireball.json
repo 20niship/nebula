@@ -42,7 +42,12 @@
   "turbulence": 10,
   "turb_scale": 0.5,
   "vorticity": 10,
-  "buoyancy": 0.012
+  "buoyancy": 0.012,
+  "upres": 2,
+  "upres_turb": 1.0,
+  "upres_shell": 2.0,
+  "rad_opacity": 4.0,
+  "rad_length": 0.3
  },
  "sources": [
   {

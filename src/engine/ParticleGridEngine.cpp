@@ -260,6 +260,20 @@ void ParticleGridEngine::uploadNewParticles_(const glm::vec4* pos, const glm::ve
   attrBuf_.uploadAt("P", pos, VkDeviceSize(count) * sizeof(glm::vec4), byteOff, cmdPool_, queue_);
   attrBuf_.uploadAt("v", vel, VkDeviceSize(count) * sizeof(glm::vec4), byteOff, cmdPool_, queue_);
   initNewParticleExtras(first, count);
+  // 最初にまとまった数の粒子が入ったとき、1 セルあたりの粒子数 (占有セルのみ) で P2G のタイルの大きさを決める。
+  // 密 (>= 4 個/セル): 4 つ分のワークグループが同時に載る 1024、疎 (地形の上の薄い層など): タイルに収まらなくなるので 2040
+  if(!tileDecided_ && count >= 4096u) {
+    tileDecided_ = true;
+    std::vector<uint32_t> keys(count);
+    const float inv = 1.0f / cellSize;
+    for(uint32_t i = 0; i < count; i++) {
+      const glm::ivec3 c = glm::ivec3(glm::floor(glm::vec3(pos[i]) * inv));
+      keys[i]            = uint32_t((c.x * 73856093) ^ (c.y * 19349663) ^ (c.z * 83492791));
+    }
+    std::sort(keys.begin(), keys.end());
+    const double occupied = double(std::unique(keys.begin(), keys.end()) - keys.begin());
+    p2gTileMax_           = double(count) / std::max(occupied, 1.0) >= 4.0 ? 1024u : 2040u;
+  }
 }
 
 void ParticleGridEngine::appendParticles(const std::vector<glm::vec4>& pos, const std::vector<glm::vec4>& vel) {
@@ -308,7 +322,7 @@ void ParticleGridEngine::refreshFeatures_() {
   featuresForceOn  = savedOn;
   featuresForceOff = savedOff;
   const uint32_t req = requiredFeatures();
-  if(!pipelinesBuilt_ || req != activeFeatures_) {
+  if(!pipelinesBuilt_ || req != activeFeatures_ || p2gTileMax_ != p2gTileBuilt_) {
     if(pipelinesBuilt_) vkDeviceWaitIdle(device_); // 使用中のパイプラインを壊さない
     activeFeatures_ = req;
     buildShaderPipelines_(shaderDir_);
@@ -323,6 +337,8 @@ void ParticleGridEngine::refreshFeatures_() {
 void ParticleGridEngine::buildShaderPipelines_(const std::string& shaderDir) {
   extraForceDefines_ = userDefines_;
   extraForceDefines_.emplace_back("P2G_WG", std::to_string(p2gGroupSize));
+  extraForceDefines_.emplace_back("P2G_TILE_MAX", std::to_string(p2gTileMax_) + "u");
+  p2gTileBuilt_ = p2gTileMax_;
   for(auto& d : shaderDefines()) extraForceDefines_.push_back(d);
   for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);
   kP2G_.cleanup();

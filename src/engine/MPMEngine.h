@@ -51,6 +51,8 @@ protected:
   void cleanupDerived() override;
   // 二相 (init() 時に solidMask != 0)・濃度 (init() 時に dissolve/diffuse/settleRate > 0)・表面張力 (surfaceTension > 0。後から変えても次の step() で反映) を判定する
   uint32_t configFeatures() const override;
+  // グリッド速度の w レーンに質量を書き、G2P が 1 回のロードで読む (FLIP は圧力投影が速度を書き換えるので使わない)
+  std::vector<std::pair<std::string, std::string>> shaderDefines() const override { return {{"MPM_G2P_MASS_W", "1"}}; }
 
 private:
   bool concAlloc_ = false; // 濃度の格子バッファを確保したか

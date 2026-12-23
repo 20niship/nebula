@@ -178,6 +178,8 @@ protected:
   std::vector<uint8_t> tsPass_; // 各境目の直前のパス番号
   uint32_t activeFeatures_ = 0;
   bool pipelinesBuilt_ = false;
+  uint32_t p2gTileMax_ = 2040, p2gTileBuilt_ = 0; // P2G の共有メモリタイルの大きさ (粒子の密度で決める)
+  bool tileDecided_ = false;
   uint32_t autoFeatures_   = 0; // 自動判定の累積 (増える方向だけ)
   std::string shaderDir_;
   std::vector<MaterialParams> materialsCpu_; // 材料の CPU 側の写し (機能の判定用)

@@ -22,7 +22,12 @@ layout(local_size_x = P2G_WG) in;
 // TILE_MAX 以下なら、まず共有メモリのタイルへ集約し、最後にタイル内の非ゼロノードだけをグローバルへ 1 回ずつ加算する。
 // 整数 (固定小数点) の加算なので順序に依存せず、結果は直接加算と同一。AABB が大きい (粒子の並びが空間的にばらけている)
 // ときは従来どおりグローバルへ直接加算する。
-#define TILE_MAX 2040u // 共有メモリ合計を 32768B 以下に収める (Metal/MoltenVK の上限)
+#ifndef P2G_TILE_MAX
+#define P2G_TILE_MAX 2040u
+#endif
+// 共有メモリ合計を 32768B 以下に収める (Metal/MoltenVK の上限)。小さいほどワークグループが多く同時に載る (密な粒子は 1024 で十分で速い)。
+// ただしタイルに収まらないグループはグローバルへ直接加算して遅くなるので、疎な粒子 (地形の上の雪など) は大きいままにする
+#define TILE_MAX P2G_TILE_MAX
 shared uint tMass[TILE_MAX];
 shared uint tMx[TILE_MAX];
 shared uint tMy[TILE_MAX];

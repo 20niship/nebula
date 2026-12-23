@@ -186,7 +186,13 @@ void main() {
 
         uint nid  = linearGrid ? nex[ix] + pc.gridRes.x * (ney[iy] + pc.gridRes.y * nez[iz]) : (nex[ix] | ney[iy] | nez[iz]);
         // gridMassはGridUpdateが書き戻さないためP2G(scatter)の固定小数点atomicAdd出力のまま
+#if defined(MPM_G2P_MASS_W) && !MPM_FEAT_TWO_PHASE
+        // グリッド更新が速度の w レーンへ質量を書いている (質量と速度を 1 回の 128bit ロードで読む)
+        const vec4 mom4 = readVec4(momBuf, nid);
+        float mass = mom4.w;
+#else
         float mass = decodeFixed(readUint(massBuf, nid));
+#endif
 #if MPM_FEAT_TWO_PHASE
         float massS = 0.0;
         if (pc.phaseIdx != 0u && !solid) massS = decodeFixed(readUint(phaseWord(PHASE_MASS), nid));
@@ -212,7 +218,11 @@ void main() {
         }
 #endif // MPM_FEAT_CONCENTRATION
 #endif // MPM_FEAT_TWO_PHASE
+#if defined(MPM_G2P_MASS_W) && !MPM_FEAT_TWO_PHASE
+        vec3 vi = mom4.xyz;
+#else
         vec3 vi = readVec4(momBuf, nid).xyz;
+#endif
         rhoAcc += w * mass;
         vpic  += w * vi;
 #ifndef NO_DEFORMATION

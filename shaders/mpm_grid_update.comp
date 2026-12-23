@@ -234,12 +234,16 @@ void main() {
 
 #if MPM_FEAT_TWO_PHASE
   if(phase == 0) {
-    writeVec4(pc.gridMomIdx, gid, vec4(vp, 0.0));
+    writeVec4(pc.gridMomIdx, gid, vec4(vp, 0.0)); // 二相では G2P が質量を別に読む
   } else {
     writeVec4(phaseWord(PHASE_MOM), gid, vec4(vp, 0.0));
   }
 #else
+#ifdef MPM_G2P_MASS_W
+  writeVec4(pc.gridMomIdx, gid, vec4(vp, mass)); // w = 質量 (G2P がまとめて読む)
+#else
   writeVec4(pc.gridMomIdx, gid, vec4(vp, 0.0));
+#endif
 #endif
   } // phase
 }

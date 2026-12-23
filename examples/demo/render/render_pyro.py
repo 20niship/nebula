@@ -402,6 +402,7 @@ def main():
     setup_render(scene, shot, look, q, a.res_scale, a.samples)
     setup_camera(scene, shot["camera"])
     setup_compositor(scene, look)
+    base_step_rate = scene.cycles.volume_step_rate
     animated = build_obstacles(shot)
     hook = None
     shot["look"] = look  # 背景側の on/off フラグ (--look で上書きできる)
@@ -438,6 +439,9 @@ def main():
         t0 = time.time()
         vpath = os.path.abspath(os.path.join(a.sim_dir, "vdb", "%s_%04d.vdb" % (a.quality, f)))
         cell = write_vdb(pyv, vpath, look, a.motion_blur)
+        if cell and "cell" in shot:
+            # upres の出力はボクセルが細かい分だけ刻み幅の倍率を上げ、光路の刻みの長さを保つ (描画時間を増やさない)
+            scene.cycles.volume_step_rate = scene.cycles.volume_preview_step_rate = base_step_rate * max(1.0, shot["cell"] / cell)
         if vol_obj:
             old = vol_obj.data
             bpy.data.objects.remove(vol_obj)

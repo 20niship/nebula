@@ -162,10 +162,15 @@ ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx26
 | `--velocity` + `render_pyro.py --motion-blur` | 速度場も書き出してモーションブラーをかける |
 | `--no-output` / `--report-residual` | 体積を書き出さない (速度計測) / 圧力残差と最大速度を表示 |
 | `--no-parcels` / `--no-bodies` / `--no-cloth` | 爆発試験 (カテゴリ D) の追加要素を切る。既定はすべて有効 (shot に指定があるときだけ動く) |
+| `--no-upres` | 2 倍解像度のスカラー (下記) を切る。shot の `"features": {"upres": 0}` でも切れる |
 
 追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`)、剛体の破片 (`bodies`)、XPBD の布 (`cloth`) を
 shot の JSON に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0}` でも切れる。
 液滴は計算と描画の両方が重いので、`"parcel_res"` (密度格子の解像度) と `"parcel_substeps"` (1 フレームの刻み数) で調整する。
+
+physics に `"upres": 2` がある shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。
+計算は元の解像度のままで、GPU メモリ (約 1 GB)・計算時間・出力サイズが増える。`upres_turb` (細かい渦の強さ)、`upres_every` (何サブステップごとに進めるか。既定は 1 出力フレームに 1 回)、
+`upres_shell` (表面の放射冷却) で調整する。`--velocity` と併用すると無効になる。描画の刻み幅はボクセルの大きさに合わせて自動で広げる。
 
 出力は shot ごとに `frame_%04d.pyv` (空でない 8^3 タイルだけを half float で保存)、`particles_%04d.bin`、`shot.json`、`stats.json` (ms/step・GPU バッファ・RAM・出力サイズ)。
 描画時間は `render_stats_<quality>.json` に残る。1 shot の出力は解像度とフレーム数により数百 MB から数 GB になる。

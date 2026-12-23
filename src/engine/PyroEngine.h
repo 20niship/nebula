@@ -163,6 +163,8 @@ private:
   void stepFxSub(VkCommandBuffer cmd, float dt);
   void initUpres(const std::string& shaderDir);
   void stepUpres(VkCommandBuffer cmd, float dt);
+  float upresDt_  = 0.0f; // まだ高解像度場に反映していない時間
+  int upresCount_ = 0;
   void solvePressureMG(VkCommandBuffer cmd, const PyroSimPC& pc);
   void uploadCoarseSolid(const std::vector<float>& linearSDF);
   void dispatchFx(VkCommandBuffer cmd, ComputePipeline& k, const void* pcData, uint32_t pcSize, uint32_t gx, uint32_t gy, uint32_t gz);

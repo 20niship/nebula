@@ -52,6 +52,7 @@ struct Args : public argparse::Args {
   bool& no_parcels       = flag("no-parcels", "液滴・土砂の塊 (shot の parcels) を切る");
   bool& no_bodies        = flag("no-bodies", "剛体の破片 (shot の bodies) を切る");
   bool& no_cloth         = flag("no-cloth", "XPBD の布 (shot の cloth) を切る");
+  bool& no_upres         = flag("no-upres", "2 倍解像度のスカラー (physics の upres) を切る");
   bool& velocity         = flag("velocity", "速度も書き出す (モーションブラー用)");
   bool& report_residual  = flag("report-residual", "最後に圧力ポアソン残差と発散の RMS を表示する");
 };
@@ -328,7 +329,10 @@ int main(int argc, char* argv[]) {
     engine.domainSize      = glm::vec3(cells) * cell * (1.0f - 1e-6f);
     engine.fx.enabled      = true;
     // 2 倍解像度のスカラー出力は確保前に決める (速度の出力とは併用しない)
-    engine.fx.upres = args.velocity ? 1 : int(shot["physics"].number("upres", 1));
+    const bool useUpres = !args.velocity && !args.no_upres && shot["features"].number("upres", 1) != 0;
+    engine.fx.upres     = useUpres ? int(shot["physics"].number("upres", 1)) : 1;
+    // 高解像度場は出力にしか使わないので、既定では 1 出力フレームに 1 回だけ移流する
+    engine.fx.upresEvery = std::max(1, int(shot["physics"].number("upres_every", substeps)));
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
 
     const Json& ph = shot["physics"];

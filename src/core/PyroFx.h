@@ -73,6 +73,7 @@ struct PyroFx {
   // 温度は環境の温位からの偏差とみなし、stratHeight より上では上昇 1m あたり stratLapse [K] だけ冷たくなる (dT'/dt = -w dθ/dy)。
   // ── 細部の強化 (どれも既定は無効) ──
   int upres        = 1;    // 2: 密度・温度・炎を 2 倍解像度で移流する (描画・出力用。init() の前に設定する)
+  int upresEvery   = 1;    // step() 何回 (サブステップ込み) ごとに高解像度場を進めるか。出力の間隔に合わせると速い
   float upresTurb  = 1.0f; // 格子より細かい渦の強さ (渦度 × セル幅に対する倍率)
   float upresRate  = 4.0f; // 高解像度場の低周波成分を粗い計算へ寄せる速さ [1/s]
   float upresShell = 0.0f; // 高解像度場の表面の放射冷却 [1/s]

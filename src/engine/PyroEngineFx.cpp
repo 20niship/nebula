@@ -250,8 +250,15 @@ void PyroEngine::stepFx(VkCommandBuffer cmd, float dt) {
   profQueryIndex_ = 0;
 #endif
   const int n = std::max(1, numSubsteps);
-  for(int s = 0; s < n; s++) stepFxSub(cmd, dt / float(n));
-  if(hiDens_[0] != 0) stepUpres(cmd, dt);
+  for(int s = 0; s < n; s++) {
+    stepFxSub(cmd, dt / float(n));
+    if(hiDens_[0] == 0) continue;
+    upresDt_ += dt / float(n);
+    if(++upresCount_ >= fx.upresEvery) {
+      stepUpres(cmd, upresDt_);
+      upresDt_ = 0.0f, upresCount_ = 0;
+    }
+  }
 }
 
 void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {

@@ -6,23 +6,32 @@
   "duration": 7.5,
   "substeps": 2,
   "time_scale": 1.0,
-  "camera": {"position": [30, 3.5, 78], "target": [30, 13, 30], "vfov": 34, "resolution": [960, 540]},
-  "physics": {"burn_rate": 0.0, "cooling": 0.0, "temp_diss": 0.3, "dens_diss": 0.05, "dens_diss_core": 3.0, "soot_weight": 0.15, "turbulence": 4.0, "turb_scale": 4.0, "vorticity": 6.0, "buoyancy": 0.033, "wind": [1.2, 0, 0.3], "wind_rate": 0.3},
+  "camera": {"position": [30, 1.75, 100], "target": [30, 10.3, 30], "vfov": 34, "resolution": [960, 540]},
+  "physics": {"burn_rate": 0.0, "cooling": 0.0, "temp_diss": 0.25, "dens_diss": 0.07, "dens_diss_core": 3.0, "soot_weight": 0.28, "turbulence": 4.0, "turb_scale": 3.0, "vorticity": 7.0, "buoyancy": 0.033, "wind": [1.0, 0, 0.3], "wind_rate": 0.2},
   "sources": [
-    {"shape": "ring", "center": [9, 1.5, 16], "size": [4.5, 1.5, 1.8], "t0": 0.6, "t1": 3.3, "fade_out": 1.0, "density": 5.0, "temperature": 15, "radial": 8, "velocity": [0, 3, 0], "noise": 0.5, "breakup": 0.7, "noise_scale": 2.0, "seed": 120},
-    {"shape": "cylinder", "center": [9, 6, 16], "size": [3.5, 5, 3.5], "t0": 0.8999999999999999, "t1": 3.0999999999999996, "fade_out": 0.8, "density": 1.8, "temperature": 30, "velocity": [0.5, 5, 0], "vel_rate": 2, "noise": 0.6, "breakup": 0.8, "noise_scale": 2.0, "churn": 1, "seed": 130},
-    {"shape": "ring", "center": [19, 1.5, 10], "size": [4.5, 1.5, 1.8], "t0": 1.05, "t1": 3.75, "fade_out": 1.0, "density": 5.0, "temperature": 15, "radial": 8, "velocity": [0, 3, 0], "noise": 0.5, "breakup": 0.7, "noise_scale": 2.0, "seed": 121},
-    {"shape": "cylinder", "center": [19, 6, 10], "size": [3.5, 5, 3.5], "t0": 1.35, "t1": 3.55, "fade_out": 0.8, "density": 1.8, "temperature": 30, "velocity": [0.5, 5, 0], "vel_rate": 2, "noise": 0.6, "breakup": 0.8, "noise_scale": 2.0, "churn": 1, "seed": 131},
-    {"shape": "ring", "center": [28, 1.5, 18], "size": [4.5, 1.5, 1.8], "t0": 1.5, "t1": 4.2, "fade_out": 1.0, "density": 5.0, "temperature": 15, "radial": 8, "velocity": [0, 3, 0], "noise": 0.5, "breakup": 0.7, "noise_scale": 2.0, "seed": 122},
-    {"shape": "cylinder", "center": [28, 6, 18], "size": [3.5, 5, 3.5], "t0": 1.7999999999999998, "t1": 4.0, "fade_out": 0.8, "density": 1.8, "temperature": 30, "velocity": [0.5, 5, 0], "vel_rate": 2, "noise": 0.6, "breakup": 0.8, "noise_scale": 2.0, "churn": 1, "seed": 132},
-    {"shape": "ring", "center": [38, 1.5, 12], "size": [4.5, 1.5, 1.8], "t0": 1.9500000000000002, "t1": 4.65, "fade_out": 1.0, "density": 5.0, "temperature": 15, "radial": 8, "velocity": [0, 3, 0], "noise": 0.5, "breakup": 0.7, "noise_scale": 2.0, "seed": 123},
-    {"shape": "cylinder", "center": [38, 6, 12], "size": [3.5, 5, 3.5], "t0": 2.25, "t1": 4.45, "fade_out": 0.8, "density": 1.8, "temperature": 30, "velocity": [0.5, 5, 0], "vel_rate": 2, "noise": 0.6, "breakup": 0.8, "noise_scale": 2.0, "churn": 1, "seed": 133}
+    {"shape": "ring", "center": [18.7, 1.3, 20], "size": [4.8, 1.4, 1.6], "t0": 0.5, "t1": 3.1999999999999997, "fade_out": 1.0, "density": 3.0, "temperature": 3, "expansion": 0.5, "radial": 7, "velocity": [0.4, 0.5, 0.2], "noise": 0.6, "breakup": 0.8, "noise_scale": 2.2, "churn": 0.8, "seed": 120},
+    {"shape": "cylinder", "center": [18.7, 19.8, 20], "size": [3.0, 2.0, 3.0], "t0": 0.44999999999999996, "t1": 2.5999999999999996, "fade_in": 0.2, "fade_out": 0.6, "density": 5.0, "temperature": 30, "velocity": [1.6, 14.5, 0.3], "vel_rate": 6, "move": [0, -4.5, 0], "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.5, "seed": 130},
+    {"shape": "cylinder", "center": [18.7, 5.0, 20], "size": [3.2, 2.5, 3.2], "t0": 2.6999999999999997, "t1": 4.5, "fade_out": 1.0, "density": 2.8, "temperature": 26, "velocity": [1.0, 7.5, 0.2], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.2, "seed": 140},
+    {"shape": "ring", "center": [9, 1.3, 10], "size": [4.8, 1.4, 1.6], "t0": 0.95, "t1": 3.65, "fade_out": 1.0, "density": 3.0, "temperature": 3, "expansion": 0.5, "radial": 7, "velocity": [0.4, 0.5, 0.2], "noise": 0.6, "breakup": 0.8, "noise_scale": 2.2, "churn": 0.8, "seed": 121},
+    {"shape": "cylinder", "center": [9, 19.8, 10], "size": [3.0, 2.0, 3.0], "t0": 0.9, "t1": 3.05, "fade_in": 0.2, "fade_out": 0.6, "density": 5.0, "temperature": 30, "velocity": [1.6, 14.5, 0.3], "vel_rate": 6, "move": [0, -4.5, 0], "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.5, "seed": 131},
+    {"shape": "cylinder", "center": [9, 5.0, 10], "size": [3.2, 2.5, 3.2], "t0": 3.15, "t1": 4.95, "fade_out": 1.0, "density": 2.8, "temperature": 26, "velocity": [1.0, 7.5, 0.2], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.2, "seed": 141},
+    {"shape": "ring", "center": [32, 1.3, 10], "size": [4.8, 1.4, 1.6], "t0": 1.4, "t1": 4.1, "fade_out": 1.0, "density": 3.0, "temperature": 3, "expansion": 0.5, "radial": 7, "velocity": [0.4, 0.5, 0.2], "noise": 0.6, "breakup": 0.8, "noise_scale": 2.2, "churn": 0.8, "seed": 122},
+    {"shape": "cylinder", "center": [32, 18.8, 10], "size": [3.0, 2.0, 3.0], "t0": 1.3499999999999999, "t1": 3.5, "fade_in": 0.2, "fade_out": 0.6, "density": 5.0, "temperature": 30, "velocity": [1.6, 14.5, 0.3], "vel_rate": 6, "move": [0, -4.5, 0], "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.5, "seed": 132},
+    {"shape": "cylinder", "center": [32, 5.0, 10], "size": [3.2, 2.5, 3.2], "t0": 3.5999999999999996, "t1": 5.4, "fade_out": 1.0, "density": 2.8, "temperature": 26, "velocity": [1.0, 7.5, 0.2], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.2, "seed": 142},
+    {"shape": "ring", "center": [41.5, 1.3, 30], "size": [4.8, 1.4, 1.6], "t0": 1.8499999999999999, "t1": 4.55, "fade_out": 1.0, "density": 3.0, "temperature": 3, "expansion": 0.5, "radial": 7, "velocity": [0.4, 0.5, 0.2], "noise": 0.6, "breakup": 0.8, "noise_scale": 2.2, "churn": 0.8, "seed": 123},
+    {"shape": "cylinder", "center": [41.5, 21.8, 30], "size": [3.0, 2.0, 3.0], "t0": 1.7999999999999998, "t1": 3.9499999999999997, "fade_in": 0.2, "fade_out": 0.6, "density": 5.0, "temperature": 30, "velocity": [1.6, 14.5, 0.3], "vel_rate": 6, "move": [0, -4.5, 0], "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.5, "seed": 133},
+    {"shape": "cylinder", "center": [41.5, 5.0, 30], "size": [3.2, 2.5, 3.2], "t0": 4.05, "t1": 5.85, "fade_out": 1.0, "density": 2.8, "temperature": 26, "velocity": [1.0, 7.5, 0.2], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.8, "churn": 1.2, "seed": 143}
   ],
   "obstacles": [
-    {"shape": "tower", "center": [9, 9.5, 16], "size": [10, 19, 10], "look": "tower", "collapse_start": 0.3, "collapse_duration": 2.6, "sink": 0.85, "tilt": -5},
-    {"shape": "tower", "center": [19, 9.5, 10], "size": [10, 19, 10], "look": "tower", "collapse_start": 0.75, "collapse_duration": 2.6, "sink": 0.85, "tilt": 6},
-    {"shape": "tower", "center": [28, 9.5, 18], "size": [10, 19, 10], "look": "tower", "collapse_start": 1.2, "collapse_duration": 2.6, "sink": 0.85, "tilt": -5},
-    {"shape": "tower", "center": [38, 9.5, 12], "size": [10, 19, 10], "look": "tower", "collapse_start": 1.6500000000000001, "collapse_duration": 2.6, "sink": 0.85, "tilt": 6}
+    {"shape": "tower", "center": [18.7, 9.5, 20], "size": [12, 19, 12], "look": "none", "collapse_start": 0.3, "collapse_duration": 2.6, "sink": 0.85, "tilt": -5},
+    {"shape": "tower", "center": [9, 9.5, 10], "size": [12, 19, 12], "look": "none", "collapse_start": 0.75, "collapse_duration": 2.6, "sink": 0.85, "tilt": 6},
+    {"shape": "tower", "center": [32, 9.0, 10], "size": [12, 18, 12], "look": "none", "collapse_start": 1.2, "collapse_duration": 2.6, "sink": 0.85, "tilt": -5},
+    {"shape": "tower", "center": [41.5, 10.5, 30], "size": [12, 21, 12], "look": "none", "collapse_start": 1.65, "collapse_duration": 2.6, "sink": 0.85, "tilt": 6}
   ],
-  "particles": []
+  "particles": [
+    {"type": "debris", "count": 140, "t": 0.8, "center": [18.7, 6, 20], "radius": 3.5, "speed_min": 1, "speed_max": 7, "up": 0.2, "size_min": 0.12, "size_max": 0.6, "life_min": 1.0, "life_max": 3.0},
+    {"type": "debris", "count": 140, "t": 1.25, "center": [9, 6, 10], "radius": 3.5, "speed_min": 1, "speed_max": 7, "up": 0.2, "size_min": 0.12, "size_max": 0.6, "life_min": 1.0, "life_max": 3.0},
+    {"type": "debris", "count": 140, "t": 1.7, "center": [32, 6, 10], "radius": 3.5, "speed_min": 1, "speed_max": 7, "up": 0.2, "size_min": 0.12, "size_max": 0.6, "life_min": 1.0, "life_max": 3.0},
+    {"type": "debris", "count": 140, "t": 2.15, "center": [41.5, 6, 30], "radius": 3.5, "speed_min": 1, "speed_max": 7, "up": 0.2, "size_min": 0.12, "size_max": 0.6, "life_min": 1.0, "life_max": 3.0}
+  ]
 }

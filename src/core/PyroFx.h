@@ -43,6 +43,10 @@ struct PyroFx {
   float turbScale  = 1.0f; // 渦の大きさ [m]
   float turbEvolve = 1.0f; // 時間変化の速さ
 
+  // ── 安定化 (渦度閉じ込めは pc_.vorticityEps。煙・炎のある所にだけ作用する) ──
+  float confinementMax = 25.0f;  // 渦度閉じ込めの加速度の上限 [m/s^2]
+  float maxSpeed       = 120.0f; // 速度の上限 [m/s]
+
   // ── 風 ──
   glm::vec3 wind{0.0f}; // [m/s]
   float windRate = 0.0f; // 風速への緩和 [1/s] (0 で無効)

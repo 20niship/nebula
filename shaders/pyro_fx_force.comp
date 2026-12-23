@@ -17,7 +17,8 @@ layout(push_constant) uniform PC {
     vec4 swirlC;  // xyz: 軸, w: 接線速度
     vec4 swirlP;  // 半径, 高さ, 流入, 上昇
     vec4 lift;    // 加速度, 高さ, 上限速度, swirl 緩和
-    vec4 extra;   // x: windShear
+    vec4 extra;   // x: windShear, y: 渦度閉じ込め強度, z: 閉じ込め加速度の上限, w: 最大速度
+    uint curlIdx; // 事前に pyro_curl.comp で計算した渦度
 } pc;
 
 const uint NN = 32u; // curl noise の一辺 (CPU 側と一致)
@@ -75,5 +76,26 @@ void main() {
         float u = smoothstep(pc.lift.y * 0.7, pc.lift.y, p.y);
         v.y = min(v.y + pc.lift.x * dt * dens / (dens + 0.15) * (1.0 - u), pc.lift.z);
     }
+    // 渦度閉じ込め。移流の散逸が小さい MacCormack では無制限だとエネルギーを注入し続けて発散するので、
+    // 煙・炎のある所にだけ作用させ、加速度に上限を設ける。
+    if (pc.extra.y > 0.0) {
+        float mask = clamp(dens * 2.0 + temp / 400.0 + readFloat(pc.flameIdx, id), 0.0, 1.0);
+        ivec3 c = ivec3(x, t % pc.res.y, t / pc.res.y);
+        if (mask > 0.01 && all(greaterThan(c, ivec3(0))) && all(lessThan(c, ivec3(pc.res.xyz) - 1))) {
+            uint sy = pc.res.x, sz = pc.res.x * pc.res.y;
+            vec3 g = vec3(length(readVec4(pc.curlIdx, id + 1u).xyz) - length(readVec4(pc.curlIdx, id - 1u).xyz),
+                          length(readVec4(pc.curlIdx, id + sy).xyz) - length(readVec4(pc.curlIdx, id - sy).xyz),
+                          length(readVec4(pc.curlIdx, id + sz).xyz) - length(readVec4(pc.curlIdx, id - sz).xyz));
+            float l = length(g);
+            if (l > 1e-6) {
+                vec3 f = pc.extra.y * pc.cellSize * cross(g / l, readVec4(pc.curlIdx, id).xyz) * mask;
+                float fl = length(f);
+                if (fl > pc.extra.z) f *= pc.extra.z / fl;
+                v += f * dt;
+            }
+        }
+    }
+    float speed = length(v);
+    if (speed > pc.extra.w) v *= pc.extra.w / speed;
     writeVec4(pc.velIdx, id, vec4(v, 0.0));
 }

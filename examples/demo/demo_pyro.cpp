@@ -301,6 +301,8 @@ int main(int argc, char* argv[]) {
     P(liftHeight, "lift_height");
     P(liftMaxVel, "lift_max_vel");
     P(spongeRate, "sponge_rate");
+    P(confinementMax, "confinement_max");
+    P(maxSpeed, "max_speed");
 #undef P
     fx.spongeCells = int(ph.number("sponge_cells", fx.spongeCells));
     fx.mgCycles    = int(ph.number("mg_cycles", fx.mgCycles));
@@ -340,6 +342,7 @@ int main(int argc, char* argv[]) {
 
     // ── 障害物 SDF ──
     double sdfSeconds = 0.0;
+    std::vector<float> lastSdf; // 残差の計算で固体セルを除くために保持
     auto buildSdf     = [&](float t) {
       const auto t0 = Clock::now();
       std::vector<float> sdf(NC, 1e6f);
@@ -358,6 +361,7 @@ int main(int argc, char* argv[]) {
         });
       }
       engine.setColliderSDF(sdf);
+      lastSdf = std::move(sdf);
       sdfSeconds += std::chrono::duration<double>(Clock::now() - t0).count();
     };
     float collapseEnd = -1.0f;
@@ -625,19 +629,33 @@ int main(int argc, char* argv[]) {
         const size_t half = (n.x + 1) / 2;
         return size_t((x + y + z) & 1) * half * n.y * n.z + (size_t(y) + size_t(n.y) * z) * half + size_t(x >> 1);
       };
-      double r2 = 0.0, b2 = 0.0, d2 = 0.0;
+      double r2 = 0.0, b2 = 0.0, d2 = 0.0, vmax = 0.0;
+      uint64_t count = 0;
+      glm::ivec3 vmaxAt(0);
+      auto solid = [&](int x, int y, int z) { return !lastSdf.empty() && lastSdf[engine.cellIndex(x, y, z)] < 0.0f; };
       for(int z = 1; z + 1 < int(n.z); z++)
         for(int y = 1; y + 1 < int(n.y); y++)
           for(int x = 1; x + 1 < int(n.x); x++) {
-            const double r = b[rb(x, y, z)] + double(p[rb(x + 1, y, z)]) + p[rb(x - 1, y, z)] + p[rb(x, y + 1, z)] + p[rb(x, y - 1, z)] + p[rb(x, y, z + 1)] + p[rb(x, y, z - 1)] - 6.0 * p[rb(x, y, z)];
+            if(solid(x, y, z)) continue;
+            const double pc = p[rb(x, y, z)];
+            double sum      = 0.0;
+            const int nb[6][3] = {{x + 1, y, z}, {x - 1, y, z}, {x, y + 1, z}, {x, y - 1, z}, {x, y, z + 1}, {x, y, z - 1}};
+            for(const auto& q : nb)
+              if(!solid(q[0], q[1], q[2])) sum += double(p[rb(q[0], q[1], q[2])]) - pc;
+            const double r = b[rb(x, y, z)] + sum;
             r2 += r * r, b2 += double(b[rb(x, y, z)]) * b[rb(x, y, z)];
             const double dv = (double(v[engine.cellIndex(x + 1, y, z) * 4ull]) - v[engine.cellIndex(x - 1, y, z) * 4ull] + v[engine.cellIndex(x, y + 1, z) * 4ull + 1] - v[engine.cellIndex(x, y - 1, z) * 4ull + 1] +
                                v[engine.cellIndex(x, y, z + 1) * 4ull + 2] - v[engine.cellIndex(x, y, z - 1) * 4ull + 2]) /
                               (2.0 * cell);
             d2 += dv * dv;
+            const float* q = v + size_t(engine.cellIndex(x, y, z)) * 4u;
+            const double sp = std::sqrt(double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2]);
+            if(sp > vmax) vmax = sp, vmaxAt = glm::ivec3(x, y, z);
+            count++;
           }
+      std::printf("max speed=%.2f m/s at cell (%d,%d,%d)\n", vmax, vmaxAt.x, vmaxAt.y, vmaxAt.z);
       residual = std::sqrt(r2 / std::max(b2, 1e-30));
-      divRms   = std::sqrt(d2 / double(NC));
+      divRms   = std::sqrt(d2 / double(std::max<uint64_t>(count, 1)));
       std::printf("pressure relative residual=%.4f  divergence rms=%.4f 1/s\n", residual, divRms);
       vmaDestroyBuffer(ctx.allocator, stP.buf, stP.alloc);
       vmaDestroyBuffer(ctx.allocator, stB.buf, stB.alloc);

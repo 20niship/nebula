@@ -64,6 +64,7 @@ struct ForcePC {
   float dt, cellSize;
   glm::uvec4 res;
   glm::vec4 buoy, turb, wind, swirlC, swirlP, lift, extra;
+  uint32_t curlIdx;
 };
 struct AdvectPC {
   uint32_t velA, velB, velC, densA, densB, densC, tempA, tempB, tempC, fuelA, fuelB, fuelC, cells;
@@ -264,7 +265,8 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
     dispatchFx(cmd, kFxCombust_, &p, sizeof(p), g1, 1, 1);
   }
 
-  // ③ 浮力・乱流・風・旋回
+  // ③ 浮力・乱流・風・旋回・渦度閉じ込め
+  if(pc.vorticityEps > 0.0f) dispatchAndBarrier(cmd, kCurl_, pc, "curl");
   {
     ForcePC p{};
     p.velIdx = pc.velIdxA, p.densIdx = pc.densityIdxA, p.tempIdx = pc.temperatureIdxA, p.flameIdx = flameIdx_, p.noiseIdx = noiseIdx_, p.cells = cells;
@@ -276,14 +278,10 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
     p.swirlC = glm::vec4(fx.swirlCenter, fx.swirl);
     p.swirlP = glm::vec4(fx.swirlRadius, fx.swirlHeight, fx.swirlInflow, fx.swirlUpdraft);
     p.lift   = glm::vec4(fx.lift, fx.liftHeight, fx.liftMaxVel, fx.swirlRate);
-    p.extra  = glm::vec4(fx.windShear, 0.0f, 0.0f, 0.0f);
+    p.extra  = glm::vec4(fx.windShear, pc.vorticityEps, fx.confinementMax, fx.maxSpeed);
+    p.curlIdx = curlIdx_;
     dispatchFx(cmd, kFxForce_, &p, sizeof(p), g1, 1, 1);
   }
-  if(pc.vorticityEps > 0.0f) {
-    dispatchAndBarrier(cmd, kCurl_, pc, "curl");
-    dispatchAndBarrier(cmd, kVorticityForce_, pc, "vorticity_force");
-  }
-
   // ④ 圧力投影 (発散源つき)
   dispatchAndBarrier(cmd, kObstacleBC_, pc, "obstacle_bc_pre");
   dispatchAndBarrier(cmd, kDivergence_, pc, "divergence");

@@ -248,8 +248,8 @@ def setup_render(scene, shot, look, q, res_scale, samples):
     c.use_denoising = True
     c.denoiser = "OPTIX" if device == "GPU" else "OPENIMAGEDENOISE"
     c.volume_bounces = max(q["volume_bounces"], look["bounces"])
-    c.volume_step_rate = q["step_rate"]
-    c.volume_preview_step_rate = q["step_rate"]
+    c.volume_step_rate = q["step_rate"] * look.get("step_scale", 1.0)  # >1 で速く粗くする
+    c.volume_preview_step_rate = c.volume_step_rate
     c.volume_max_steps = q["max_steps"]
     c.max_bounces = 8
     c.sample_clamp_indirect = 8.0
@@ -404,6 +404,7 @@ def main():
     setup_compositor(scene, look)
     animated = build_obstacles(shot)
     hook = None
+    shot["look"] = look  # 背景側の on/off フラグ (--look で上書きできる)
     if "scene" in cfg:
         hook = cfg["scene"](shot)  # 戻り値があれば hook(t_sim) をフレームごとに呼ぶ
     else:

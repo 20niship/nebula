@@ -142,6 +142,15 @@ blender -b -P examples/demo/render/render_pyro.py -- out/pyro/embergen --quality
 ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p embergen.mp4
 ```
 
+描画の速さと見た目は `render_pyro.py --look '{"キー": 値}'` で切り替えられる。粉塵の 3 shot (カテゴリ C) が使うもの:
+
+| キー (既定) | 効果 |
+|---|---|
+| `merge_static` (1) | 静止した背景の部品をマテリアルごとに結合する。見た目は同じで描画が速い (0 で無効化) |
+| `haze` (1) | 遠景の大気の霞 (一様な体積)。0 で省く |
+| `prefront_haze` (1) | phoenix のみ。砂塵の前線より先に漂う塵が濃くなる描画上の演出 (シミュレーション外)。0 で省く |
+| `bounces` / `step_scale` (1.0) | 体積の多重散乱回数 / レイマーチの刻み幅の倍率 (大きいほど速く粗い。全カテゴリ共通) |
+
 主なオプション (`demo_pyro --help` に全て):
 
 | オプション | 効果 |

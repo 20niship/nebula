@@ -567,7 +567,7 @@ def _altocumulus_world():
 
 def haboob(shot):
     _altocumulus_world()
-    sun((0.78, 0.30, 0.55), 8.0, color=(1.0, 0.70, 0.48), angle=2.0)
+    sun((0.92, 0.26, 0.28), 8.0, color=(1.0, 0.64, 0.38), angle=2.0)
     if shot["look"].get("haze", 1):
         haze(-260, -6, 70, -200, 40, 0.012, (0.80, 0.50, 0.30))
     ground("none")
@@ -575,9 +575,9 @@ def haboob(shot):
     if shot["look"].get("haze", 1):
         haze(-600, 700, 26, -600, -40, 0.004, (0.90, 0.68, 0.48))
     rng = random.Random(5)
-    walls = [mat(c, 0.9, noise=0.25, noise_scale=1.0) for c in ((0.040, 0.022, 0.015), (0.070, 0.042, 0.028), (0.022, 0.017, 0.016), (0.10, 0.075, 0.055))]
-    red = mat((0.070, 0.012, 0.007), 0.8, noise=0.4, noise_scale=0.5)
-    flat = mat((0.22, 0.18, 0.15), 0.8, noise=0.3, noise_scale=1.5)
+    walls = [mat(c, 0.9, noise=0.25, noise_scale=1.0) for c in ((0.018, 0.010, 0.007), (0.032, 0.019, 0.013), (0.010, 0.008, 0.008), (0.048, 0.036, 0.027))]
+    red = mat((0.038, 0.007, 0.004), 0.8, noise=0.4, noise_scale=0.5)
+    flat = mat((0.14, 0.115, 0.095), 0.8, noise=0.3, noise_scale=1.5)
     dark = mat((0.012, 0.01, 0.01), 0.5, noise=0)
 
     def house(x, z, w, h, d, tile):
@@ -607,19 +607,19 @@ def haboob(shot):
         for k in range(3):
             tree((x + rng.uniform(-0.9, 0.9), -k * 0.7, z + rng.uniform(-1, 1)), h, width=h * 0.55, color=(0.016, 0.016, 0.005), seed=int(x * 3) + k, trunk=False)
     # 遠くの岩山 (砂塵に飲み込まれる)
-    for x, r, hh in ((63, 5.0, 4.8), (67, 3.6, 3.0), (59.5, 3.0, 2.3)):
+    for x, r, hh in ((63, 3.2, 3.4), (65.5, 2.4, 2.2), (60.5, 2.0, 1.6)):
         sphere((x, 0, 30), r, walls[2], scale=(1.0, hh / r, 0.8), rough=0.12, seed=int(x))
     if shot["look"].get("merge_static", 1):
         merge_static()
     if not shot["look"].get("prefront_haze", 1):
         return None
     # 前線より先に漂う砂塵。シミュレーションには含めず、時間とともに濃くする描画上の演出 (look の prefront_haze=0 で切れる)
-    front = haze(-30, 114, 46, 34, 62, 0.001, (0.97, 0.78, 0.60))
+    front = haze(-30, 114, 46, 34, 62, 0.001, (0.95, 0.68, 0.45))
     socket = front.data.materials[0].node_tree.nodes["Principled Volume"].inputs["Density"]
 
     def hook(t):
         u = min(1.0, max(0.0, (t - 2.0) / 5.5))
-        socket.default_value = 0.002 + 0.026 * u * u
+        socket.default_value = 0.002 + 0.020 * u * u
 
     return hook
 
@@ -627,5 +627,5 @@ def haboob(shot):
 SHOTS = {
     "rugeley-cooling-towers-dust": {"scene": rugeley, "look": dict(density_scale=0.8, albedo=(0.97, 0.90, 0.87), density_cut=0.02, bounces=6, debris_color=(0.18, 0.15, 0.13))},
     "hna-building-implosion-dust": {"scene": hna, "look": dict(density_scale=3.2, albedo=(0.95, 0.87, 0.76), density_cut=0.12, bounces=2, anisotropy=0.25, debris_color=(0.16, 0.13, 0.10))},
-    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(density_scale=0.11, albedo=(0.99, 0.85, 0.72), anisotropy=0.1, bounces=4, look="AgX - Medium High Contrast", exposure=0.25)},
+    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(density_scale=0.11, albedo=(0.97, 0.76, 0.60), anisotropy=0.1, bounces=4, look="AgX - High Contrast", exposure=0.0)},
 }

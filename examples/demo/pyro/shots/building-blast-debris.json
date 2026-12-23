@@ -8,6 +8,8 @@
  "res": 192,
  "fps": 30,
  "duration": 5.0,
+ "body_collisions": 1,
+  "body_break": 6.0,
  "parcel_substeps": 2,
  "substeps": 2,
  "time_scale": 0.4,
@@ -508,8 +510,8 @@
    ]
   },
   {
-   "turbulence": 2.2,
-   "turb_scale": 0.9,
+   "turbulence": 3.6,
+   "turb_scale": 0.55,
    "fade": 0.5,
    "gravity": -0.6,
    "emitters": [
@@ -518,7 +520,7 @@
      "t": 0.45,
      "duration": 0.7,
      "count": 300000,
-     "jets": 90,
+     "jets": 70,
      "origin": [
       16.3,
       0.8,
@@ -530,16 +532,16 @@
       1.0,
       0.3
      ],
-     "spread": 0.3,
+     "spread": 0.4,
      "speed": [
       5,
       20
      ],
-     "jitter": 0.2,
+     "jitter": 0.45,
      "thickness": 0.05,
-     "along": 0.9,
+     "along": 0.35,
      "along_pow": 1.0,
-     "blob": 0.45,
+     "blob": 0.5,
      "drag": 0.27,
      "life": [
       2.0,

@@ -13,6 +13,7 @@ from mathutils import Quaternion, Vector
 
 from scene_common import *  # noqa: F401,F403
 from scene_common import _clump_mesh
+from cat_c import merge_static
 
 
 # ── demo_pyro の Lagrange 出力 (液滴・剛体・布) ─────────────
@@ -62,6 +63,47 @@ def parcel_volume(shot, group, look):
         o.location = (cell * 0.5,) * 3
         vol.grids.load()
         state["obj"] = o
+
+    return update
+
+
+def height_tint(shot, look, low, high, z0, z1, ramp=(1.2, 3.0)):
+    """流体の煙の散乱色を高さで変える (低い所は土砂を含んだ暗い柱、上の傘は白い水蒸気と塵)。
+    ramp [s] の間に効かせ始める。--look '{"height_tint": 0}' で切る。戻り値は per_time の hook。"""
+    main = sys.modules["__main__"]
+    if not shot["look"].get("height_tint", 1):
+        return lambda t: None
+    original = main.volume_material
+    state = {}
+    z0, z1 = shot["look"].get("tint_z", (z0, z1))
+
+    def make(lk):
+        m = original(lk)
+        if lk.get("height_tint_target"):
+            nt = m.node_tree
+            pv = next(n for n in nt.nodes if n.type == "PRINCIPLED_VOLUME")
+            geo = nt.nodes.new("ShaderNodeNewGeometry")
+            sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+            nt.links.new(geo.outputs["Position"], sep.inputs[0])
+            mr = nt.nodes.new("ShaderNodeMapRange")
+            mr.inputs["From Min"].default_value = z0
+            mr.inputs["From Max"].default_value = z1
+            nt.links.new(sep.outputs["Z"], mr.inputs["Value"])
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            nt.links.new(mr.outputs["Result"], mix.inputs["Factor"])
+            mix.inputs["B"].default_value = (*high, 1)
+            nt.links.new(mix.outputs["Result"], pv.inputs["Color"])
+            state["a"] = mix.inputs["A"]
+        return m
+
+    main.volume_material = make
+    look["height_tint_target"] = True
+
+    def update(t):
+        if "a" in state:
+            u = min(1.0, max(0.0, (t - ramp[0]) / (ramp[1] - ramp[0])))
+            state["a"].default_value = (*[h + (l - h) * u for l, h in zip(low, high)], 1)
 
     return update
 
@@ -263,8 +305,10 @@ def bakerrisk(shot):
     for x in (sx - 1.0, sx + 1.0):
         cylinder((x, 0, sz), (x, 0.35, sz), 0.045, steel, seg=8)
         sphere((x, 0.07, sz), 0.08, ink, sub=2)
+    merge_background(shot)
+    water = parcel_volume(shot, 0, dict(density_scale=0.2, albedo=(0.995, 0.998, 1.0), anisotropy=0.0, density_cut=0.02))
     cloth = cloth_object(shot, sheet_material((0.72, 0.84, 1.0), translucency=0.06, rough=0.25))
-    return hooks(shot, per_frame=(cloth,), per_time=(camera_shake(0.08, 0.006, 4.0),))
+    return hooks(shot, per_frame=(cloth, water), per_time=(camera_shake(0.08, 0.006, 4.0),))
 
 
 def pine(x, z, h, rng, needle, trunk):
@@ -277,6 +321,12 @@ def pine(x, z, h, rng, needle, trunk):
         o.location = B((x + rng.uniform(-1, 1) * h * 0.04, h * (0.52 + 0.46 * u), z + rng.uniform(-1, 1) * h * 0.04))
         o.scale = (r, r, r * 0.7)
         o.rotation_euler.z = rng.uniform(0, 6.28)
+
+
+def merge_background(shot):
+    """木や小石などの静止物をマテリアルごとに結合する (--look '{"merge_static": 0}' で切る)。フレームごとに作る物より先に呼ぶ。"""
+    if shot["look"].get("merge_static", 1):
+        merge_static([o for o in bpy.context.scene.collection.objects if o.modifiers])
 
 
 def woodworks(shot):
@@ -309,14 +359,16 @@ def woodworks(shot):
         box((34.3 + dx, 1.5, 22.05), (0.14, 3.0, 0.1), conc)
     for _ in range(14):
         box((rng.uniform(-3, 6), 0.3, rng.uniform(8, 16)), (rng.uniform(0.8, 2.5), rng.uniform(0.3, 0.7), 0.8), clt, rot_y=rng.uniform(-0.4, 0.4))
-    stem = parcel_volume(shot, 0, dict(density_scale=2.4, albedo=(0.11, 0.105, 0.1), anisotropy=0.2, density_cut=0.04))
-    dust = parcel_volume(shot, 1, dict(density_scale=1.0, albedo=(0.80, 0.73, 0.62), anisotropy=0.2, bounces=3, density_cut=0.04))
+    tint = height_tint(shot, shot["look"], (0.3, 0.29, 0.27), (0.97, 0.96, 0.94), 4.0, 11.0)
+    stem = parcel_volume(shot, 0, dict(height_tint_target=False, density_scale=0.9, albedo=(0.17, 0.16, 0.15), anisotropy=0.2, density_cut=0.04))
+    dust = parcel_volume(shot, 1, dict(height_tint_target=False, density_scale=1.0, albedo=(0.80, 0.73, 0.62), anisotropy=0.2, bounces=3, density_cut=0.04))
+    merge_background(shot)
     flash = point_light((15, 4.0, 20), 0.0, (1.0, 0.55, 0.2), radius=3.0)
 
     def light(t):
         flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / 0.35)
 
-    return hooks(shot, per_frame=(stem, dust), per_time=(light, camera_pullback(1.4, 3.6, 36.5, 0.045), camera_shake(0.1, 0.007, 3.0, shot_tilt=True)))
+    return hooks(shot, per_frame=(stem, dust), per_time=(light, tint, camera_pullback(1.4, 3.6, 36.5, 0.045), camera_shake(0.1, 0.007, 3.0, shot_tilt=True)))
 
 
 def sea(size=60000.0):
@@ -476,6 +528,7 @@ def blast(shot):
     })
     grey = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.30, 0.29, 0.255), anisotropy=0.25, bounces=2, density_cut=0.02))
     white = parcel_volume(shot, 1, dict(density_scale=3.0, albedo=(0.85, 0.85, 0.83), anisotropy=0.2, bounces=4, density_cut=0.02))
+    merge_background(shot)
     fire = point_light((11, 3.0, 12.0), 0.0, (1.0, 0.42, 0.1), radius=2.0)
     inner = point_light((7.0, 1.6, 8.6), 0.0, (1.0, 0.5, 0.15), radius=0.4)
 
@@ -487,8 +540,8 @@ def blast(shot):
 
 
 SHOTS = {
-    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.82, 0.74, 0.66), bounces=2, step_scale=1.8, flame_power=2.0, emission=0.8, emission_start=540, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=2.4, density_cut=0.08, bounces=3, step_scale=1.8, albedo=(0.92, 0.90, 0.88), emission=4.0, emission_start=560, flame_emission=1.0, temp_bias=950, emission_tint=(1.0, 0.82, 0.48), view="Standard", exposure=-0.2, glare=0.15)},
+    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.82, 0.74, 0.66), bounces=2, step_scale=1.8, flame_power=2.0, emission=0.8, emission_start=720, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
+    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.3, density_cut=0.1, tint_z=(3.0, 9.0), bounces=3, step_scale=1.8, albedo=(0.92, 0.90, 0.88), emission=2.8, emission_start=700, flame_emission=0.5, temp_bias=950, emission_tint=(1.0, 0.82, 0.48), view="Standard", exposure=-0.3, glare=0.15)},
     "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, step_scale=1.5, view="Standard", glare=0.1, exposure=0.0)},
     "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=14, flame_emission=2.2, temp_bias=850, bounces=2, step_scale=1.8, view="Standard", glare=0.3)},
 }

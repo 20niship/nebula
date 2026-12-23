@@ -10,10 +10,10 @@
   "camera": {"position": [650, 14, 1900], "target": [650, 106, 300], "vfov": 26.5, "resolution": [800, 600]},
   "parcels": [
     {
-      "turbulence": 16, "turb_scale": 24, "fade": 0.25,
+      "turbulence": 32, "turb_scale": 55, "fade": 0.25,
       "emitters": [
-        {"type": "dome", "t": 0.0, "duration": 0.25, "count": 3200000, "jets": 5000, "origin": [650, 0, 360], "origin_size": [480, 0, 0], "radial_pow": 0.68, "falloff": 2.1, "speed": [16, 315], "radial_speed": 26, "jitter": 0.14, "thickness": 0.055, "along": 0.92, "along_pow": 1.0, "blob": 7.0, "drag": 0.0043, "life": [12, 18], "weight": 1.0},
-        {"type": "jet", "t": 0.25, "duration": 0.6, "count": 90000, "jets": 45, "origin": [650, 40, 360], "origin_size": [35, 10, 35], "dir": [0, 1, 0], "spread": 0.12, "speed": [260, 350], "jitter": 0.08, "thickness": 0.02, "along": 0.8, "along_pow": 1.0, "blob": 2.0, "drag": 0.0045, "life": [9, 14], "weight": 0.7},
+        {"type": "dome", "t": 0.0, "duration": 0.25, "count": 3200000, "jets": 22000, "origin": [650, 0, 360], "origin_size": [480, 0, 0], "radial_pow": 0.68, "falloff": 2.0, "profile_pow": 1.7, "speed": [16, 208], "radial_speed": 26, "jitter": 0.14, "thickness": 0.085, "along": 0.92, "along_pow": 1.0, "blob": 7.0, "drag": 0.0043, "life": [12, 18], "weight": 1.0},
+        {"type": "jet", "t": 0.25, "duration": 0.6, "count": 40000, "jets": 60, "origin": [650, 40, 360], "origin_size": [35, 10, 35], "dir": [0, 1, 0], "spread": 0.12, "speed": [155, 212], "jitter": 0.08, "thickness": 0.02, "along": 0.8, "along_pow": 1.0, "blob": 2.0, "drag": 0.0045, "life": [9, 14], "weight": 0.7},
         {"type": "ring", "t": 0.6, "duration": 3.0, "count": 500000, "jets": 700, "origin": [650, 1, 360], "origin_size": [200, 20, 200], "speed": [30, 120], "up": 0.14, "thickness": 0.06, "along": 0.9, "blob": 8, "drag": 0.012, "life": [10, 14], "weight": 0.8}
       ]
     }

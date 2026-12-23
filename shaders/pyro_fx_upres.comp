@@ -102,7 +102,9 @@ void main() {
         for (int j = 0; j < 3; j++) {
             // 高解像度場にまだ無い (発生直後の) 物は直ちに写す。炎は寿命が短いので速く追従させる
             float k = L[j] < 0.3 * C[j] ? 1.0 : (j == 2 ? max(base, 0.6) : base);
-            v[j] = C[j] >= L[j] ? v[j] + (C[j] - L[j]) * k : v[j] * mix(1.0, C[j] / max(L[j], eps[j]), k);
+            // 温度は比で合わせる (足し算だと表面の冷えた外殻まで一様に温め直されて明暗が消える)
+            bool ratio = C[j] < L[j] || (j == 1 && L[j] > 30.0);
+            v[j] = ratio ? v[j] * mix(1.0, min(C[j] / max(L[j], eps[j]), 3.0), k) : v[j] + (C[j] - L[j]) * k;
         }
         v = max(v, vec3(0.0));
         writeFloat(pc.densA, id, v.x); writeFloat(pc.tempA, id, v.y); writeFloat(pc.flameA, id, v.z);

@@ -4,7 +4,10 @@
 
 // Phase 4 PBF: λ_i から位置補正 ΔP_i を計算しpredPに加算(人工圧力s_corrでTensile Instability抑制; pc.stretchCompliance=ρ_0, pc.cellSize=h)
 
-layout(local_size_x = 256) in;
+#ifndef NBR_WG
+#define NBR_WG 256
+#endif
+layout(local_size_x = NBR_WG) in;
 
 // Akinci et al. 2013 "Versatile Surface Tension and Adhesion for SPH Fluids" の
 // cohesion カーネル C(r)。0<r<=h でのみ非ゼロ、r=h/2 付近にピークを持つ短距離引力。

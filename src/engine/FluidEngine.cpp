@@ -61,7 +61,7 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   pc_.densityIdx    = attrBuf_.addAttribute("density", sizeof(float), totalCap);
   pc_.lambdaPbfIdx  = attrBuf_.addAttribute("lambdaPbf", sizeof(float), totalCap);
   pc_.omegaIdx      = attrBuf_.addAttribute("omega", vec4ElemSizeVel, totalCap);
-  pc_.nbrListIdx    = attrBuf_.addAttribute("nbrList", sizeof(uint32_t) * kMaxNeighbors, totalCap); // issue #87 perf実験
+  pc_.nbrListIdx    = attrBuf_.addAttribute("nbrList", sizeof(uint32_t) * cfg_.maxNeighbors, totalCap); // issue #87 perf実験
   pc_.predPSortedIdx     = attrBuf_.addAttribute("predPSorted", vec4ElemSize, totalCap); // issue #87 perf実験
   pc_.densitySortedIdx   = attrBuf_.addAttribute("densitySorted", sizeof(float), totalCap);
   pc_.lambdaPbfSortedIdx = attrBuf_.addAttribute("lambdaPbfSorted", sizeof(float), totalCap);
@@ -109,6 +109,7 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   extraForceDefines_.emplace_back("LIMIT_VEL", cfg_.limitVel ? "1" : "0");
   extraForceDefines_.emplace_back("LIMIT_VEL_CFL", std::to_string(cfg_.limitVelCfl));
 
+  if(cfg_.maxNeighbors == 0 || cfg_.maxNeighbors > 255) throw std::invalid_argument("FluidConfig::maxNeighbors must be in 1..255");
   initForces();
 
   // Morton 定数はドメインごとに異なるため静的 SPV に焼けず、実行時コンパイルで #define 注入する。
@@ -126,9 +127,10 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   } else if(cfg_.halfVec4Vel) {
     mortonDefines.emplace_back("HALF_VEC4_V", "1");
   }
-  mortonDefines.emplace_back("MAX_NBR", std::to_string(kMaxNeighbors) + "u"); // issue #87 perf実験
+  mortonDefines.emplace_back("MAX_NBR", std::to_string(cfg_.maxNeighbors) + "u"); // issue #87 perf実験
   // ソート済みバッファ共有shaderをFluidEngine以外(PBFHarness等)が呼ぶとbindless index 0を破壊するため、FluidEngineのみ注入
   mortonDefines.emplace_back("NBR_SORTED_BUFFERS", "1");
+  mortonDefines.emplace_back("NBR_WG", std::to_string(kScanWG));
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
@@ -600,12 +602,12 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
       {
         ZoneScopedN("PbfDensity");
         // 初回のみ27セル走査してnbrListを作り、2回目以降はそのリストを再利用する。dispatchはソート済みスロット順(有効スロット総数)
-        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatch(cmd, ds, pc, nBoundary + nFluid_); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
+        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (nBoundary + nFluid_ + kScanWG - 1) / kScanWG); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
       }
       computeBarrier(cmd);
       {
         ZoneScopedN("PbfDeltaP");
-        kPbfDeltaP_.dispatch(cmd, ds, pc, nBoundary + nFluid_); stamp(cmd, "PbfDeltaP");
+        kPbfDeltaP_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (nBoundary + nFluid_ + kScanWG - 1) / kScanWG); stamp(cmd, "PbfDeltaP");
       }
       computeBarrier(cmd);
     }
@@ -634,7 +636,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     // ⑧ XSPH 粘性 (1 回のみ; 境界粒子は typeFlag チェックで除外)
     {
       ZoneScopedN("PbfViscosity");
-      if(viscosityC > 0.0f) kPbfViscosity_.dispatch(cmd, ds, pc, nBoundary + nFluid_), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
+      if(viscosityC > 0.0f) kPbfViscosity_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (nBoundary + nFluid_ + kScanWG - 1) / kScanWG), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
     }
 
     // ⑨ 吸収パス（pc.absorberCount==0 のとき完全スキップ）

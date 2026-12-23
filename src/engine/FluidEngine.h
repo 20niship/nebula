@@ -32,6 +32,11 @@ struct FluidConfig {
 
   // コライダー(境界粒子)がある時の速度制限 (predict_sdf.comp の LIMIT_VEL / LIMIT_VEL_CFL マクロ)。
   // 1 substep の移動量を limitVelCfl * cellSize に制限し、高速粒子の境界すり抜けを防ぐ。
+  // 近傍リスト (density が書き delta_p が読む) の 1 粒子あたりの上限 (<= 255)。上限を超えた近傍は delta_p から落ち、
+  // density 2 回目以降は 27 セル走査に戻る。粒子間隔 d に対して cellSize/d = 3 の密な流体は近傍が 110〜130 個あるので
+  // 既定 (96) では溢れ、160 にすると 2〜3 倍速くなり delta_p も全近傍を使う (結果は変わる)。メモリは 粒子数 × この値 × 4 B。
+  uint32_t maxNeighbors = 96;
+
   bool limitVel      = true;
   float limitVelCfl = 0.4f;
 
@@ -196,7 +201,7 @@ private:
   void growFluidCapacity(uint32_t minRequired);
 
   // 近傍リストキャッシュ (issue #87 perf実験): 48だと高密度シーン(TC13, h=2*spacing)で近傍が切り捨てられ発散するため96
-  static constexpr uint32_t kMaxNeighbors = 96;
+  static constexpr uint32_t kScanWG = 32; // 近傍走査シェーダーの local_size_x
   // lifeIdx_ は廃止: 寿命はv.w(velIdx)に格納 (task2: バッファ統合)
   uint32_t emitterIdxIdx_ = 0; // 放出元エミッタindex (uint × N)
   bool lifetimeEnabled_   = false; // lifetime>0のEmitterが登録されたら有効(lifetimeパスを実行)

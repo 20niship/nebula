@@ -271,7 +271,7 @@ struct Body {
   glm::quat q{1, 0, 0, 0};
   float mass, release;
   uint32_t kind;
-  bool live = false, asleep = false;
+  bool live = false, asleep = false, hidden = false; // hidden: release まで描かない (内部から飛び出す破片)
   glm::vec3 kickV, kickW; // release の瞬間に与える速度
 };
 
@@ -303,7 +303,7 @@ struct BodySystem {
       o.pos = p, o.half = s * 0.5f, o.mass = rho * s.x * s.y * s.z, o.release = release + rng.u(0, float(j.number("release_spread", 0))), o.kind = kind;
       o.q    = randomRot ? glm::normalize(glm::quat(rng.n(), rng.n(), rng.n(), rng.n())) : glm::quat(rot);
       o.vel  = glm::vec3(0.0f);
-      o.live = false;
+      o.live = false, o.hidden = j.number("hidden", 0) != 0;
       // 爆風の力積: J = I(r) * 受圧面積。薄い部材ほど速く飛ぶ
       glm::vec3 r     = p - bc;
       const float d   = std::max(0.7f, glm::length(r));
@@ -408,8 +408,10 @@ struct BodySystem {
 
   void write(const std::string& out, int frame) const {
     std::vector<float> rec;
-    for(const Body& o : b)
-      rec.insert(rec.end(), {o.pos.x, o.pos.y, o.pos.z, o.q.w, o.q.x, o.q.y, o.q.z, o.half.x * 2, o.half.y * 2, o.half.z * 2, float(o.kind)});
+    for(const Body& o : b) {
+      const glm::vec3 h = o.hidden && !o.live ? glm::vec3(0.0f) : o.half;
+      rec.insert(rec.end(), {o.pos.x, o.pos.y, o.pos.z, o.q.w, o.q.x, o.q.y, o.q.z, h.x * 2, h.y * 2, h.z * 2, float(o.kind)});
+    }
     char fn[512];
     std::snprintf(fn, sizeof(fn), "%s/bodies_%04d.bin", out.c_str(), frame);
     std::ofstream os(fn, std::ios::binary);

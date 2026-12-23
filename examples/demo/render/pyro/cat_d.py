@@ -449,12 +449,12 @@ def blast(shot):
         cylinder((5.2 - k * 0.27, 12.6 + k * 0.73, 6.5), (6.1 - k * 0.27 - 0.27, 13.3 + k * 0.73, 6.5), 0.04, steel, seg=4)
     person((20.3, 0.0, 13.0), color=(0.55, 0.57, 0.55), seed=4)
     bodies = body_objects(shot, {
-        0: mat((0.30, 0.17, 0.07), 0.8, noise=0.45, noise_scale=0.2),
+        0: mat((0.17, 0.105, 0.052), 0.85, noise=0.55, noise_scale=0.2),
         1: mat((0.035, 0.13, 0.13), 0.6, metal=0.3, noise=0.5, noise_scale=0.4),
         2: mat((0.05, 0.028, 0.015), 0.85, emit=(1.0, 0.3, 0.05), emit_strength=0.6, noise=0.5, noise_scale=0.2),
         3: mat((0.13, 0.12, 0.095), 0.95, noise=0.5, noise_scale=0.15),
     })
-    grey = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.20, 0.19, 0.165), anisotropy=0.25, bounces=2, density_cut=0.02))
+    grey = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.30, 0.29, 0.255), anisotropy=0.25, bounces=2, density_cut=0.02))
     white = parcel_volume(shot, 1, dict(density_scale=3.0, albedo=(0.85, 0.85, 0.83), anisotropy=0.2, bounces=4, density_cut=0.02))
     fire = point_light((11, 3.0, 12.0), 0.0, (1.0, 0.42, 0.1), radius=2.0)
     inner = point_light((7.0, 1.6, 8.6), 0.0, (1.0, 0.5, 0.15), radius=0.4)

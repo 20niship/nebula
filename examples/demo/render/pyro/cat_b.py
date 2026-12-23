@@ -5,6 +5,7 @@ import random
 import bmesh
 import bpy
 from mathutils import Vector
+from cat_c import merge_static
 from scene_common import *  # noqa: F401,F403
 
 FIRE = dict(view="Standard", density_scale=6, albedo=(0.12, 0.11, 0.1), emission=12, flame_emission=4.0,
@@ -243,6 +244,7 @@ def arff(shot):
     prism([cam.at(px, py, 29.8) for px, py in ((1135, 388), (1330, 385), (1330, 405), (1150, 404))], 2.5, mat((0.08, 0.09, 0.1), 0.6))
     for px in (1170, 1230, 1300):
         engine(cam.at(px, 425, 29.5), 0.42, steel, dark)
+    static_merge(shot)
 
 
 def cushion(center, size, material, rot_y=0.0, puff=0.3):
@@ -328,6 +330,7 @@ def room(shot):
     cylinder((5.05, 1.6, 1.05), (5.05, 1.85, 1.05), 0.13, mat((0.45, 0.35, 0.22), 0.8), r1=0.07, caps=False)
     for _ in range(90):  # 床に落ちた燃えかす
         sphere((rng.uniform(3.6, 5.2), 0.02, rng.uniform(1.4, 3.6)), rng.uniform(0.008, 0.03), mat((0.02, 0.012, 0.008), 1.0, noise=0), sub=1)
+    static_merge(shot)
 
 
 def straw_clump(seed, color, blades, spread, curl):
@@ -440,6 +443,12 @@ def oak(pos, height, seed, detail=True):
         o.rotation_euler = (rng.random() * 0.6, rng.random() * 0.6, rng.random() * 6.28)
 
 
+def static_merge(shot, animated=()):
+    """静止メッシュをマテリアルごとに結合し、フレームごとの BVH 再構築を減らす (--look '{"merge_static": 0}' で切る)。"""
+    if shot["look"].get("merge_static", 1):
+        merge_static(animated)
+
+
 def seg_dist(x, z, line):
     best = (1e9, 0.0)
     for i in range(len(line) - 1):
@@ -533,6 +542,8 @@ def usfs(shot):
     def ignite(u):  # shot の着火時刻 (46 個の火源の 20 番目までは開始時に着火済み) と同じ式
         return (u * 45 - 20) * 0.2
 
+    static_merge(shot, [worker] + [o for o, _ in marks] + [o for o, _, _ in burnt])
+
     def hook(t):
         for o, u in marks:
             o.hide_render = t < ignite(u)
@@ -622,6 +633,7 @@ def whirl(shot):
     for i in range(60):
         x, _, z = cam.at(-150 + i * 27, 450, 80)
         broadleaf((x, 0, z), rng.uniform(4, 6.5), 5.0, color=(0.03, 0.06, 0.02), seed=i + 100, trunk=False)
+    static_merge(shot)
 
 
 SHOTS = {

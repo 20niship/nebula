@@ -47,6 +47,7 @@ LOOK = dict(
     look="AgX - Medium High Contrast",
     glare=0.6,
     glare_threshold=1.5,
+    hot_clear=0.0,  # 高温部で煤の吸収を弱める割合 (炎の中の煤は燃え尽きるため。0 なら密度そのまま)
     density_cut=0.01,  # これ未満の薄い霧は描かない
     emission_mask=0.0,  # >0 なら密度がこれ未満の所の黒体発光を弱める (成層の重力波で温度偏差だけがある澄んだ空気を光らせない)
     bounces=0,  # 体積の多重散乱回数の下限 (白い煙・粉塵は増やすと明るく柔らかくなる)
@@ -154,7 +155,16 @@ def volume_material(look):
     dens, temp, flame = attr("density"), attr("temperature"), attr("flame")
     pv = N("ShaderNodeVolumePrincipled")
     pv.inputs["Density Attribute"].default_value = ""
-    L(math_("MULTIPLY", dens, look["density_scale"]), pv.inputs["Density"])
+    sigma = math_("MULTIPLY", dens, look["density_scale"])
+    if look["hot_clear"] > 0:
+        mc = N("ShaderNodeMapRange")
+        mc.inputs["From Min"].default_value = 500.0
+        mc.inputs["From Max"].default_value = 1200.0
+        mc.inputs["To Min"].default_value = 1.0
+        mc.inputs["To Max"].default_value = 1.0 - look["hot_clear"]
+        L(temp, mc.inputs["Value"])
+        sigma = math_("MULTIPLY", sigma, mc.outputs["Result"])
+    L(sigma, pv.inputs["Density"])
     pv.inputs["Color"].default_value = (*look["albedo"], 1)
     pv.inputs["Anisotropy"].default_value = look["anisotropy"]
     pv.inputs["Temperature Attribute"].default_value = ""

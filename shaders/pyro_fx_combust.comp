@@ -29,13 +29,17 @@ void main() {
                 // 非予混合燃焼の簡易モデル: 反応は燃料と空気が混ざる界面 (燃料の勾配が大きい所) で進み、
                 // 燃料過多の塊の内部は酸素が足りず燃え残る (スカラー散逸率に比例する flamelet 近似)。
                 // 炎が薄い面と舌状の筋になり、塊ごと光らなくなる。
-                uvec3 c = uvec3(id % pc.res.x, (id / pc.res.x) % pc.res.y, id / (pc.res.x * pc.res.y));
-                uint sy = pc.res.x, sz = pc.res.x * pc.res.y;
-                vec3 g = vec3((c.x + 1u < pc.res.x ? readFloat(pc.fuelIdx, id + 1u) : 0.0) - (c.x > 0u ? readFloat(pc.fuelIdx, id - 1u) : 0.0),
-                              (c.y + 1u < pc.res.y ? readFloat(pc.fuelIdx, id + sy) : 0.0) - (c.y > 0u ? readFloat(pc.fuelIdx, id - sy) : fuel),
-                              (c.z + 1u < pc.res.z ? readFloat(pc.fuelIdx, id + sz) : 0.0) - (c.z > 0u ? readFloat(pc.fuelIdx, id - sz) : 0.0));
-                float chi = 0.5 * length(g) / (fuel + 0.02); // セルあたりの相対勾配
-                rate *= mix(1.0, clamp(chi * chi * 12.0, 0.04, 2.0), pc.mixing);
+                // 2 セル離れた 6 近傍の中心差分を、近傍の最大値で正規化する。自セルの値を使うと
+                // 「燃料の少ないセルほど速く燃える」正帰還で格子スケールの斑点が出るので使わない。
+                ivec3 c = ivec3(id % pc.res.x, (id / pc.res.x) % pc.res.y, id / (pc.res.x * pc.res.y));
+                uvec3 res = pc.res.xyz;
+                uvec3 lo = uvec3(max(c - 2, ivec3(0))), hi = min(uvec3(c + 2), res - 1u), u = uvec3(c);
+                float xm = readFloat(pc.fuelIdx, CELL(uvec3(lo.x, u.y, u.z), res)), xp = readFloat(pc.fuelIdx, CELL(uvec3(hi.x, u.y, u.z), res));
+                float ym = readFloat(pc.fuelIdx, CELL(uvec3(u.x, lo.y, u.z), res)), yp = readFloat(pc.fuelIdx, CELL(uvec3(u.x, hi.y, u.z), res));
+                float zm = readFloat(pc.fuelIdx, CELL(uvec3(u.x, u.y, lo.z), res)), zp = readFloat(pc.fuelIdx, CELL(uvec3(u.x, u.y, hi.z), res));
+                float peak = max(max(max(xm, xp), max(ym, yp)), max(zm, zp));
+                float chi = length(vec3(xp - xm, yp - ym, zp - zm)) / (peak + 0.02);
+                rate *= mix(1.0, clamp(chi * chi * 3.0, 0.08, 2.0), pc.mixing);
             }
             float burn = fuel * (1.0 - exp(-rate * pc.dt));
             fuel -= burn;

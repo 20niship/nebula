@@ -39,14 +39,14 @@
   "dens_diss": 0.18,
   "dens_diss_core": 1.8,
   "soot_weight": 0.05,
-  "turbulence": 1.2,
-  "turb_scale": 1.6,
+  "turbulence": 1.1,
+  "turb_scale": 2.8,
   "vorticity": 4.5,
-  "buoyancy": 0.003,
+  "buoyancy": 0.0022,
   "strat_lapse": 35,
   "strat_height": 9,
   "upres": 2,
-  "upres_turb": 1.2
+  "upres_turb": 0.8
  },
  "sources": [
   {

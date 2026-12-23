@@ -104,7 +104,7 @@ def track(keys, t):
 def moab_site(shot):
     world((0.18, 0.31, 0.56), (0.42, 0.46, 0.48), strength=1.1, clouds=0.15)
     sun((-0.8, 0.45, 0.35), 5.0, color=(1.0, 0.9, 0.76))
-    box((0, -0.15, -300), (3000, 0.3, 1400), mat((0.095, 0.064, 0.018), 0.97, noise=0.6, noise_scale=7.0, bump=0))
+    box((0, -0.15, -300), (3000, 0.3, 1400), mat((0.11, 0.068, 0.012), 0.97, noise=0.6, noise_scale=7.0, bump=0))
     treeline(-260, -220, 260, 11, 420, depth=18)
     for k in range(5):
         box((-2 + k * 1.7, 0.25, 40 - k * 2), (0.5, 0.5, 0.5), mat((0.7, 0.7, 0.68), 0.7))
@@ -113,12 +113,17 @@ def moab_site(shot):
     flash = [haze_disc((cx, 2.5, cx + 3), 7.0, 5.0, (1.0, 0.9, 0.75), 0.025, 11.0, 5), haze_disc((cx, 9.0, cx + 3), 3.0, 11.0, (1.0, 0.82, 0.8), 0.016, 5.0, 6)]
     flash_light = point_light((cx, 3.0, cx), 0.0, (1.0, 0.85, 0.6), 3.0)
     view = bpy.context.scene.view_settings
+    ramp = next(n for n in bpy.context.scene.world.node_tree.nodes if n.type == "VALTORGB").color_ramp
+    blue = [tuple(e.color) for e in ramp.elements]
 
     def hook(t):
         k = max(0.0, 1.0 - t / 0.14)
         for o in flash:
             o.hide_render = k <= 0.0
         flash_light.data.energy = 2.5e4 * k + 6.0e3 * max(0.0, 1.0 - t / 1.2)
+        g = track([(0.0, 1.0), (1.2, 1.0), (2.6, 0.0)], t)[0]  # 初期のフィルムの色かぶり
+        for e, c in zip(ramp.elements, blue):
+            e.color = (c[0] * (1 + 0.15 * g), c[1] * (1 + 0.02 * g), c[2] * (1 - 0.42 * g), 1)
         view.exposure = track([(0.0, 0.55), (0.15, -0.35), (1.2, -0.45), (2.2, 0.0)], t)[0]
 
     return hook
@@ -150,7 +155,12 @@ def castle(shot):
         (15.5, (0.012, 0.006, 0.005), (0.0008, 0.0008, 0.0015), 0.7),
     ]
 
+    # 終盤の暗い空で傘と柱の内側に残る熱の照り返し (流体からは計算しない点光源の演出)
+    glows = [(point_light((24, 26, 26), 0.0, (1.0, 0.5, 0.18), 8.0), 45000.0), (point_light((22, 16, 26), 0.0, (1.0, 0.36, 0.1), 7.0), 3000.0)]
+
     def hook(t):
+        for li, energy in glows:
+            li.data.energy = energy * track([(0, 0.0), (8.0, 0.0), (13.0, 1.0)], t)[0]
         horizon, zenith, strength = track(sky, t)
         ramp.elements[0].color = (*horizon, 1)
         ramp.elements[1].color = (*[a * 0.6 + b * 0.4 for a, b in zip(horizon, zenith)], 1)
@@ -221,7 +231,7 @@ def petrol(shot):
 
     def hook(t):
         # 参考は閃光の後と燃え尽きた後に露出が落ちて煙が暗く写る
-        view.exposure = track([(0.0, 0.0), (0.06, -0.8), (0.3, -0.7), (0.45, 0.0), (0.8, 0.0), (1.15, -1.6)], t)[0]
+        view.exposure = track([(0.0, 0.0), (0.06, -0.8), (0.3, -0.7), (0.45, 0.0), (0.75, 0.0), (1.05, -2.3)], t)[0]
 
     return hook
 
@@ -229,10 +239,10 @@ def petrol(shot):
 SHOTS = {
     "embergen-gasoline-explosion": {"scene": embergen, "look": dict(FIREBALL, hot_clear=0.6, temp_bias=1100, emission=120, emission_start=260, emission_power=2.4, density_scale=45, albedo=(0.2, 0.19, 0.19))},
     "ground_explosion_refloop": {"scene": refloop, "look": dict(FIREBALL, hot_clear=0.65, density_scale=45, bounces=3, albedo=(0.8, 0.66, 0.52), glare=0.1, emission=30, temp_bias=1400, emission_start=300, emission_power=2.2, emission_tint=(1.0, 0.9, 0.8))},
-    "houdini-pyro-fireball": {"scene": houdini, "look": dict(FIREBALL, hot_clear=0.65, albedo=(0.34, 0.33, 0.32), emission=220, temp_bias=1900, emission_start=280, emission_power=2.0, density_scale=40, emission_tint=(1.0, 0.66, 0.55), glare=0.05)},
-    "moab-ground-fireball": {"scene": moab_site, "look": dict(FIREBALL, density_scale=3.4, bounces=4, albedo=(0.92, 0.90, 0.87), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.35, glare_threshold=1.2)},
-    "moab-dust-ring": {"scene": moab_site, "look": dict(FIREBALL, density_scale=3.2, bounces=4, albedo=(0.91, 0.88, 0.83), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.3)},
+    "houdini-pyro-fireball": {"scene": houdini, "look": dict(FIREBALL, hot_clear=0.65, albedo=(0.34, 0.33, 0.32), emission=220, temp_bias=1900, emission_start=280, emission_power=2.9, density_scale=40, emission_tint=(1.0, 0.66, 0.55), glare=0.05)},
+    "moab-ground-fireball": {"scene": moab_site, "look": dict(FIREBALL, density_scale=4.6, anisotropy=0.15, bounces=4, albedo=(0.92, 0.90, 0.87), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.35, glare_threshold=1.2)},
+    "moab-dust-ring": {"scene": moab_site, "look": dict(FIREBALL, density_scale=4.6, anisotropy=0.15, bounces=4, albedo=(0.91, 0.88, 0.83), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.3)},
     "castle-bravo-mushroom": {"scene": castle, "look": dict(FIREBALL, density_scale=2.0, bounces=4, albedo=(0.98, 0.95, 0.74), emission_mask=0.15, emission=0.7, flame_emission=0.3, temp_scale=0.9, temp_bias=2100, emission_start=60, emission_power=1.5, emission_tint=(1.0, 0.95, 0.55), glare=0.5)},
     "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, hot_clear=0.5, step_scale=1.5, density_scale=3.0, bounces=1, albedo=(0.52, 0.36, 0.27), emission=2.1, flame_emission=0.45, temp_bias=800, temp_scale=1.0, emission_start=180, emission_power=1.6, emission_tint=(1.0, 0.6, 0.36), glare=0.05)},
-    "slowmo-petrol-fireball": {"scene": petrol, "look": dict(FIREBALL, hot_clear=0.55, density_scale=30, albedo=(0.4, 0.4, 0.4), bounces=2, emission=40, flame_emission=2.0, temp_bias=950, emission_start=420, debris_color=(0.03, 0.025, 0.02))},
+    "slowmo-petrol-fireball": {"scene": petrol, "look": dict(FIREBALL, hot_clear=0.55, density_scale=30, albedo=(0.55, 0.56, 0.58), bounces=2, emission=40, flame_emission=2.0, temp_bias=950, emission_start=420, debris_color=(0.03, 0.025, 0.02))},
 }

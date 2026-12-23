@@ -42,7 +42,7 @@
   "turbulence": 7,
   "turb_scale": 0.6,
   "vorticity": 10,
-  "buoyancy": 0.0038,
+  "buoyancy": 0.0024,
   "upres": 2,
   "upres_turb": 1.0,
   "upres_shell": 1.2,

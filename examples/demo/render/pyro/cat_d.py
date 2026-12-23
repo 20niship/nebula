@@ -200,12 +200,12 @@ def bakerrisk(shot):
             cylinder(p, q, 0.035, cable, seg=5)
             p = q
     # 遠景の丘 (灌木に覆われた斜面)
-    hill = mat((0.035, 0.06, 0.02), 1.0, noise=0.7, noise_scale=1.6, bump=1.0)
+    hill = mat((0.065, 0.07, 0.03), 1.0, noise=0.7, noise_scale=1.6, bump=1.0)
     ridge(-70, 27, hill, x0=-160, x1=190, seed=3, step=3.0, depth=45)
     for _ in range(3600):
         x, u = rng.uniform(-55, 85), rng.random()
         # ridge の斜面 (手前の麓 z=-25 → 稜線 z=-70) に灌木を置く
-        tree((x, u * 20.0 - 0.5, -25.0 - u * 45.0), rng.uniform(1.0, 2.4), color=(0.03 + 0.03 * rng.random(), 0.065 + 0.03 * rng.random(), 0.018), seed=rng.randint(0, 40), trunk=False)
+        tree((x, u * 20.0 - 0.5, -25.0 - u * 45.0), rng.uniform(1.0, 2.4), color=(0.05 + 0.035 * rng.random(), 0.068 + 0.03 * rng.random(), 0.028), seed=rng.randint(0, 40), trunk=False)
     steel = mat((0.05, 0.04, 0.032), 0.55, metal=0.6, noise=0.5, noise_scale=0.3)
     rust = mat((0.085, 0.048, 0.028), 0.65, metal=0.5, noise=0.6, noise_scale=0.25)
     # 波板の囲い
@@ -467,8 +467,8 @@ def blast(shot):
 
 
 SHOTS = {
-    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.5, 0.22, 0.08), bounces=3, emission=0.5, emission_start=350, flame_emission=0.18, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.8, bounces=5, albedo=(0.92, 0.90, 0.88), emission=7, flame_emission=1.2, temp_bias=800, view="Standard", exposure=-0.1, glare=0.25)},
+    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.5, 0.22, 0.08), bounces=3, emission=0.8, emission_start=420, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
+    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.8, bounces=5, albedo=(0.92, 0.90, 0.88), emission=3.5, emission_start=520, flame_emission=0.7, temp_bias=650, view="Standard", exposure=-0.1, glare=0.25)},
     "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, view="Standard", glare=0.1, exposure=0.0)},
     "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=10, flame_emission=1.8, temp_bias=600, view="Standard", glare=0.3)},
 }

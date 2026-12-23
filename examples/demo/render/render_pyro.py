@@ -47,6 +47,8 @@ LOOK = dict(
     look="AgX - Medium High Contrast",
     glare=0.6,
     glare_threshold=1.5,
+    flame_sigma=0.0,  # >0: 炎を光学的に厚い煤として扱う (吸収係数 = flame_sigma * flame^flame_power [1/m]、発光 = 吸収係数 * 源関数)。手前の炎が奥を隠し、輝度は源関数で頭打ちになる
+    flame_radiance=1.0,  # flame_sigma>0 の時の源関数の輝度 (超過温度 1500K で)。温度の emission_power 乗
     hot_clear=0.0,  # 高温部で煤の吸収を弱める割合 (炎の中の煤は燃え尽きるため。0 なら密度そのまま)
     density_cut=0.01,  # これ未満の薄い霧は描かない
     emission_mask=0.0,  # >0 なら密度がこれ未満の所の黒体発光を弱める (成層の重力波で温度偏差だけがある澄んだ空気を光らせない)
@@ -188,6 +190,13 @@ def volume_material(look):
     hot = math_("MAXIMUM", math_("SUBTRACT", temp, look["emission_start"]), 0.0)
     hot = math_("POWER", math_("DIVIDE", hot, 1500.0 - look["emission_start"]), look["emission_power"])
     strength = math_("ADD", math_("MULTIPLY", hot, look["emission"]), math_("MULTIPLY", flame if look["flame_power"] == 1.0 else math_("POWER", flame, look["flame_power"]), look["flame_emission"]))
+    absorb = None
+    if look["flame_sigma"] > 0:  # 放射平衡 (Kirchhoff): 出る光 = 吸収係数 * 黒体の輝度
+        kf = math_("MULTIPLY", math_("POWER", flame, look["flame_power"]), look["flame_sigma"])
+        strength = math_("MULTIPLY", kf, math_("MULTIPLY", hot, look["flame_radiance"]))
+        absorb = N("ShaderNodeVolumeAbsorption")
+        absorb.inputs["Color"].default_value = (0, 0, 0, 1)
+        L(kf, absorb.inputs["Density"])
     if look["emission_mask"] > 0:
         strength = math_("MULTIPLY", strength, math_("MINIMUM", math_("DIVIDE", dens, look["emission_mask"]), 1.0))
     tint = N("ShaderNodeMix")
@@ -202,8 +211,14 @@ def volume_material(look):
     add = N("ShaderNodeAddShader")
     L(pv.outputs[0], add.inputs[0])
     L(em.outputs[0], add.inputs[1])
+    shader = add.outputs[0]
+    if absorb:
+        add2 = N("ShaderNodeAddShader")
+        L(shader, add2.inputs[0])
+        L(absorb.outputs[0], add2.inputs[1])
+        shader = add2.outputs[0]
     out = N("ShaderNodeOutputMaterial")
-    L(add.outputs[0], out.inputs["Volume"])
+    L(shader, out.inputs["Volume"])
     return m
 
 

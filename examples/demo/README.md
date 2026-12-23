@@ -161,6 +161,11 @@ ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx26
 | `--no-turbulence` / `--no-vorticity` / `--no-particles` | 乱流・渦度閉じ込め・粒子を切る |
 | `--velocity` + `render_pyro.py --motion-blur` | 速度場も書き出してモーションブラーをかける |
 | `--no-output` / `--report-residual` | 体積を書き出さない (速度計測) / 圧力残差と最大速度を表示 |
+| `--no-parcels` / `--no-bodies` / `--no-cloth` | 爆発試験 (カテゴリ D) の追加要素を切る。既定はすべて有効 (shot に指定があるときだけ動く) |
+
+追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`)、剛体の破片 (`bodies`)、XPBD の布 (`cloth`) を
+shot の JSON に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0}` でも切れる。
+液滴は計算と描画の両方が重いので、`"parcel_res"` (密度格子の解像度) と `"parcel_substeps"` (1 フレームの刻み数) で調整する。
 
 出力は shot ごとに `frame_%04d.pyv` (空でない 8^3 タイルだけを half float で保存)、`particles_%04d.bin`、`shot.json`、`stats.json` (ms/step・GPU バッファ・RAM・出力サイズ)。
 描画時間は `render_stats_<quality>.json` に残る。1 shot の出力は解像度とフレーム数により数百 MB から数 GB になる。
@@ -169,5 +174,5 @@ ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx26
 
 - 温度は環境温度からの超過 [K]。燃料の一次反応から発熱・煤・体積膨張 (圧力投影の発散源)・炎を同時に作り、T^4 則の放射冷却をかける。
 - 爆風は速度の直接指定に加えて、ソースの `expansion` (発散源 [1/s]) で膨張させる。
-- 非圧縮ソルバなので衝撃波・爆轟は解けない (ダストリングはリング状のソースで表現)。建物の崩落は障害物 SDF を縮め、粉塵はソースで与える (剛体の破壊計算はしない)。
+- 非圧縮ソルバなので衝撃波・爆轟は解けない (ダストリングはリング状のソースで表現)。建物の崩落は障害物 SDF を縮め、粉塵はソースで与える (部材の割れ方は解かない。飛ぶ破片は `bodies`)。
 - 参照した映像の時間軸に合わせるため、shot によって `time_scale` (出力 1 秒あたりのシミュレーション秒) を変えている。

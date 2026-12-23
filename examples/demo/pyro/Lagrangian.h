@@ -13,6 +13,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -21,6 +22,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 namespace lag {
 
@@ -35,12 +39,44 @@ inline glm::vec2 v2(const Json& j, glm::vec2 def) {
   return {float(j.arr[0].num), float(j.arr[1].num)};
 }
 
-inline void parallelFor(uint32_t n, const std::function<void(uint32_t, uint32_t, uint32_t)>& f, uint32_t nt = 8) {
-  nt = std::max(1u, std::min(nt, std::thread::hardware_concurrency()));
+/// 塊 (grain 個) を空いたスレッドから順に取る。f(begin, end, thread)。小さい仕事は呼び出し元で処理する
+inline void parallelFor(uint32_t n, const std::function<void(uint32_t, uint32_t, uint32_t)>& f, uint32_t grain = 4096) {
+  const uint32_t nt = std::min(std::max(1u, std::thread::hardware_concurrency()), (n + grain - 1) / grain);
+  if(nt <= 1) {
+    if(n) f(0, n, 0);
+    return;
+  }
+  std::atomic<uint32_t> next{0};
   std::vector<std::thread> th;
-  for(uint32_t i = 0; i < nt; i++) th.emplace_back([&, i] { f(uint32_t(uint64_t(n) * i / nt), uint32_t(uint64_t(n) * (i + 1) / nt), i); });
+  auto run = [&](uint32_t ti) {
+    for(uint32_t a = next.fetch_add(grain); a < n; a = next.fetch_add(grain)) f(a, std::min(n, a + grain), ti);
+  };
+  for(uint32_t i = 1; i < nt; i++) th.emplace_back(run, i);
+  run(0);
   for(auto& t : th) t.join();
 }
+
+#if defined(__x86_64__)
+__attribute__((target("avx,f16c"))) inline void packHalfF16C(const float* src, uint16_t* dst, size_t n) {
+  for(size_t i = 0; i + 8 <= n; i += 8) _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm256_cvtps_ph(_mm256_loadu_ps(src + i), _MM_FROUND_TO_NEAREST_INT));
+}
+#endif
+/// n は 8 の倍数
+inline void packHalf(const float* src, uint16_t* dst, size_t n) {
+#if defined(__x86_64__)
+  static const bool f16c = __builtin_cpu_supports("avx") && __builtin_cpu_supports("f16c");
+  if(f16c) return packHalfF16C(src, dst, n);
+#endif
+  for(size_t i = 0; i < n; i++) dst[i] = glm::packHalf1x16(src[i]);
+}
+
+/// 誤差 0.1% の sin (乱流の揺らぎ用。液滴 1 個につき毎ステップ 18 回呼ぶ)
+inline float fsin(float x) {
+  x -= 6.2831853f * std::floor(x * 0.15915494f + 0.5f);
+  const float y = 1.2732395f * x - 0.40528473f * x * std::abs(x);
+  return 0.225f * (y * std::abs(y) - y) + y;
+}
+inline float fcos(float x) { return fsin(x + 1.5707963f); }
 
 using Air = std::function<glm::vec3(const glm::vec3&)>;
 
@@ -64,7 +100,7 @@ inline glm::vec3 abcFlow(glm::vec3 p, float t) {
   float f = 1.0f, a = 1.0f;
   for(int o = 0; o < 3; o++) {
     const glm::vec3 q = p * f + glm::vec3(1.7f, 9.2f, 4.1f) * float(o) + t * 0.6f * f;
-    v += a * glm::vec3(std::sin(q.z) + std::cos(q.y), std::sin(q.x) + std::cos(q.z), std::sin(q.y) + std::cos(q.x));
+    v += a * glm::vec3(fsin(q.z) + fcos(q.y), fsin(q.x) + fcos(q.z), fsin(q.y) + fcos(q.x));
     f *= 2.13f, a *= 0.6f;
   }
   return v * 0.4f;
@@ -154,7 +190,8 @@ struct ParcelSystem {
       }
       j.delay = duration * rng.u();
     }
-    G.p.reserve(G.p.size() + count);
+    const size_t first = G.p.size();
+    G.p.resize(first + count);
     for(uint32_t i = 0; i < count; i++) {
       const Jet& j    = J[i % jets];
       const float u   = std::pow(rng.u(), alongPow); // 0 = 先端
@@ -167,7 +204,7 @@ struct ParcelSystem {
       p.weight = weight;
       p.born   = t + j.delay;
       p.life   = rng.u(life.x, life.y);
-      G.p.push_back(p);
+      G.p[first + i / jets + size_t(i % jets) * (count / jets) + std::min(i % jets, count % jets)] = p;
     }
   }
 
@@ -193,58 +230,91 @@ struct ParcelSystem {
     }
   }
 
-  /// 3 次元の密度に三重線形でスプラットし、疎な 8^3 タイルで書き出す
+  /// スレッドごとの疎な 8^3 タイル (毎フレーム使い回す)
+  struct Splat {
+    std::vector<int32_t> slot; // タイル番号 → vals の位置 (-1 = 未使用)
+    std::vector<uint32_t> used;
+    std::vector<float> vals;
+    float* tile(uint32_t ti) {
+      int32_t& s = slot[ti];
+      if(s < 0) {
+        s = int32_t(used.size());
+        used.push_back(ti);
+        if(vals.size() < used.size() * 512) vals.resize(used.size() * 512);
+        std::fill_n(vals.begin() + size_t(s) * 512, 512, 0.0f);
+      }
+      return vals.data() + size_t(s) * 512;
+    }
+  };
+  mutable std::vector<Splat> splats;
+
+  /// 密度格子に三重線形でスプラットし、疎な 8^3 タイルで書き出す
   void write(const std::string& out, int frame, float t) const {
-    const size_t NC = size_t(n.x) * n.y * n.z;
+    const glm::uvec3 nt  = n / 8u;
+    const uint32_t ntile = nt.x * nt.y * nt.z;
+    splats.resize(std::max(1u, std::thread::hardware_concurrency()));
     for(size_t gi = 0; gi < groups.size(); gi++) {
-      const Group& G      = groups[gi];
-      const uint32_t NT   = 6;
-      std::vector<std::vector<float>> acc(NT);
+      const Group& G = groups[gi];
+      for(Splat& S : splats) S.slot.assign(ntile, -1), S.used.clear();
       parallelFor(
         uint32_t(G.p.size()),
         [&](uint32_t a, uint32_t b, uint32_t ti) {
-          acc[ti].assign(NC, 0.0f);
-          float* d = acc[ti].data();
+          Splat& S = splats[ti];
           for(uint32_t i = a; i < b; i++) {
             const Parcel& p = G.p[i];
             const float age = t - p.born;
             if(age < 0.0f || age > p.life) continue;
-            const float fade = std::min(1.0f, (p.life - age) / std::max(1e-3f, G.fade * p.life));
-            const glm::vec3 q = p.pos / cell - 0.5f;
+            const float fade   = std::min(1.0f, (p.life - age) / std::max(1e-3f, G.fade * p.life)) * p.weight;
+            const glm::vec3 q  = p.pos / cell - 0.5f;
             const glm::ivec3 c = glm::ivec3(glm::floor(q));
             if(c.x < 0 || c.z < 0 || c.x + 1 >= int(n.x) || c.y + 1 >= int(n.y) || c.z + 1 >= int(n.z)) continue;
             const glm::vec3 f = q - glm::vec3(c);
-            for(int k = 0; k < 8; k++) {
-              const int x = c.x + (k & 1), y = std::max(0, c.y + ((k >> 1) & 1)), z = c.z + (k >> 2);
-              const float w = (k & 1 ? f.x : 1 - f.x) * ((k >> 1) & 1 ? f.y : 1 - f.y) * (k >> 2 ? f.z : 1 - f.z);
-              d[x + size_t(n.x) * (y + size_t(n.y) * z)] += w * p.weight * fade;
+            auto put          = [&](int x, int y, int z, float w) { S.tile(uint32_t(x >> 3) + nt.x * (uint32_t(y >> 3) + nt.y * uint32_t(z >> 3)))[(x & 7) + 8 * ((y & 7) + 8 * (z & 7))] += w * fade; };
+            const int y0      = std::max(0, c.y);
+            if((c.x & 7) != 7 && (y0 & 7) != 7 && (c.z & 7) != 7 && c.y >= 0) { // 8 近傍が同じタイル
+              float* d = S.tile(uint32_t(c.x >> 3) + nt.x * (uint32_t(c.y >> 3) + nt.y * uint32_t(c.z >> 3))) + (c.x & 7) + 8 * ((c.y & 7) + 8 * (c.z & 7));
+              const float a0 = (1 - f.y) * (1 - f.z) * fade, a1 = f.y * (1 - f.z) * fade, a2 = (1 - f.y) * f.z * fade, a3 = f.y * f.z * fade, x0 = 1 - f.x;
+              d[0] += x0 * a0, d[1] += f.x * a0, d[8] += x0 * a1, d[9] += f.x * a1, d[64] += x0 * a2, d[65] += f.x * a2, d[72] += x0 * a3, d[73] += f.x * a3;
+              continue;
             }
+            for(int k = 0; k < 8; k++)
+              put(c.x + (k & 1), std::max(0, c.y + ((k >> 1) & 1)), c.z + (k >> 2), (k & 1 ? f.x : 1 - f.x) * ((k >> 1) & 1 ? f.y : 1 - f.y) * (k >> 2 ? f.z : 1 - f.z));
           }
         },
-        NT);
-      std::vector<float>& d = acc[0];
-      if(d.empty()) d.assign(NC, 0.0f);
-      for(uint32_t k = 1; k < NT; k++)
-        if(!acc[k].empty())
-          for(size_t i = 0; i < NC; i++) d[i] += acc[k][i];
-      const glm::uvec3 nt = n / 8u;
-      std::vector<uint32_t> tiles;
-      std::vector<uint16_t> data;
-      for(uint32_t ti = 0; ti < nt.x * nt.y * nt.z; ti++) {
-        const glm::uvec3 o = glm::uvec3(ti % nt.x, (ti / nt.x) % nt.y, ti / (nt.x * nt.y)) * 8u;
-        float vals[512];
-        bool active = false;
-        for(uint32_t z = 0; z < 8; z++)
-          for(uint32_t y = 0; y < 8; y++)
-            for(uint32_t x = 0; x < 8; x++) {
-              const float v              = d[o.x + x + size_t(n.x) * (o.y + y + size_t(n.y) * (o.z + z))];
-              vals[x + 8 * (y + 8 * z)] = v;
-              active |= v > 2e-3f;
+        16384);
+      std::vector<uint32_t> cand;
+      std::vector<uint8_t> seen(ntile, 0);
+      for(const Splat& S : splats)
+        for(uint32_t ti : S.used) seen[ti] = 1;
+      for(uint32_t ti = 0; ti < ntile; ti++)
+        if(seen[ti]) cand.push_back(ti);
+      std::vector<uint16_t> half(cand.size() * 512);
+      std::vector<uint8_t> active(cand.size(), 0);
+      parallelFor(
+        uint32_t(cand.size()),
+        [&](uint32_t a, uint32_t b, uint32_t) {
+          for(uint32_t k = a; k < b; k++) {
+            float vals[512] = {};
+            for(const Splat& S : splats) {
+              const int32_t sl = S.slot[cand[k]];
+              if(sl < 0) continue;
+              const float* src = S.vals.data() + size_t(sl) * 512;
+              for(int i = 0; i < 512; i++) vals[i] += src[i];
             }
-        if(!active) continue;
-        tiles.push_back(ti);
-        for(float v : vals) data.push_back(glm::packHalf1x16(std::min(v, 6e4f)));
-      }
+            float mx = 0.0f;
+            for(float& v : vals) mx = std::max(mx, v), v = std::min(v, 6e4f);
+            if(mx <= 2e-3f) continue;
+            active[k] = 1;
+            packHalf(vals, half.data() + size_t(k) * 512, 512);
+          }
+        },
+        64);
+      std::vector<uint32_t> tiles;
+      for(size_t k = 0; k < cand.size(); k++)
+        if(active[k]) {
+          if(tiles.size() != k) std::copy_n(half.begin() + k * 512, 512, half.begin() + tiles.size() * 512);
+          tiles.push_back(cand[k]);
+        }
       char fn[512];
       std::snprintf(fn, sizeof(fn), "%s/parcels%zu_%04d.pyv", out.c_str(), gi, frame);
       std::ofstream os(fn, std::ios::binary);
@@ -256,7 +326,7 @@ struct ParcelSystem {
       os.write(reinterpret_cast<const char*>(&nc), 4);
       os.write(reinterpret_cast<const char*>(&cnt), 4);
       os.write(reinterpret_cast<const char*>(tiles.data()), std::streamsize(tiles.size() * 4));
-      os.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size() * 2));
+      os.write(reinterpret_cast<const char*>(half.data()), std::streamsize(tiles.size() * 1024));
     }
   }
 };
@@ -437,6 +507,10 @@ struct ClothSystem {
   std::vector<float> w, release, areaMass;
   std::vector<Con> cons;
   std::vector<Tri> tris;
+  struct Sheet {
+    uint32_t v0, v1, t0, t1, c0, c1;
+  };
+  std::vector<Sheet> sheets; // 布どうしは拘束を共有しないので、枚ごとに並列に解く
   glm::vec3 blast{0.0f};
   float pressure = 0.0f, tau = 0.1f, t0 = 0.0f;
   Rng rng;
@@ -449,7 +523,12 @@ struct ClothSystem {
     pressure       = float(bl.number("pressure", 0));
     tau            = float(bl.number("tau", 0.1));
     t0             = float(bl.number("t", 0));
-    for(const Json& c : shot["cloth"].arr) add(c);
+    for(const Json& c : shot["cloth"].arr) {
+      Sheet sh{uint32_t(x.size()), 0, uint32_t(tris.size()), 0, uint32_t(cons.size()), 0};
+      add(c);
+      sh.v1 = uint32_t(x.size()), sh.t1 = uint32_t(tris.size()), sh.c1 = uint32_t(cons.size());
+      sheets.push_back(sh);
+    }
   }
 
   void add(const Json& c) {
@@ -463,11 +542,17 @@ struct ClothSystem {
     const float kickSpin = float(c.number("kick_spin", 0));
     const glm::vec3 axis = glm::normalize(rng.ball() + glm::vec3(1e-3f));
     const glm::vec3 mid  = o + (U + V) * 0.5f;
-    const uint32_t base = uint32_t(x.size());
+    // bulge: 中央を膨らませた初期形状 (ガス圧で張った覆い)、wrinkle: 細かい皺
+    const glm::vec3 bulge = v3(c["bulge"]);
+    const float wrinkle   = float(c.number("wrinkle", 0));
+    const uint32_t base   = uint32_t(x.size());
     const float area    = glm::length(glm::cross(U, V)) / float((nu - 1) * (nv - 1));
     for(int j = 0; j < nv; j++)
       for(int i = 0; i < nu; i++) {
-        x.push_back(o + U * (float(i) / (nu - 1)) + V * (float(j) / (nv - 1)));
+        const float su = float(i) / (nu - 1), sv = float(j) / (nv - 1);
+        glm::vec3 p    = o + U * su + V * sv + bulge * (std::sin(3.14159265f * su) * std::sin(3.14159265f * sv));
+        if(wrinkle > 0.0f) p += abcFlow(p * 4.0f, 0.0f) * wrinkle;
+        x.push_back(p);
         v.push_back(glm::vec3(0.0f));
         kickV.push_back(kick + glm::cross(axis, x.back() - mid) * kickSpin + abcFlow(x.back() * 2.2f + axis * 7.0f, 0.0f) * float(c.number("kick_noise", 0)));
         w.push_back(1.0f / (density * area));
@@ -531,11 +616,21 @@ struct ClothSystem {
         if(release[i] < 1e8f) v[i] += kickV[i];
       kicked = true;
     }
+    prev.resize(x.size());
+    parallelFor(
+      uint32_t(sheets.size()),
+      [&](uint32_t a, uint32_t b, uint32_t) {
+        for(uint32_t k = a; k < b; k++) solve(sheets[k], t, h, sub, wind);
+      },
+      1);
+  }
+
+  void solve(const Sheet& sh, float t, float h, int sub, const std::vector<glm::vec3>& wind) {
     for(int s = 0; s < sub; s++) {
       const float tt = t + h * float(s);
       // 爆圧 (指数減衰) + 三角形ごとの法線方向の空気力と粘性抵抗
       const float dp = tt >= t0 ? pressure * std::exp(-(tt - t0) / tau) : 0.0f;
-      for(size_t i = 0; i < tris.size(); i++) {
+      for(size_t i = sh.t0; i < sh.t1; i++) {
         const Tri& tr = tris[i];
         if(cons[tr.con[0]].broken || cons[tr.con[1]].broken || cons[tr.con[2]].broken) continue;
         glm::vec3 nn   = glm::cross(x[tr.b] - x[tr.a], x[tr.c] - x[tr.a]);
@@ -558,13 +653,14 @@ struct ClothSystem {
           v[k] += dv;
         }
       }
-      prev = x;
-      for(size_t i = 0; i < x.size(); i++) {
+      std::copy(x.begin() + sh.v0, x.begin() + sh.v1, prev.begin() + sh.v0);
+      for(size_t i = sh.v0; i < sh.v1; i++) {
         if(tt < release[i]) continue;
         v[i].y -= 9.81f * h;
         x[i] += v[i] * h;
       }
-      for(Con& c : cons) {
+      for(size_t ci = sh.c0; ci < sh.c1; ci++) {
+        Con& c = cons[ci];
         if(c.broken) continue;
         const float wa = tt < release[c.a] ? 0.0f : w[c.a], wb = tt < release[c.b] ? 0.0f : w[c.b];
         if(wa + wb <= 0.0f) continue;
@@ -580,7 +676,7 @@ struct ClothSystem {
         x[c.a] += g * wa;
         x[c.b] -= g * wb;
       }
-      for(size_t i = 0; i < x.size(); i++) {
+      for(size_t i = sh.v0; i < sh.v1; i++) {
         if(tt < release[i]) continue;
         v[i] = (x[i] - prev[i]) / h;
         if(x[i].y < 0.02f) x[i].y = 0.02f, v[i] = glm::vec3(v[i].x * 0.9f, 0.0f, v[i].z * 0.9f);
@@ -607,17 +703,22 @@ struct System {
   ParcelSystem parcels;
   BodySystem bodies;
   ClothSystem cloth;
+  int parcelSubsteps = 0; // shot "parcel_substeps" (0 = 呼び出し側の刻み数)
 
-  void init(const Json& shot, glm::vec3 domain) {
-    parcels.init(shot, domain);
-    bodies.init(shot);
-    cloth.init(shot);
+  /// 重い追加要素は --no-parcels / --no-bodies / --no-cloth か shot "features": {"cloth": 0} で切れる
+  void init(const Json& shot, glm::vec3 domain, bool useParcels = true, bool useBodies = true, bool useCloth = true) {
+    const Json& f  = shot["features"];
+    parcelSubsteps = int(shot.number("parcel_substeps", 0));
+    if(useParcels && f.number("parcels", 1) != 0) parcels.init(shot, domain);
+    if(useBodies && f.number("bodies", 1) != 0) bodies.init(shot);
+    if(useCloth && f.number("cloth", 1) != 0) cloth.init(shot);
   }
   bool empty() const { return parcels.empty() && bodies.b.empty() && cloth.x.empty(); }
   void step(float t, float dt, int sub, const Air& air) {
-    const float h = dt / float(sub);
+    const int ps   = parcelSubsteps > 0 ? parcelSubsteps : sub;
+    const float hp = dt / float(ps), h = dt / float(sub);
+    for(int s = 0; s < ps; s++) parcels.step(t + hp * s, hp, air);
     for(int s = 0; s < sub; s++) {
-      parcels.step(t + h * s, h, air);
       bodies.step(t + h * s, h, air);
       cloth.step(t + h * s, h, air);
     }

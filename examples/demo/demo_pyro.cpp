@@ -49,6 +49,9 @@ struct Args : public argparse::Args {
   bool& no_vorticity     = flag("no-vorticity", "渦度閉じ込めを切る");
   bool& no_particles     = flag("no-particles", "破片・火花・水しぶきを切る");
   bool& no_output        = flag("no-output", "体積を書き出さない (速度計測用)");
+  bool& no_parcels       = flag("no-parcels", "液滴・土砂の塊 (shot の parcels) を切る");
+  bool& no_bodies        = flag("no-bodies", "剛体の破片 (shot の bodies) を切る");
+  bool& no_cloth         = flag("no-cloth", "XPBD の布 (shot の cloth) を切る");
   bool& velocity         = flag("velocity", "速度も書き出す (モーションブラー用)");
   bool& report_residual  = flag("report-residual", "最後に圧力ポアソン残差と発散の RMS を表示する");
 };
@@ -262,7 +265,12 @@ int main(int argc, char* argv[]) {
     fs::create_directories(out);
 
     lag::System lagr; // shot に parcels / bodies / cloth があるときだけ使う
-    lagr.init(shot, domain);
+    lagr.init(shot, domain, !args.no_parcels, !args.no_bodies, !args.no_cloth);
+    // 前回の実行の出力が残っていると、切った要素が描かれてしまう
+    for(const auto& e : fs::directory_iterator(out)) {
+      const std::string f = e.path().filename().string();
+      if(!args.no_output && (f.starts_with("parcels") || f.starts_with("bodies_") || f.starts_with("cloth_"))) fs::remove(e.path());
+    }
 
     const auto tStart = Clock::now();
     if(shot["sources"].arr.empty() && !lagr.empty()) { // 流体を解かない shot (液滴だけ): GPU を使わない
@@ -276,11 +284,15 @@ int main(int argc, char* argv[]) {
       used.obj["name"].type = Json::String, used.obj["name"].str = name;
       used.obj["frames"]   = num(frames);
       std::ofstream(out + "/shot.json") << used.dump() << "\n";
-      float t = 0.0f;
+      float t       = 0.0f;
+      double stepSec = 0.0, writeSec = 0.0;
       for(int frame = 0; frame < frames; frame++) {
+        const auto s0 = Clock::now();
         lagr.step(t, frameDt, substeps, {});
+        stepSec += std::chrono::duration<double>(Clock::now() - s0).count();
         t += frameDt;
         if(args.no_output) continue;
+        const auto w0 = Clock::now();
         lagr.write(out, frame, t);
         // 描画スクリプトはフレーム番号を frame_*.pyv で数えるので、空の体積を置く
         char fn[512];
@@ -293,14 +305,15 @@ int main(int argc, char* argv[]) {
         os.write(reinterpret_cast<const char*>(&t), 4);
         os.write(reinterpret_cast<const char*>(&nc), 4);
         os.write(reinterpret_cast<const char*>(&cnt), 4);
+        writeSec += std::chrono::duration<double>(Clock::now() - w0).count();
       }
       const double total = std::chrono::duration<double>(Clock::now() - tStart).count();
       struct rusage ru{};
       getrusage(RUSAGE_SELF, &ru);
       const glm::uvec3 g = lagr.parcels.n;
       char js[600];
-      std::snprintf(js, sizeof(js), "{\"shot\":\"%s\",\"grid\":[%u,%u,%u],\"frames\":%d,\"substeps\":%d,\"ms_per_step_median\":%.3f,\"sim_seconds\":%.3f,\"write_seconds\":0,\"total_seconds\":%.3f,\"gpu_buffer_mb\":0,\"ram_peak_mb\":%.1f}\n",
-                    name.c_str(), g.x, g.y, g.z, frames, substeps, total * 1e3 / (frames * substeps), total, total, ru.ru_maxrss / 1024.0);
+      std::snprintf(js, sizeof(js), "{\"shot\":\"%s\",\"grid\":[%u,%u,%u],\"frames\":%d,\"substeps\":%d,\"ms_per_step_median\":%.3f,\"sim_seconds\":%.3f,\"write_seconds\":%.3f,\"total_seconds\":%.3f,\"gpu_buffer_mb\":0,\"ram_peak_mb\":%.1f}\n",
+                    name.c_str(), g.x, g.y, g.z, frames, substeps, total * 1e3 / (frames * substeps), stepSec, writeSec, total, ru.ru_maxrss / 1024.0);
       std::ofstream(out + "/stats.json") << js;
       std::printf("%s", js);
       return 0;
@@ -636,7 +649,7 @@ int main(int argc, char* argv[]) {
       std::ofstream(out + "/shot.json") << used.dump() << "\n";
     }
 
-    double simSeconds = 0.0, particleSeconds = 0.0;
+    double simSeconds = 0.0, particleSeconds = 0.0, lagrStepSec = 0.0, lagrWriteSec = 0.0;
     float t = 0.0f;
     std::vector<double> stepMs;
     for(int frame = 0; frame < frames; frame++) {
@@ -674,6 +687,7 @@ int main(int argc, char* argv[]) {
         const float* vel = static_cast<float*>(stVel.ptr);
         if(!parts.empty())
           for(int s = 0; s < 4; s++) stepParticles(frameDt / 4.0f, vel);
+        const auto l0 = Clock::now();
         if(!lagr.empty())
           lagr.step(t - frameDt, frameDt, 8, [&](const glm::vec3& p) {
             const glm::ivec3 c = glm::ivec3(glm::floor(p / cell));
@@ -681,12 +695,15 @@ int main(int argc, char* argv[]) {
             const size_t id = size_t(engine.cellIndex(uint32_t(c.x), uint32_t(c.y), uint32_t(c.z))) * 4u;
             return glm::vec3(vel[id], vel[id + 1], vel[id + 2]);
           });
+        lagrStepSec += std::chrono::duration<double>(Clock::now() - l0).count();
         particleSeconds += std::chrono::duration<double>(Clock::now() - t0).count();
       }
       if(!args.no_output && frame % std::max(1, args.output_every) == 0) {
         writeFrame(frame, t);
         writeParticles(frame);
+        const auto w0 = Clock::now();
         lagr.write(out, frame, t);
+        lagrWriteSec += std::chrono::duration<double>(Clock::now() - w0).count();
       }
       if(frame % 20 == 0 || frame + 1 == frames) {
         std::printf("  frame %4d/%d t=%.2fs step=%.1fms\n", frame + 1, frames, t, stepMs.back());
@@ -746,10 +763,10 @@ int main(int argc, char* argv[]) {
     char js[1200];
     std::snprintf(js, sizeof(js),
                   "{\"shot\":\"%s\",\"grid\":[%u,%u,%u],\"cell\":%.5f,\"frames\":%d,\"substeps\":%d,\"steps\":%zu,\n"
-                  " \"ms_per_step_median\":%.3f,\"ms_per_step_mean\":%.3f,\"sim_seconds\":%.3f,\"write_seconds\":%.3f,\"sdf_seconds\":%.3f,\"particle_seconds\":%.3f,\"total_seconds\":%.3f,\n"
+                  " \"ms_per_step_median\":%.3f,\"ms_per_step_mean\":%.3f,\"sim_seconds\":%.3f,\"write_seconds\":%.3f,\"sdf_seconds\":%.3f,\"particle_seconds\":%.3f,\"lagr_step_seconds\":%.3f,\"lagr_write_seconds\":%.3f,\"total_seconds\":%.3f,\n"
                   " \"gpu_buffer_mb\":%.1f,\"ram_peak_mb\":%.1f,\"output_mb\":%.1f,\"maccormack\":%d,\"multigrid\":%d,\"pressure_residual\":%.5f,\"divergence_rms\":%.5f}\n",
                   name.c_str(), n.x, n.y, n.z, cell, frames, substeps, stepMs.size(), stepMs.empty() ? 0.0 : stepMs[stepMs.size() / 2], stepMs.empty() ? 0.0 : simSeconds * 1e3 / double(stepMs.size()), simSeconds, writeSeconds, sdfSeconds,
-                  particleSeconds, total, double(vmaStats.total.statistics.allocationBytes - stagingBytes) / 1048576.0, ru.ru_maxrss / 1024.0, bytesWritten / 1048576.0, int(fx.macCormack), int(fx.multigrid), residual, divRms);
+                  particleSeconds, lagrStepSec, lagrWriteSec, total, double(vmaStats.total.statistics.allocationBytes - stagingBytes) / 1048576.0, ru.ru_maxrss / 1024.0, bytesWritten / 1048576.0, int(fx.macCormack), int(fx.multigrid), residual, divRms);
     std::ofstream(out + "/stats.json") << js;
     std::printf("%s", js);
 

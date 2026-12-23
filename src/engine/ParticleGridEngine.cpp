@@ -257,9 +257,11 @@ uint32_t ParticleGridEngine::uploadColliderMeshSDF(const LocalMeshSDF& grid) {
 
 void ParticleGridEngine::uploadNewParticles_(const glm::vec4* pos, const glm::vec4* vel, uint32_t count, uint32_t first) {
   VkDeviceSize byteOff = VkDeviceSize(first) * sizeof(glm::vec4);
+  attrBuf_.beginBatch(); // P/v/追加の属性を 1 回の submit にまとめる
   attrBuf_.uploadAt("P", pos, VkDeviceSize(count) * sizeof(glm::vec4), byteOff, cmdPool_, queue_);
   attrBuf_.uploadAt("v", vel, VkDeviceSize(count) * sizeof(glm::vec4), byteOff, cmdPool_, queue_);
   initNewParticleExtras(first, count);
+  attrBuf_.endBatch(cmdPool_, queue_);
   // 最初にまとまった数の粒子が入ったとき、1 セルあたりの粒子数 (占有セルのみ) で P2G のタイルの大きさを決める。
   // 密 (>= 4 個/セル): 4 つ分のワークグループが同時に載る 1024、疎 (地形の上の薄い層など): タイルに収まらなくなるので 2040
   if(!tileDecided_ && count >= 4096u) {

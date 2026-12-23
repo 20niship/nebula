@@ -47,7 +47,10 @@
   "mixing": 0.7,
   "flame_decay": 12,
   "flame_gain": 8,
-  "maccormack": 0
+  "maccormack": 0,
+  "upres": 2,
+  "upres_turb": 1.6,
+  "upres_rate": 5
  },
  "sources": [
   {
@@ -203,7 +206,7 @@
    "t0": 3.0,
    "t1": 6.5,
    "fade_in": 1.0,
-   "fuel": 0.9,
+   "fuel": 1.5,
    "temperature": 150,
    "noise": 0.5,
    "breakup": 0.9,
@@ -225,7 +228,7 @@
    ],
    "t0": 5.6,
    "fade_in": 0.8,
-   "fuel": 2.6,
+   "fuel": 3.4,
    "temperature": 1100,
    "velocity": [
     0,
@@ -254,7 +257,7 @@
    ],
    "t0": 6.0,
    "fade_in": 0.8,
-   "fuel": 2.6,
+   "fuel": 3.4,
    "temperature": 1100,
    "velocity": [
     0,
@@ -283,7 +286,7 @@
    ],
    "t0": 6.6,
    "fade_in": 0.8,
-   "fuel": 2.5,
+   "fuel": 3.4,
    "temperature": 1100,
    "velocity": [
     0,
@@ -312,7 +315,7 @@
    ],
    "t0": 6.8,
    "fade_in": 0.8,
-   "fuel": 2.5,
+   "fuel": 3.4,
    "temperature": 1100,
    "velocity": [
     0,

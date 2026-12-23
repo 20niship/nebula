@@ -430,7 +430,7 @@ def oak(pos, height, seed, detail=True):
         p += Vector((rng.uniform(-0.04, 0.04), 0.14, rng.uniform(-0.04, 0.04))) * height
     for i in range(5):
         cylinder(pts[i], pts[i + 1], r * (1 - 0.13 * i), bark, r1=r * (1 - 0.13 * (i + 1)), seg=8, caps=False)
-    mesh = _leaves((0.20, 0.27, 0.09) if seed % 2 else (0.30, 0.34, 0.16), seed % 6)
+    mesh = _leaves((0.15, 0.17, 0.09) if seed % 2 else (0.30, 0.31, 0.21), seed % 6)
     for i in range(9 if detail else 6):
         base = Vector(pts[rng.randint(2, 5)])
         q = base + Vector((rng.uniform(-1, 1), rng.uniform(-0.15, 0.6), rng.uniform(-1, 1))) * height * 0.22
@@ -470,9 +470,9 @@ def usfs(shot):
     rng = random.Random(12)
     line = shot["fireline"]
     ground("drygrass")
-    pale = [straw_clump(i, (0.52, 0.43, 0.27), 70, 0.06, 0.6) for i in range(4)]
-    tan = [straw_clump(10 + i, (0.22, 0.155, 0.065), 90, 0.08, 0.8) for i in range(3)]
-    green = [straw_clump(20 + i, (0.075, 0.12, 0.03), 60, 0.07, 0.9) for i in range(2)]
+    pale = [straw_clump(i, (0.52, 0.42, 0.30), 70, 0.06, 0.6) for i in range(4)]
+    tan = [straw_clump(10 + i, (0.17, 0.12, 0.065), 90, 0.08, 0.8) for i in range(3)]
+    green = [straw_clump(20 + i, (0.055, 0.085, 0.028), 60, 0.07, 0.9) for i in range(2)]
     cx = shot["camera"]["position"][0]
     camz = shot["camera"]["position"][2]
     burnt = []
@@ -490,10 +490,16 @@ def usfs(shot):
             h *= 0.45
         elif d < 0.7 and z > 5.0:
             h *= 0.6
+        k = min(int(u * (len(line) - 1)), len(line) - 2)
+        a = u * (len(line) - 1) - k
+        if d < 1.8 and z > line[k][1] * (1 - a) + line[k + 1][1] * a:  # 火線の手前は低い青草で、炎が見える
+            h *= 0.45
+            if rng.random() < 0.55:
+                mesh = rng.choice(green)
         o = scatter(mesh, (x, 0, z), h, rng)
         if d < 0.5:
             burnt.append((o, u, h))
-    for _ in range(45):  # 手前の長い穂
+    for _ in range(16):  # 手前の長い穂
         scatter(rng.choice(pale), (cx + rng.uniform(-2.5, 3.0), 0, camz - rng.uniform(1.7, 3.0)), rng.uniform(0.65, 1.0), rng, tilt=0.5)
     # 燃え跡の黒化と熾 (火線に沿って時刻とともに広がる。流体計算とは独立の塗り分け)
     char = mat((0.008, 0.007, 0.006), 1.0, noise=0.8, noise_scale=0.05)
@@ -510,10 +516,17 @@ def usfs(shot):
         marks.append((o, u))
     for _ in range(140):  # 手前と隊員の前に立つ高い枯れ茎 (炎や脚を部分的に隠す)
         x, z = cx + rng.uniform(-3.0, 3.2), rng.uniform(3.5, camz - 2.2)
-        if seg_dist(x, z, line)[0] > 0.3:
+        if seg_dist(x, z, line)[0] > 0.3 and (z < 5.0 or rng.random() < 0.25):
             scatter(rng.choice(pale), (x, 0, z), rng.uniform(0.6, 0.95), rng, tilt=0.35)
-    for _ in range(55):  # 画面手前を横切る白っぽい長い茎
+    for _ in range(18):  # 画面手前を横切る白っぽい長い茎
         scatter(rng.choice(pale), (cx + rng.uniform(-2.2, 2.4), 0, camz - rng.uniform(1.5, 2.4)), rng.uniform(0.8, 1.15), rng, tilt=0.7)
+    stalk = mat((0.55, 0.52, 0.46), 0.8, noise=0.3, noise_scale=0.05, bump=0)
+    for _ in range(35):  # 手前で弧を描く灰白の長い茎
+        x, z = cx + rng.uniform(-2.4, 2.6), camz - rng.uniform(1.6, 3.6)
+        lean, h = rng.uniform(-0.7, 0.7), rng.uniform(0.45, 1.0)
+        p1 = (x + lean * 0.35, h * 0.75, z + rng.uniform(-0.15, 0.15))
+        cylinder((x, 0, z), p1, 0.004, stalk, r1=0.003, seg=4, caps=False)
+        cylinder(p1, (x + lean, h * rng.uniform(0.65, 0.95), p1[2]), 0.003, stalk, r1=0.0012, seg=4, caps=False)
     worker = firefighter(cam.ground(690, 470), 0.98)
     # 樹木: 手前左の太い幹、中景の疎林、奥の林
     big = mat((0.06, 0.048, 0.038), 0.95, noise=0.9, noise_scale=0.07, bump=1.0)
@@ -524,15 +537,22 @@ def usfs(shot):
         d = rng.uniform(7.0, 13.0)
         x, _, z = cam.at(px + rng.uniform(-30, 30), 250, d)
         oak((x, 0, z), rng.uniform(4.0, 6.0), i + 3)
+    trunk_bark = mat((0.032, 0.027, 0.022), 0.95, noise=0.9, noise_scale=0.08, bump=1.0)
+    for _ in range(38):  # 中景の細く曲がった幹
+        x, _, z = cam.at(rng.uniform(-100, 1380), 250, rng.uniform(8, 24))
+        r = rng.uniform(0.035, 0.085)
+        mid = (x + rng.uniform(-0.25, 0.25), rng.uniform(1.2, 2.0), z)
+        cylinder((x, 0, z), mid, r, trunk_bark, r1=r * 0.8, seg=8, caps=False)
+        cylinder(mid, (mid[0] + rng.uniform(-0.5, 0.5), mid[1] + rng.uniform(1.2, 2.2), z), r * 0.8, trunk_bark, r1=r * 0.35, seg=8, caps=False)
     for i in range(75):
         x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(14, 45))
         oak((x, 0, z), rng.uniform(4.0, 7.0), i + 40, detail=False)
     for i in range(80):
         x, _, z = cam.at(-250 + i * 22 + rng.uniform(-10, 10), 250, rng.uniform(55, 90))
-        broadleaf((x, rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.22, 0.27, 0.12), seed=i, trunk=False)
+        broadleaf((x, rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.20, 0.22, 0.14), seed=i, trunk=False)
     for _ in range(160):  # 低木と下枝の葉
         x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(9, 36))
-        o = link(bpy.data.objects.new("bush", _leaves((0.24, 0.26, 0.11), rng.randrange(6))))
+        o = link(bpy.data.objects.new("bush", _leaves((0.21, 0.21, 0.12), rng.randrange(6))))
         o.location = B((x, rng.uniform(0.1, 0.5), z))
         r = rng.uniform(0.25, 0.7)
         o.scale = (r, r, r * 0.7)
@@ -645,8 +665,9 @@ SHOTS = {
                                                          flame_radiance=7.0, emission_power=3.0, emission_start=150, temp_bias=700, emission=0.2,
                                                          emission_tint=(1.0, 0.95, 0.93), step_scale=2.0, glare=0.45, glare_threshold=1.2, view="AgX",
                                                          exposure=0.0, bounces=1)},
-    "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=1.0, albedo=(0.8, 0.79, 0.77), hot_clear=0.9, emission=0.2, emission_start=400,
-                                                            flame_emission=5.0, flame_power=1.4, temp_bias=550, glare=0.1, view="Standard", exposure=0.05)},
+    "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=1.0, albedo=(0.8, 0.79, 0.77), hot_clear=0.9, emission=0.1, emission_start=150,
+                                                            flame_sigma=9.0, flame_power=1.6, flame_radiance=9.0, emission_power=2.0, temp_bias=900,
+                                                            emission_tint=(1.0, 0.92, 0.85), step_scale=2.0, glare=0.15, view="Standard", exposure=0.0)},
     "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.5, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, flame_sigma=3.5, flame_power=3.0,
                                                         flame_radiance=4.5, emission_power=5.0, emission_start=200, temp_bias=180, emission_tint=(1.0, 0.92, 0.85),
                                                         step_scale=2.0, glare=0.08, view="Standard", exposure=-0.3)},

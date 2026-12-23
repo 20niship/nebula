@@ -57,7 +57,8 @@ struct SourcePC {
 };
 struct CombustPC {
   uint32_t densIdx, tempIdx, fuelIdx, flameIdx, expIdx, cells;
-  float dt, burnRate, ignitionK, heatK, maxTempK, sootYield, expansion, flameGain, flameDecay, pad;
+  float dt, burnRate, ignitionK, heatK, maxTempK, sootYield, expansion, flameGain, flameDecay, mixing;
+  glm::uvec4 res;
 };
 struct ForcePC {
   uint32_t velIdx, densIdx, tempIdx, flameIdx, noiseIdx, cells;
@@ -261,7 +262,7 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
 
   // ② 燃焼
   if(fx.burnRate > 0.0f) {
-    CombustPC p{pc.densityIdxA, pc.temperatureIdxA, pc.fuelIdxA, flameIdx_, expIdx_, cells, dt, fx.burnRate, fx.ignitionK, fx.heatK, fx.maxTempK, fx.sootYield, fx.expansion, fx.flameGain, fx.flameDecay, 0.0f};
+    CombustPC p{pc.densityIdxA, pc.temperatureIdxA, pc.fuelIdxA, flameIdx_, expIdx_, cells, dt, fx.burnRate, fx.ignitionK, fx.heatK, fx.maxTempK, fx.sootYield, fx.expansion, fx.flameGain, fx.flameDecay, fx.mixing, glm::uvec4(gridRes(), 0u)};
     dispatchFx(cmd, kFxCombust_, &p, sizeof(p), g1, 1, 1);
   }
 

@@ -120,6 +120,7 @@ struct Obstacle {
   std::string shape;
   glm::vec3 center{0.0f}, size{1.0f}; // center は底面ではなく中心。size は全寸
   float thickness = 0.2f;
+  float rotY      = 0.0f; // box の鉛直軸まわりの回転 [deg] (描画の rot_y と同じ向き)
   float collapseStart = -1.0f, collapseDuration = 1.0f, sink = 0.0f; // 沈下崩壊: 高さが (1-sink) まで縮む
 };
 
@@ -157,6 +158,11 @@ static float obstacleSdf(const Obstacle& o, glm::vec3 p, float t, float cell) {
     return s;
   }
   // box: 薄い板でも少なくとも 1 セルは固体になるようにする
+  if(o.rotY != 0.0f) {
+    const float a     = glm::radians(o.rotY);
+    const glm::vec3 d = p - c;
+    p                 = c + glm::vec3(d.x * std::cos(a) - d.z * std::sin(a), d.y, d.x * std::sin(a) + d.z * std::cos(a));
+  }
   return boxSdf(p, c, glm::max(h, glm::vec3(cell * 0.6f)));
 }
 
@@ -277,6 +283,7 @@ int main(int argc, char* argv[]) {
     P(expansion, "expansion");
     P(flameGain, "flame_gain");
     P(flameDecay, "flame_decay");
+    P(mixing, "mixing");
     P(buoyancy, "buoyancy");
     P(buoyancySatK, "buoyancy_sat_k");
     P(sootWeight, "soot_weight");
@@ -329,6 +336,7 @@ int main(int argc, char* argv[]) {
       o.center           = vec3Of(j["center"]);
       o.size             = vec3Of(j["size"], glm::vec3(1.0f));
       o.thickness        = float(j.number("thickness", 0.2));
+      o.rotY             = float(j.number("rot_y", 0));
       o.collapseStart    = float(j.number("collapse_start", -1));
       o.collapseDuration = float(j.number("collapse_duration", 1));
       o.sink             = float(j.number("sink", 0));
@@ -349,7 +357,8 @@ int main(int argc, char* argv[]) {
       const auto t0 = Clock::now();
       std::vector<float> sdf(NC, 1e6f);
       for(const Obstacle& o : obstacles) {
-        const glm::vec3 half = o.size * 0.5f + glm::vec3(3.0f * cell);
+        glm::vec3 half = o.size * 0.5f + glm::vec3(3.0f * cell);
+        if(o.rotY != 0.0f) half.x = half.z = glm::length(glm::vec2(half.x, half.z)); // 回転した分を含む範囲
         const glm::ivec3 lo  = glm::max(glm::ivec3(glm::floor((o.center - half) / cell)), glm::ivec3(0));
         const glm::ivec3 hi  = glm::min(glm::ivec3(glm::ceil((o.center + half) / cell)), glm::ivec3(n));
         if(hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) continue;

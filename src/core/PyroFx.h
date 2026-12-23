@@ -25,6 +25,7 @@ struct PyroFx {
   float expansion  = 0.5f;    // 燃焼の体積膨張: 発散源 = expansion * 燃焼速度 [1/s]
   float flameGain  = 3.0f;    // 炎 (発光) の生成量
   float flameDecay = 10.0f;   // 炎の減衰 [1/s]
+  float mixing     = 0.0f;    // 0..1: 燃焼を燃料と空気の混合で律速する割合 (0 なら一次反応のみ)
 
   // ── 熱・浮力・減衰 ──
   float buoyancy     = 0.0335f; // g/T_ambient [m/s^2/K]

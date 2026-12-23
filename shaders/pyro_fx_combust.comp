@@ -11,7 +11,8 @@ layout(push_constant) uniform PC {
     uint expIdx, cells;
     float dt, burnRate;
     float ignitionK, heatK, maxTempK, sootYield;
-    float expansion, flameGain, flameDecay, pad;
+    float expansion, flameGain, flameDecay, mixing;
+    uvec4 res; // xyz: 格子 (mixing > 0 のとき近傍の燃料を読む)
 } pc;
 
 void main() {
@@ -23,7 +24,20 @@ void main() {
         float temp = readFloat(pc.tempIdx, id);
         float gate = smoothstep(pc.ignitionK * 0.8, pc.ignitionK * 1.2, temp);
         if (gate > 0.0) {
-            float burn = fuel * (1.0 - exp(-pc.burnRate * gate * pc.dt));
+            float rate = pc.burnRate * gate;
+            if (pc.mixing > 0.0) {
+                // 非予混合燃焼の簡易モデル: 反応は燃料と空気が混ざる界面 (燃料の勾配が大きい所) で進み、
+                // 燃料過多の塊の内部は酸素が足りず燃え残る (スカラー散逸率に比例する flamelet 近似)。
+                // 炎が薄い面と舌状の筋になり、塊ごと光らなくなる。
+                uvec3 c = uvec3(id % pc.res.x, (id / pc.res.x) % pc.res.y, id / (pc.res.x * pc.res.y));
+                uint sy = pc.res.x, sz = pc.res.x * pc.res.y;
+                vec3 g = vec3((c.x + 1u < pc.res.x ? readFloat(pc.fuelIdx, id + 1u) : 0.0) - (c.x > 0u ? readFloat(pc.fuelIdx, id - 1u) : 0.0),
+                              (c.y + 1u < pc.res.y ? readFloat(pc.fuelIdx, id + sy) : 0.0) - (c.y > 0u ? readFloat(pc.fuelIdx, id - sy) : fuel),
+                              (c.z + 1u < pc.res.z ? readFloat(pc.fuelIdx, id + sz) : 0.0) - (c.z > 0u ? readFloat(pc.fuelIdx, id - sz) : 0.0));
+                float chi = 0.5 * length(g) / (fuel + 0.02); // セルあたりの相対勾配
+                rate *= mix(1.0, clamp(chi * chi * 12.0, 0.04, 2.0), pc.mixing);
+            }
+            float burn = fuel * (1.0 - exp(-rate * pc.dt));
             fuel -= burn;
             temp = min(temp + burn * pc.heatK, max(temp, pc.maxTempK));
             writeFloat(pc.fuelIdx, id, fuel);

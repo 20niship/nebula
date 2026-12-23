@@ -38,6 +38,7 @@ LOOK = dict(
     emission_start=350.0,  # 発光し始める超過温度 [K]
     emission_power=3.0,
     flame_emission=6.0,  # 炎チャンネルの発光
+    flame_power=1.0,  # 炎チャンネルのべき乗 (>1 で反応の強い薄い面だけが光る)
     temp_scale=1.0,  # 黒体色を決める温度の倍率
     temp_bias=300.0,
     emission_tint=(1.0, 1.0, 1.0),
@@ -65,6 +66,7 @@ def parse_args():
     p.add_argument("--motion-blur", action="store_true", help="--velocity 付きで計算した出力が必要")
     p.add_argument("--keep-vdb", action="store_true")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--look", default=None, help="見た目の設定を上書きする JSON (調整用)")
     return p.parse_args(argv)
 
 
@@ -174,7 +176,7 @@ def volume_material(look):
     L(math_("MINIMUM", math_("MAXIMUM", tk, 800.0), 6500.0), bb.inputs["Temperature"])
     hot = math_("MAXIMUM", math_("SUBTRACT", temp, look["emission_start"]), 0.0)
     hot = math_("POWER", math_("DIVIDE", hot, 1500.0 - look["emission_start"]), look["emission_power"])
-    strength = math_("ADD", math_("MULTIPLY", hot, look["emission"]), math_("MULTIPLY", flame, look["flame_emission"]))
+    strength = math_("ADD", math_("MULTIPLY", hot, look["emission"]), math_("MULTIPLY", flame if look["flame_power"] == 1.0 else math_("POWER", flame, look["flame_power"]), look["flame_emission"]))
     tint = N("ShaderNodeMix")
     tint.data_type = "RGBA"
     tint.blend_type = "MULTIPLY"
@@ -376,6 +378,8 @@ def main():
     look = dict(LOOK)
     look.update(getattr(cat, "LOOK", {}))
     look.update(cfg.get("look", {}))
+    if a.look:
+        look.update(json.loads(a.look))
     q = QUALITY[a.quality]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)

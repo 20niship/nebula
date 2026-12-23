@@ -1,0 +1,26 @@
+{
+  "category": "D",
+  "domain": [36, 24, 36],
+  "res": 192,
+  "fps": 30,
+  "duration": 7.5,
+  "substeps": 2,
+  "time_scale": 1.0,
+  "camera": {"position": [14, 4, 56], "target": [14, 8, 18], "vfov": 30, "resolution": [960, 540]},
+  "physics": {"burn_rate": 5.0, "ignition_k": 250, "heat_k": 1900, "max_temp_k": 2000, "soot_yield": 1.6, "expansion": 0.45, "cooling": 1.3, "temp_diss": 0.15, "dens_diss": 0.12, "dens_diss_core": 3.0, "soot_weight": 0.2, "turbulence": 10, "turb_scale": 2.5, "vorticity": 9.0, "buoyancy": 0.022, "lift": 1.2, "lift_height": 17, "lift_max_vel": 2.5},
+  "sources": [
+    {"shape": "sphere", "center": [11, 2.5, 18], "size": [2.5, 2.5, 2.5], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 2.2, "temperature": 2000, "density": 0.8, "radial": 10, "velocity": [0, 6, 0], "noise": 0.4, "breakup": 0.5, "noise_scale": 1.5, "seed": 171},
+    {"shape": "sphere", "center": [11, 2.5, 18], "size": [2.0, 2.0, 2.0], "t0": 0, "t1": 0.5, "fuel": 3.0, "temperature": 1600, "density": 2.0, "expansion": 2.0, "radial": 5, "velocity": [0, 9, 0], "noise": 0.6, "breakup": 0.7, "noise_scale": 1.3, "churn": 3, "seed": 172},
+    {"shape": "cylinder", "center": [11, 1.5, 18], "size": [1.5, 1.5, 1.5], "t0": 0.4, "t1": 5.5, "fade_out": 2.5, "density": 3.0, "temperature": 260, "velocity": [0, 8, 0], "vel_rate": 2, "noise": 0.5, "breakup": 0.8, "noise_scale": 1.1, "churn": 2, "seed": 173},
+    {"shape": "ring", "center": [12, 0.7, 18], "size": [3, 0.9, 1.5], "t0": 0.15, "t1": 2.0, "fade_out": 1.2, "density": 2.5, "radial": 9, "grow": 9, "grow_decay": 1.3, "noise": 0.5, "breakup": 0.8, "noise_scale": 1.3, "seed": 174}
+  ],
+  "obstacles": [
+    {"shape": "box", "center": [20, 2.2, 18], "size": [1.0, 4.4, 7], "look": "concrete", "color": [0.45, 0.28, 0.13]},
+    {"shape": "box", "center": [24.5, 1.3, 16], "size": [3, 2.6, 6], "look": "concrete", "color": [0.5, 0.2, 0.06]},
+    {"shape": "box", "center": [28, 1.3, 19], "size": [3, 2.6, 6], "look": "concrete", "color": [0.45, 0.17, 0.05]},
+    {"shape": "box", "center": [34, 1.5, 14], "size": [4, 3, 5], "look": "concrete", "color": [0.5, 0.5, 0.5]}
+  ],
+  "particles": [
+    {"type": "debris", "count": 600, "t": 0.02, "center": [11, 1.5, 18], "radius": 1.5, "speed_min": 6, "speed_max": 30, "up": 0.4, "size_min": 0.05, "size_max": 0.35, "life_min": 1, "life_max": 4, "trails": 8, "trail_density": 3, "trail_radius": 0.4, "trail_time": 0.7}
+  ]
+}

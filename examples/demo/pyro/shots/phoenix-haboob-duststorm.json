@@ -1,0 +1,18 @@
+{
+  "category": "C",
+  "domain": [84, 36, 64],
+  "res": 192,
+  "fps": 30,
+  "duration": 7.5,
+  "substeps": 1,
+  "time_scale": 1.0,
+  "camera": {"position": [42, 9, 96], "target": [42, 13, 32], "vfov": 36, "resolution": [960, 540]},
+  "physics": {"burn_rate": 0.0, "cooling": 0.0, "temp_diss": 0.3, "dens_diss": 0.01, "dens_diss_core": 3.0, "soot_weight": 0.1, "turbulence": 4, "turb_scale": 9.0, "vorticity": 7, "buoyancy": 0.03, "wind": [0, 0, 4.0], "wind_rate": 0.3, "sponge_cells": 3},
+  "sources": [
+    {"shape": "box", "center": [42, 6, 14], "size": [40, 6, 6], "set": 1, "t0": 0, "t1": 0.01, "density": 0.9, "velocity": [0, 0.5, 4.0], "noise": 0.5, "breakup": 0.7, "noise_scale": 7.0, "seed": 151},
+    {"shape": "box", "center": [42, 5, 7], "size": [40, 5, 4], "t0": 0, "density": 1.6, "temperature": 8, "velocity": [0, 1.0, 5.0], "vel_rate": 3, "noise": 0.4, "breakup": 0.8, "noise_scale": 6.0, "churn": 0.5, "seed": 152},
+    {"shape": "box", "center": [42, 2, 26], "size": [40, 2, 6], "set": 1, "t0": 0, "t1": 0.01, "density": 0.5, "velocity": [0, 0, 4.0], "noise": 0.6, "breakup": 0.8, "noise_scale": 5.0, "seed": 153}
+  ],
+  "obstacles": [],
+  "particles": []
+}

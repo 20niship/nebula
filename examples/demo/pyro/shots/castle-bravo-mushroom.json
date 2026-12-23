@@ -1,0 +1,20 @@
+{
+  "category": "A",
+  "domain": [48, 48, 48],
+  "res": 192,
+  "fps": 30,
+  "duration": 6.4,
+  "substeps": 4,
+  "time_scale": 2.5,
+  "camera": {"position": [24.0, 6.0, 96.0], "target": [24, 12, 24], "vfov": 34, "resolution": [800, 600]},
+  "physics": {"burn_rate": 0.8, "ignition_k": 250, "heat_k": 1700, "max_temp_k": 2000, "soot_yield": 1.2, "expansion": 0.3, "cooling": 0.03, "temp_diss": 0.15, "dens_diss": 0.005, "dens_diss_core": 3.0, "soot_weight": 0.05, "turbulence": 3, "turb_scale": 6.0, "vorticity": 6, "buoyancy": 0.0022, "lift": 0.0, "lift_height": 34, "lift_max_vel": 2.5, "sponge_rate": 1.0},
+  "sources": [
+    {"shape": "sphere", "center": [24, 6, 24], "size": [7.0, 7.0, 7.0], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 1.5, "temperature": 2000, "density": 1.0, "radial": 4.0, "velocity": [0, 2.0, 0], "noise": 0.25, "breakup": 0.5, "noise_scale": 4.0, "seed": 51},
+    {"shape": "sphere", "center": [24, 5, 24], "size": [4.0, 4.0, 4.0], "t0": 0, "t1": 2.0, "fuel": 1.0, "temperature": 1900, "density": 0.4, "expansion": 0.35, "velocity": [0, 2.0, 0], "vel_rate": 2, "noise": 0.5, "breakup": 0.6, "noise_scale": 3.0, "churn": 0.6, "seed": 52},
+    {"shape": "cylinder", "center": [24, 2, 24], "size": [1.8, 2.0, 1.8], "t0": 0.5, "t1": 15, "fade_out": 5.0, "density": 1.5, "temperature": 600, "velocity": [0, 2.2, 0], "vel_rate": 2, "noise": 0.5, "breakup": 0.7, "noise_scale": 2.0, "churn": 0.6, "seed": 53},
+    {"shape": "cylinder", "center": [24, 19, 24], "size": [16, 0.5, 16], "set": 1, "t0": 2.5, "t1": 2.6, "density": 0.05, "noise": 0.2, "breakup": 0.6, "noise_scale": 6.0, "seed": 54},
+    {"shape": "cylinder", "center": [24, 27, 24], "size": [10, 0.5, 10], "set": 1, "t0": 3.5, "t1": 3.6, "density": 0.05, "noise": 0.2, "breakup": 0.6, "noise_scale": 5.0, "seed": 55}
+  ],
+  "obstacles": [],
+  "particles": []
+}

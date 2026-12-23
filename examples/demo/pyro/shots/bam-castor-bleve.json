@@ -1,0 +1,23 @@
+{
+  "category": "A",
+  "domain": [36, 28, 36],
+  "res": 192,
+  "fps": 30,
+  "duration": 7.2,
+  "substeps": 2,
+  "time_scale": 1.0,
+  "camera": {"position": [18.0, 5.55, 55.7], "target": [18, 7, 18], "vfov": 45, "resolution": [800, 600]},
+  "physics": {"burn_rate": 1.6, "ignition_k": 250, "heat_k": 1700, "max_temp_k": 1750, "soot_yield": 1.0, "expansion": 0.45, "cooling": 0.07, "temp_diss": 0.15, "dens_diss": 0.03, "dens_diss_core": 3.0, "soot_weight": 0.2, "turbulence": 12, "turb_scale": 3.0, "vorticity": 10, "buoyancy": 0.012},
+  "sources": [
+    {"shape": "sphere", "center": [18, 3, 18], "size": [3.5, 3.5, 3.5], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 2.5, "temperature": 1700, "density": 0.4, "radial": 11.0, "velocity": [0, 4.0, 0], "noise": 0.5, "breakup": 0.5, "noise_scale": 2.0, "seed": 61},
+    {"shape": "sphere", "center": [18, 3, 18], "size": [3.0, 3.0, 3.0], "t0": 0, "t1": 1.6, "fade_out": 0.8, "fuel": 4.0, "temperature": 1500, "expansion": 1.5, "radial": 6, "velocity": [0, 5, 0], "vel_rate": 3, "noise": 0.7, "breakup": 0.8, "noise_scale": 1.6, "churn": 3, "seed": 62},
+    {"shape": "box", "center": [18, 0.4, 18], "size": [4, 0.4, 2.5], "t0": 0, "t1": 8, "fuel": 1.0, "temperature": 900, "density": 0.6, "velocity": [0, 3, 0], "noise": 0.3, "breakup": 0.8, "noise_scale": 0.8, "churn": 4, "seed": 63}
+  ],
+  "obstacles": [
+    {"shape": "box", "center": [10, 1.0, 20], "size": [6, 2, 3], "look": "none", "solid": 1},
+    {"shape": "box", "center": [27, 1.0, 20], "size": [6, 2, 3], "look": "none", "solid": 1}
+  ],
+  "particles": [
+    {"type": "debris", "count": 250, "t": 0.03, "center": [18, 2, 18], "radius": 2, "speed_min": 6, "speed_max": 26, "up": 0.4, "size_min": 0.08, "size_max": 0.5, "life_min": 1, "life_max": 4, "trails": 10, "trail_density": 2, "trail_temp": 500, "trail_fuel": 1, "trail_radius": 0.6, "trail_time": 1.0}
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "category": "D",
+  "domain": [30, 12, 18],
+  "res": 192,
+  "fps": 30,
+  "duration": 6.5,
+  "substeps": 3,
+  "time_scale": 1.0,
+  "camera": {"position": [13, 2.8, 34], "target": [13, 2.6, 9], "vfov": 28, "resolution": [960, 540]},
+  "physics": {"burn_rate": 14.0, "ignition_k": 250, "heat_k": 1900, "max_temp_k": 2000, "soot_yield": 0.12, "expansion": 0.5, "cooling": 2.5, "temp_diss": 0.15, "dens_diss": 0.22, "dens_diss_core": 3.0, "soot_weight": 0.05, "turbulence": 6, "turb_scale": 1.5, "vorticity": 9.0, "buoyancy": 0.015, "wind": [1.0, 0, 0]},
+  "sources": [
+    {"shape": "box", "center": [13, 1.6, 9], "size": [4.5, 1.4, 2.2], "set": 1, "t0": 0, "t1": 0.01, "fuel": 0.7, "temperature": 900, "noise": 0.3, "breakup": 0.6, "noise_scale": 1.0, "seed": 161},
+    {"shape": "box", "center": [13, 1.4, 9], "size": [4.8, 1.2, 2.4], "t0": 0.02, "t1": 0.3, "expansion": 5.0, "density": 1.0, "radial": 7, "velocity": [0, 6, 0], "vel_rate": 4, "noise": 0.4, "breakup": 0.9, "noise_scale": 0.8, "seed": 162},
+    {"shape": "box", "center": [10, 1.0, 9], "size": [2.5, 0.8, 2.0], "t0": 0.3, "t1": 6, "fade_out": 3.0, "density": 0.5, "temperature": 40, "velocity": [0.5, 2.2, 0], "vel_rate": 2, "noise": 0.5, "breakup": 0.95, "noise_scale": 0.9, "churn": 1.5, "seed": 163}
+  ],
+  "obstacles": [
+    {"shape": "cylinder", "center": [8.5, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [8.5, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [8.5, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [9.75, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [9.75, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [9.75, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [11.0, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [11.0, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [11.0, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [12.25, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [12.25, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [12.25, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [13.5, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [13.5, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [13.5, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [14.75, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [14.75, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [14.75, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [16.0, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [16.0, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [16.0, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [17.25, 1.5, 7.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [17.25, 1.5, 9.0], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]},
+    {"shape": "cylinder", "center": [17.25, 1.5, 10.5], "size": [0.22, 3.0, 0.22], "look": "concrete", "color": [0.12, 0.09, 0.07]}
+  ],
+  "particles": [
+    {"type": "spray", "count": 260, "t": 0.02, "center": [13, 3.0, 9], "radius": 3.5, "speed_min": 4, "speed_max": 15, "up": 0.6, "drag": 2.5, "size_min": 0.05, "size_max": 0.4, "life_min": 1, "life_max": 3}
+  ]
+}

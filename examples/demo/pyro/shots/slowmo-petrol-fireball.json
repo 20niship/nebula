@@ -45,8 +45,8 @@
   "buoyancy": 0.012,
   "upres": 2,
   "upres_turb": 1.0,
-  "upres_shell": 0.5,
-  "rad_opacity": 4.0,
+  "upres_shell": 0.8,
+  "rad_opacity": 14.0,
   "rad_length": 0.3
  },
  "sources": [

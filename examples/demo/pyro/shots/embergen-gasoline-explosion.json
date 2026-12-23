@@ -33,7 +33,7 @@
   "max_temp_k": 2000,
   "soot_yield": 1.2,
   "expansion": 0.3,
-  "cooling": 0.45,
+  "cooling": 1.0,
   "temp_diss": 0.15,
   "dens_diss": 2.2,
   "dens_diss_core": 1.0,
@@ -45,9 +45,10 @@
   "lift": 0,
   "upres": 2,
   "upres_turb": 1.0,
-  "upres_shell": 1.8,
-  "rad_opacity": 8.0,
-  "rad_length": 0.4
+  "upres_shell": 1.2,
+  "rad_opacity": 20.0,
+  "rad_length": 0.3,
+  "mixing": 0.4
  },
  "sources": [
   {

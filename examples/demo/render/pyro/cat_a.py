@@ -145,8 +145,9 @@ def castle(shot):
         (1.0, (1.0, 0.55, 0.12), (0.8, 0.25, 0.04), 1.1),
         (2.6, (0.95, 0.85, 0.2), (0.75, 0.55, 0.06), 1.1),
         (6.0, (1.0, 0.72, 0.18), (0.8, 0.4, 0.05), 0.95),
-        (11.0, (0.75, 0.3, 0.05), (0.10, 0.04, 0.02), 0.8),
-        (15.5, (0.12, 0.05, 0.03), (0.004, 0.004, 0.008), 0.7),
+        (10.0, (0.55, 0.16, 0.03), (0.06, 0.02, 0.01), 0.75),
+        (13.0, (0.07, 0.025, 0.012), (0.004, 0.002, 0.003), 0.7),
+        (15.5, (0.012, 0.006, 0.005), (0.0008, 0.0008, 0.0015), 0.7),
     ]
 
     def hook(t):
@@ -155,7 +156,7 @@ def castle(shot):
         ramp.elements[1].color = (*[a * 0.6 + b * 0.4 for a, b in zip(horizon, zenith)], 1)
         ramp.elements[2].color = (*zenith, 1)
         bg.inputs["Strength"].default_value = strength
-        light.data.energy = track([(0, 1.0), (2.6, 7.0), (11.0, 7.5), (15.5, 3.5)], t)[0]
+        light.data.energy = track([(0, 1.0), (2.6, 7.0), (10.0, 7.0), (15.5, 2.6)], t)[0]
         for o, t0, t1 in discs:
             o.hide_render = not (t0 <= t <= t1)
 
@@ -176,15 +177,16 @@ def bleve(shot):
     sand = mat((0.33, 0.20, 0.09), 0.97, noise=0.35, noise_scale=1.2, bump=1.0)
     for x, z, r in ((5, 22, 6), (10, 26, 4), (31, 23, 5.5), (36, 18, 6), (-2, 18, 7)):
         sphere((x, -r * 0.45, z), r, sand, scale=(1.4, 0.9, 1.0), rough=0.07, seed=int(x))
-    # 手前の試験架台と残骸 (炎の前のシルエット)
-    iron = mat((0.025, 0.018, 0.015), 0.8, metal=0.4, noise=0.3, noise_scale=0.3)
-    for x, z, h, lean in ((10.5, 31, 6.5, 0.4), (13.0, 29, 4.0, -0.3), (22.5, 30, 5.5, -0.6), (25.5, 32, 3.0, 0.8)):
-        cylinder((x, 0, z), (x + lean, h, z), 0.22, iron, seg=8)
-        cylinder((x + lean, h, z), (x + lean * 3, h * 0.82, z + 0.5), 0.12, iron, seg=6)
-    cylinder((10.5, 3.6, 31), (13.2, 2.6, 29), 0.12, iron, seg=6)
-    cylinder((22.3, 3.0, 30), (25.7, 2.2, 32), 0.12, iron, seg=6)
-    for i, (x, z) in enumerate(((16, 32), (19.5, 30.5), (8, 34), (28, 28))):
-        sphere((x, 0.1, z), 0.9 + 0.25 * i, iron, scale=(1.8, 0.55, 1.0), rough=0.35, seed=i, sub=2)
+    # 手前の試験架台と残骸。流体の領域 (z <= 36) より手前に置き、炎と煙の前のシルエットにする
+    iron = mat((0.012, 0.008, 0.006), 0.85, metal=0.3, noise=0.3, noise_scale=0.3)
+    for x, z, h, lean, r in ((14.6, 38.5, 5.2, 0.35, 0.18), (16.0, 37.5, 3.4, -0.3, 0.13), (20.8, 38.0, 4.4, -0.55, 0.17), (22.4, 39.0, 2.6, 0.7, 0.12)):
+        cylinder((x, 0, z), (x + lean, h, z), r, iron, seg=8)
+        cylinder((x + lean, h, z), (x + lean * 3, h * 0.8, z + 0.3), r * 0.6, iron, seg=6)
+    cylinder((14.7, 3.2, 38.5), (16.1, 2.3, 37.5), 0.07, iron, seg=6)
+    cylinder((20.5, 2.8, 38.0), (22.8, 1.9, 39.0), 0.07, iron, seg=6)
+    cylinder((15.5, 0.25, 39.0), (19.0, 0.9, 38.2), 0.16, iron, seg=8)
+    for i, (x, z, r) in enumerate(((16.8, 38.0, 0.75), (19.2, 39.0, 0.55), (13.4, 40.0, 0.6), (23.0, 37.5, 0.8), (18.0, 37.0, 0.4))):
+        sphere((x, r * 0.25, z), r, iron, scale=(1.6, 0.7, 1.0), rough=0.55, seed=i, sub=3)
     w = bpy.context.scene.world.node_tree
     ramp = next(n for n in w.nodes if n.type == "VALTORGB").color_ramp
     fire = point_light((18, 6, 27), 0.0, (1.0, 0.45, 0.15), 3.0)
@@ -225,12 +227,12 @@ def petrol(shot):
 
 
 SHOTS = {
-    "embergen-gasoline-explosion": {"scene": embergen, "look": dict(FIREBALL, temp_bias=1100, emission=80, emission_start=260, emission_power=2.4, density_scale=20, albedo=(0.22, 0.21, 0.21))},
-    "ground_explosion_refloop": {"scene": refloop, "look": dict(FIREBALL, density_scale=22, bounces=3, albedo=(0.86, 0.74, 0.60), glare=0.1, emission=14, temp_bias=1400, emission_start=300, emission_power=2.2, emission_tint=(1.0, 0.9, 0.8))},
-    "houdini-pyro-fireball": {"scene": houdini, "look": dict(FIREBALL, albedo=(0.34, 0.33, 0.32), emission=140, temp_bias=1900, emission_start=280, emission_power=2.0, density_scale=14, emission_tint=(1.0, 0.76, 0.66), glare=0.05)},
+    "embergen-gasoline-explosion": {"scene": embergen, "look": dict(FIREBALL, hot_clear=0.6, temp_bias=1100, emission=120, emission_start=260, emission_power=2.4, density_scale=45, albedo=(0.2, 0.19, 0.19))},
+    "ground_explosion_refloop": {"scene": refloop, "look": dict(FIREBALL, hot_clear=0.65, density_scale=45, bounces=3, albedo=(0.8, 0.66, 0.52), glare=0.1, emission=30, temp_bias=1400, emission_start=300, emission_power=2.2, emission_tint=(1.0, 0.9, 0.8))},
+    "houdini-pyro-fireball": {"scene": houdini, "look": dict(FIREBALL, hot_clear=0.65, albedo=(0.34, 0.33, 0.32), emission=220, temp_bias=1900, emission_start=280, emission_power=2.0, density_scale=40, emission_tint=(1.0, 0.66, 0.55), glare=0.05)},
     "moab-ground-fireball": {"scene": moab_site, "look": dict(FIREBALL, density_scale=3.4, bounces=4, albedo=(0.92, 0.90, 0.87), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.35, glare_threshold=1.2)},
     "moab-dust-ring": {"scene": moab_site, "look": dict(FIREBALL, density_scale=3.2, bounces=4, albedo=(0.91, 0.88, 0.83), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.3)},
     "castle-bravo-mushroom": {"scene": castle, "look": dict(FIREBALL, density_scale=2.0, bounces=4, albedo=(0.98, 0.95, 0.74), emission_mask=0.15, emission=0.7, flame_emission=0.3, temp_scale=0.9, temp_bias=2100, emission_start=60, emission_power=1.5, emission_tint=(1.0, 0.95, 0.55), glare=0.5)},
-    "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, step_scale=1.5, density_scale=3.0, bounces=1, albedo=(0.52, 0.36, 0.27), emission=2.1, flame_emission=0.45, temp_bias=800, temp_scale=1.0, emission_start=180, emission_power=1.6, emission_tint=(1.0, 0.6, 0.36), glare=0.05)},
-    "slowmo-petrol-fireball": {"scene": petrol, "look": dict(FIREBALL, density_scale=14, albedo=(0.56, 0.55, 0.53), bounces=2, emission=22, flame_emission=2.0, temp_bias=950, emission_start=420, debris_color=(0.03, 0.025, 0.02))},
+    "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, hot_clear=0.5, step_scale=1.5, density_scale=3.0, bounces=1, albedo=(0.52, 0.36, 0.27), emission=2.1, flame_emission=0.45, temp_bias=800, temp_scale=1.0, emission_start=180, emission_power=1.6, emission_tint=(1.0, 0.6, 0.36), glare=0.05)},
+    "slowmo-petrol-fireball": {"scene": petrol, "look": dict(FIREBALL, hot_clear=0.55, density_scale=30, albedo=(0.4, 0.4, 0.4), bounces=2, emission=40, flame_emission=2.0, temp_bias=950, emission_start=420, debris_color=(0.03, 0.025, 0.02))},
 }

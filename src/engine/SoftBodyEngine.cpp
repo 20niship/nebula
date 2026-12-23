@@ -42,6 +42,8 @@ void SoftBodyEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorP
 
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
   load(kSolveEdge_, "solve_stretch.comp");
+  load(kTileBounds_, "sb_tile_bounds.comp");
+  if(useFused_) kSolveFused_.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/sb_solve_fused.comp.spv");
   load(kZeroEdgeLambda_, "zero_lambdas.comp");
   load(kSolveVolume_, "sb_solve_volume.comp");
   load(kZeroVolLambda_, "sb_zero_vol_lambdas.comp");
@@ -56,6 +58,8 @@ void SoftBodyEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorP
 
 void SoftBodyEngine::cleanup() {
   kPredict_.cleanup();
+  kTileBounds_.cleanup();
+  kSolveFused_.cleanup();
   kSolveEdge_.cleanup();
   kZeroEdgeLambda_.cleanup();
   kSolveVolume_.cleanup();
@@ -124,6 +128,15 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
     computeBarrier(cmd);
 
     // ③ XPBD ソルバーループ
+    if(useFused_) {
+      // 1 dispatch: インスタンスごとに 1 ワークグループが、反復 -> 色の順に barrier() をはさんで解く
+      pc.foamPosIdx    = rangesIdx_;
+      pc.foamVelIdx    = uint32_t(nEdgeColors_);
+      pc.foamKindIdx   = uint32_t(nTetColors_);
+      pc.foamParamsIdx = uint32_t(solverIterations);
+      kSolveFused_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), uint32_t(instances_.size()));
+      computeBarrier(cmd);
+    } else
     for(int iter = 0; iter < solverIterations; ++iter) {
       // エッジ距離拘束 (グラフ彩色バッチ)
       for(int c = 0; c < nEdgeColors_; ++c) {
@@ -155,7 +168,10 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
     }
 
     // ④ 粒子間衝突 (ボディ間反発)
-    kParticleCollision_.dispatch(cmd, ds, pc, totalCount_);
+    pc.foamPosIdx = tileBoxIdx_;
+    kTileBounds_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (totalCount_ + 63) / 64);
+    computeBarrier(cmd);
+    kParticleCollision_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (totalCount_ + 63) / 64); // local_size_x = 64
     computeBarrier(cmd);
 
     // ⑤+⑥ SDF境界衝突 + XPBD速度更新 (issue #66: 1ディスパッチに統合)
@@ -243,8 +259,18 @@ void SoftBodyEngine::buildCombinedBuffers() {
   edgeColorBatch_.resize(nEdgeColors_ + 1, 0);
   combinedEdgeData_.reserve(totalEdgeCount_ * 3);
 
+  // 融合ソルバー用: ([インスタンス][色]) の拘束範囲表
+  const size_t rowN = size_t(nEdgeColors_ + nTetColors_) * 2;
+  ranges_.assign(instances_.size() * rowN, 0u);
+  useFused_ = fusedSolver;
+  for(const auto& inst : instances_)
+    if(inst.n_edges + inst.n_tets > maxFusedConstraints) useFused_ = false;
+
   for(int c = 0; c < nEdgeColors_; ++c) {
-    for(const auto& inst : instances_) {
+    for(size_t ik = 0; ik < instances_.size(); ++ik) {
+      const auto& inst = instances_[ik];
+      ranges_[ik * rowN + size_t(c) * 2]     = uint32_t(combinedEdgeData_.size() / 3);
+      ranges_[ik * rowN + size_t(c) * 2 + 1] = uint32_t(combinedEdgeData_.size() / 3);
       if(c >= inst.n_edge_colors) continue;
       uint32_t s       = inst.edgeColorBatch[c];
       uint32_t e       = inst.edgeColorBatch[c + 1];
@@ -254,6 +280,7 @@ void SoftBodyEngine::buildCombinedBuffers() {
         combinedEdgeData_.push_back(inst.edgeData[k * 3 + 1] + pOffset);
         combinedEdgeData_.push_back(inst.edgeData[k * 3 + 2]); // restLen は bits のまま
       }
+      ranges_[ik * rowN + size_t(c) * 2 + 1] = uint32_t(combinedEdgeData_.size() / 3);
     }
     edgeColorBatch_[c + 1] = uint32_t(combinedEdgeData_.size() / 3);
   }
@@ -264,7 +291,11 @@ void SoftBodyEngine::buildCombinedBuffers() {
   combinedTetRestVol_.reserve(totalTetCount_);
 
   for(int c = 0; c < nTetColors_; ++c) {
-    for(const auto& inst : instances_) {
+    for(size_t ik = 0; ik < instances_.size(); ++ik) {
+      const auto& inst = instances_[ik];
+      const size_t o   = ik * rowN + size_t(nEdgeColors_ + c) * 2;
+      ranges_[o]       = uint32_t(combinedTetRestVol_.size());
+      ranges_[o + 1]   = uint32_t(combinedTetRestVol_.size());
       if(c >= inst.n_tet_colors) continue;
       uint32_t s       = inst.tetColorBatch[c];
       uint32_t e       = inst.tetColorBatch[c + 1];
@@ -276,6 +307,7 @@ void SoftBodyEngine::buildCombinedBuffers() {
         combinedTetData_.push_back(inst.tetData[k * 4 + 3] + pOffset);
         combinedTetRestVol_.push_back(inst.tetRestVols[k]);
       }
+      ranges_[o + 1] = uint32_t(combinedTetRestVol_.size());
     }
     tetColorBatch_[c + 1] = uint32_t(combinedTetData_.size() / 4);
   }
@@ -298,6 +330,8 @@ void SoftBodyEngine::initGPUBuffers(VkCommandPool cmdPool, VkQueue queue) {
   tetDataIdx_                = attrBuf_.addAttribute("tetData", sizeof(uint32_t), T * 4);
   tetLambdaIdx_              = attrBuf_.addAttribute("tetLambda", sizeof(float), T);
   tetRestVolIdx_             = attrBuf_.addAttribute("tetRestVol", sizeof(float), T);
+  tileBoxIdx_                = attrBuf_.addAttribute("sbTileBox", sizeof(glm::vec4), size_t((N + 63) / 64) * 2);
+  rangesIdx_                 = attrBuf_.addAttribute("sbRanges", sizeof(uint32_t), std::max<size_t>(ranges_.size(), 1));
 
   auto up = [&](const std::string& name, const void* data, size_t bytes) { attrBuf_.upload(name, data, bytes, cmdPool, queue); };
 
@@ -308,6 +342,7 @@ void SoftBodyEngine::initGPUBuffers(VkCommandPool cmdPool, VkQueue queue) {
   up("edgeData", combinedEdgeData_.data(), E * 3 * sizeof(uint32_t));
   up("tetData", combinedTetData_.data(), T * 4 * sizeof(uint32_t));
   up("tetRestVol", combinedTetRestVol_.data(), T * sizeof(float));
+  if(!ranges_.empty()) up("sbRanges", ranges_.data(), ranges_.size() * sizeof(uint32_t));
 
   // vel / predP / edgeLambda / tetLambda は 0 クリアのためデータ不要
   // (AttributeBuffer は VMA で確保するので未初期化のまま。
@@ -339,6 +374,6 @@ void SoftBodyEngine::computeBarrier(VkCommandBuffer cmd) {
   VkMemoryBarrier barrier{};
   barrier.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
   barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 }

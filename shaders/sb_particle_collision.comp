@@ -2,41 +2,70 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "common.glsl"
 
-// 粒子間反発 — 1スレッド = 1粒子、全ペアを O(N²) でチェック
-layout(local_size_x = 256) in;
+// 粒子間反発 — 1スレッド = 1粒子、全ペアを O(N²) でチェック。
+// j は 64 個ずつ共有メモリに読み込み、ワークグループ内の 64 スレッドで使い回す。
+// さらに、自分のタイルの AABB と j タイルの AABB (sb_tile_bounds.comp が pc.foamPosIdx に書いたもの) の隙間が
+// 衝突半径より大きいタイルは丸ごと飛ばす (飛ばすタイルの中のペアは距離が半径以上なので従来も何もしない
+// = 結果は同じ。粒子はボディ単位で並ぶので多くのタイルが飛ぶ)。
+// j の順序・各ペアの演算は従来と同じ。
+#define TS 64u
+layout(local_size_x = 64) in;
+
+shared vec4 tilePj[TS]; // xyz = predP, w = invMass
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
-    if (i >= pc.particleCount) return;
+    const uint lid = gl_LocalInvocationID.x;
+    const bool inRange = i < pc.particleCount;
 
-    float wi = readVec4(pc.invMassIdx, i).x;
-    if (wi <= 0.0) return;
+    float wi = inRange ? readVec4(pc.invMassIdx, i).x : 0.0;
+    const bool isActive = wi > 0.0;
 
-    vec3  pi = readVec4(pc.predPIdx, i).xyz;
+    vec3  pi = inRange ? readVec4(pc.predPIdx, i).xyz : vec3(0.0);
     float r  = pc.particleCollisionRadius; // 衝突半径 [m]
     float r2 = r * r;
 
+    const vec3 iMin = readVec4(pc.foamPosIdx, gl_WorkGroupID.x * 2u).xyz;
+    const vec3 iMax = readVec4(pc.foamPosIdx, gl_WorkGroupID.x * 2u + 1u).xyz;
+
     vec3 corr = vec3(0.0);
 
-    for (uint j = 0; j < pc.particleCount; j++) {
-        if (j == i) continue;
-        float wj = readVec4(pc.invMassIdx, j).x;
-        if (wj <= 0.0 && wi <= 0.0) continue;
+    for (uint base = 0u; base < pc.particleCount; base += TS) {
+        // ワークグループ全体で同じ判定 (タイルの AABB はワークグループ内で共通)
+        const uint tile = base / TS;
+        const vec3 jmn = readVec4(pc.foamPosIdx, tile * 2u).xyz;
+        const vec3 jmx = readVec4(pc.foamPosIdx, tile * 2u + 1u).xyz;
+        if (any(greaterThan(jmn, iMax + vec3(r))) || any(lessThan(jmx, iMin - vec3(r)))) continue;
 
-        vec3  pj   = readVec4(pc.predPIdx, j).xyz;
-        vec3  d    = pi - pj;
-        float dist2 = dot(d, d);
-        if (dist2 >= r2 || dist2 < 1e-10) continue;
+        uint jl = base + lid;
+        vec4 tj = vec4(0.0);
+        if (jl < pc.particleCount) tj = vec4(readVec4(pc.predPIdx, jl).xyz, readVec4(pc.invMassIdx, jl).x);
+        tilePj[lid] = tj;
+        barrier();
+        if (isActive) {
+            uint cnt = min(TS, pc.particleCount - base);
+            for (uint t = 0u; t < cnt; t++) {
+                uint j = base + t;
+                if (j == i) continue;
+                float wj = tilePj[t].w;
+                if (wj <= 0.0 && wi <= 0.0) continue;
 
-        float dist  = sqrt(dist2);
-        float C     = dist - r;        // < 0 (重なり量)
-        vec3  n     = d / dist;
-        float denom = wi + wj;
-        if (denom < 1e-10) continue;
+                vec3  d    = pi - tilePj[t].xyz;
+                float dist2 = dot(d, d);
+                if (dist2 >= r2 || dist2 < 1e-10) continue;
 
-        // XPBD 位置補正: Δx_i = -(wi/denom)*C*n
-        corr -= (wi / denom) * C * n;
+                float dist  = sqrt(dist2);
+                float C     = dist - r;        // < 0 (重なり量)
+                vec3  n     = d / dist;
+                float denom = wi + wj;
+                if (denom < 1e-10) continue;
+
+                // XPBD 位置補正: Δx_i = -(wi/denom)*C*n
+                corr -= (wi / denom) * C * n;
+            }
+        }
+        barrier();
     }
 
-    writeVec4(pc.predPIdx, i, vec4(pi + corr, 0.0));
+    if (isActive) writeVec4(pc.predPIdx, i, vec4(pi + corr, 0.0));
 }

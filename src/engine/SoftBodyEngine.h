@@ -50,6 +50,10 @@ public:
   float particleRadius          = 0.02f;
   float particleCollisionRadius = 0.25f; // ボディ間衝突半径 [m]
   int solverIterations          = 5;
+  // true なら拘束ソルバーを色ごとの dispatch ではなく、1 インスタンス 1 ワークグループの 1 dispatch で解く
+  // (結果はビット一致)。インスタンスが大きい (拘束が maxFusedConstraints 超) ときは自動で従来の経路になる。
+  bool fusedSolver              = true;
+  uint32_t maxFusedConstraints  = 16384;
   int numSubsteps               = 15;
 
 protected:
@@ -109,11 +113,17 @@ private:
   uint32_t tetDataIdx_    = 0;
   uint32_t tetLambdaIdx_  = 0;
   uint32_t tetRestVolIdx_ = 0;
+  uint32_t tileBoxIdx_    = 0; // 64 粒子タイルごとの AABB (vec4 × 2 × タイル数)
+  uint32_t rangesIdx_     = 0; // ([インスタンス][エッジ色 + 四面体色]) の {開始, 終了} (sb_solve_fused.comp)
+  std::vector<uint32_t> ranges_;
+  bool useFused_ = false; // 1 インスタンスの拘束数が少ないときだけ true (大きいと 1 ワークグループでは遅い)
 
   glm::vec3 domainSize_{10.0f, 10.0f, 10.0f};
   float cellSize_ = 10.0f / 64.0f;
 
   ComputePipeline kPredict_;
+  ComputePipeline kSolveFused_; // 拘束ソルバー全体を 1 dispatch (1 ワークグループ = 1 インスタンス)。sb_solve_fused.comp
+  ComputePipeline kTileBounds_; // 粒子間衝突のタイル AABB (sb_tile_bounds.comp)
   ComputePipeline kSolveEdge_;
   ComputePipeline kZeroEdgeLambda_;
   ComputePipeline kSolveVolume_;

@@ -191,6 +191,12 @@ struct ParcelSystem {
       }
       j.delay = duration * rng.u();
     }
+    // 噴流を位置の順に並べる (液滴はこの順に詰めるので、メモリ上で近いものが格子でも近くなりスプラットが速い)
+    const float band = std::max(cell * 8.0f, 1.0f);
+    std::sort(J.begin(), J.end(), [band](const Jet& a, const Jet& b) {
+      const float ca = std::floor(a.pos.x / band), cb = std::floor(b.pos.x / band);
+      return ca != cb ? ca < cb : a.pos.z < b.pos.z;
+    });
     const size_t first = G.p.size();
     G.p.resize(first + count);
     for(uint32_t i = 0; i < count; i++) {

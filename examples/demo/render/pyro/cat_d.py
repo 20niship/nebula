@@ -12,6 +12,7 @@ import openvdb as vdb
 from mathutils import Quaternion, Vector
 
 from scene_common import *  # noqa: F401,F403
+from scene_common import _clump_mesh
 
 
 # ── demo_pyro の Lagrange 出力 (液滴・剛体・布) ─────────────
@@ -180,36 +181,122 @@ def hooks(shot, per_frame=(), per_time=()):
 
 
 def bakerrisk(shot):
-    world((0.35, 0.48, 0.66), (0.70, 0.74, 0.76), clouds=0.3)
-    sun((0.4, 0.8, 0.5), 3.5)
+    world((0.24, 0.45, 0.72), (0.62, 0.74, 0.84), clouds=0.25)
+    sun((0.35, 0.75, 0.55), 3.8)
     ground("concrete")
-    ridge(-70, 17, mat((0.045, 0.085, 0.025), 1.0, noise=0.6, noise_scale=2.5, bump=1.0), x0=-150, x1=180, seed=3, step=3.0, depth=25)
-    treeline(-52, -60, 90, 4.5, 160, depth=8)
-    steel = mat((0.1, 0.075, 0.055), 0.6, metal=0.7, noise=0.4, noise_scale=0.3)
-    for y in (1.5, 3.0):
-        for z in (7.5, 9.0, 10.5):
-            cylinder((8.5, y, z), (17.25, y, z), 0.07, steel, seg=8)
-    for i in range(33):
-        x = -6 + i * 1.2
-        cylinder((x, 0, -4), (x, 2.6, -4), 0.05, steel, seg=6)
-    cylinder((-6, 2.5, -4), (32.4, 2.5, -4), 0.04, steel, seg=6)
-    box((13.4, 1.0, 17), (2.6, 1.3, 0.08), mat((0.8, 0.8, 0.78), 0.5, noise=0.05))
-    for k in range(5):
-        box((13.4, 1.45 - k * 0.22, 17.06), (2.0 - 0.3 * (k % 2), 0.07, 0.01), mat((0.02, 0.02, 0.02), 0.8, noise=0))
-    for x in (12.4, 14.4):
-        cylinder((x, 0, 17), (x, 0.4, 17), 0.05, steel, seg=8)
+    rng = random.Random(3)
+    # 手前の砂利と草
+    gravel = mat((0.30, 0.19, 0.10), 0.95, noise=0.5, noise_scale=0.15, bump=1.0)
+    box((13, 0.005, 26.5), (60, 0.01, 7.0), gravel)
+    for _ in range(1400):
+        sphere((rng.uniform(-2, 28), 0.01, rng.uniform(23.2, 29)), rng.uniform(0.015, 0.06), gravel, scale=(1, 0.6, 1), rough=0.4, seed=rng.randint(0, 7), sub=1)
+    tufts(13, 23.6, 22, 1.2, 70, 0.28, color=(0.08, 0.11, 0.03))
+    # 地面に這うケーブル
+    cable = mat((0.03, 0.03, 0.035), 0.6, noise=0)
+    for z0 in (13.5, 15.5, 18.5):
+        p = (-4.0, 0.03, z0 + rng.uniform(-1, 1))
+        for k in range(1, 17):
+            q = (-4.0 + k * 2.2, 0.03, z0 + rng.uniform(-0.6, 0.6))
+            cylinder(p, q, 0.035, cable, seg=5)
+            p = q
+    # 遠景の丘 (灌木に覆われた斜面)
+    hill = mat((0.035, 0.06, 0.02), 1.0, noise=0.7, noise_scale=1.6, bump=1.0)
+    ridge(-70, 27, hill, x0=-160, x1=190, seed=3, step=3.0, depth=45)
+    for _ in range(3600):
+        x, u = rng.uniform(-55, 85), rng.random()
+        # ridge の斜面 (手前の麓 z=-25 → 稜線 z=-70) に灌木を置く
+        tree((x, u * 20.0 - 0.5, -25.0 - u * 45.0), rng.uniform(1.0, 2.4), color=(0.03 + 0.03 * rng.random(), 0.065 + 0.03 * rng.random(), 0.018), seed=rng.randint(0, 40), trunk=False)
+    steel = mat((0.05, 0.04, 0.032), 0.55, metal=0.6, noise=0.5, noise_scale=0.3)
+    rust = mat((0.085, 0.048, 0.028), 0.65, metal=0.5, noise=0.6, noise_scale=0.25)
+    # 波板の囲い
+    x0, x1, z0, z1, H = 5.0, 21.0, 7.5, 11.0, 2.3
+    n = 64
+    for k in range(n + 1):
+        x = x0 + (x1 - x0) * k / n
+        for z in (z0, z1):
+            box((x, H / 2, z), ((x1 - x0) / n * 0.82, H * (0.97 + 0.03 * rng.random()), 0.1), rust if k % 3 else steel)
+            cylinder((x + 0.11, 0, z + 0.06), (x + 0.11, H, z + 0.06), 0.03, steel, seg=6)
+    for x in (x0, x1):
+        box((x, H / 2, (z0 + z1) / 2), (0.15, H, z1 - z0), rust)
+    for y in (0.25, H - 0.1):
+        cylinder((x0, y, z1 + 0.09), (x1, y, z1 + 0.09), 0.045, steel, seg=8)
+    # 背後のフェンス
+    for i in range(20):
+        x = -2 + i * 1.7
+        cylinder((x, 0, -3), (x, 4.3, -3), 0.06, steel, seg=6)
+    for y in (3.3, 4.25):
+        cylinder((-2, y, -3), (30.3, y, -3), 0.05, steel, seg=6)
+    # 計器箱と看板
+    box((10.6, 0.3, 13.4), (1.0, 0.45, 0.6), steel, bevel=0.05)
+    sx, sz = 14.3, 18.5
+    box((sx, 0.88, sz), (2.5, 1.15, 0.08), mat((0.68, 0.7, 0.7), 0.5, noise=0.05))
+    ink = mat((0.02, 0.02, 0.025), 0.8, noise=0)
+    box((sx - 1.02, 1.3, sz + 0.05), (0.26, 0.16, 0.01), mat((0.45, 0.03, 0.03), 0.6, noise=0))
+    for row in range(4):
+        y = 1.12 - row * 0.2
+        for x0_, w in ((-1.1, 0.95), (0.15, 0.85)):
+            x = sx + x0_
+            while x < sx + x0_ + w:
+                ww = rng.uniform(0.04, 0.12)
+                box((x + ww / 2, y, sz + 0.05), (ww, rng.uniform(0.06, 0.09), 0.01), ink)
+                x += ww + 0.035
+    for x in (sx - 1.0, sx + 1.0):
+        cylinder((x, 0, sz), (x, 0.35, sz), 0.045, steel, seg=8)
+        sphere((x, 0.07, sz), 0.08, ink, sub=2)
+    cloth = cloth_object(shot, sheet_material((0.82, 0.85, 0.88), translucency=0.35, rough=0.28))
+    return hooks(shot, per_frame=(cloth,), per_time=(camera_shake(0.08, 0.006, 4.0),))
+
+
+def pine(x, z, h, rng, needle, trunk):
+    """幹の高い松 (樹冠は上部に寄る)。"""
+    cylinder((x, 0, z), (x, h * 0.75, z), h * 0.012, trunk, r1=h * 0.006, seg=6)
+    for i in range(7):
+        u = i / 6
+        r = h * (0.13 - 0.07 * u) * rng.uniform(0.8, 1.25)
+        o = link(bpy.data.objects.new("pine", _clump_mesh(needle, rng.randint(0, 4))))
+        o.location = B((x + rng.uniform(-1, 1) * h * 0.04, h * (0.52 + 0.46 * u), z + rng.uniform(-1, 1) * h * 0.04))
+        o.scale = (r, r, r * 0.7)
+        o.rotation_euler.z = rng.uniform(0, 6.28)
 
 
 def woodworks(shot):
-    world((0.08, 0.17, 0.45), (0.45, 0.56, 0.72), clouds=0.35)
-    sun((0.55, 0.65, 0.5), 3.8)
-    ground("asphalt")
-    box((18, 0.01, 42), (120, 0.02, 18), mat((0.12, 0.09, 0.05), 0.95, noise=0.4, noise_scale=1.5))
-    treeline(-40, -70, 110, 10, 260, color=(0.025, 0.05, 0.015), depth=8)
-    rib = mat((0.3, 0.12, 0.04), 0.6, metal=0.5)
-    for x, z in ((24.5, 16), (28, 19)):
-        for k in range(9):
-            box((x - 1.35 + k * 0.34, 1.3, z + 3.03), (0.1, 2.5, 0.08), rib)
+    world((0.045, 0.13, 0.36), (0.36, 0.52, 0.74), clouds=0.12)
+    sun((0.55, 0.6, 0.55), 4.6, color=(1.0, 0.93, 0.82))
+    ground("sand")
+    box((15, 0.008, 26), (50, 0.016, 34), mat((0.34, 0.30, 0.23), 0.95, noise=0.35, noise_scale=1.5, bump=0.8))
+    rng = random.Random(5)
+    needle, trunk = (0.014, 0.028, 0.012), mat((0.06, 0.035, 0.02), 0.95, noise_scale=0.3)
+    for _ in range(420):
+        x = rng.uniform(-55, 95)
+        pine(x, rng.uniform(-78, -48), rng.uniform(9, 17) * (1.0 if x < 18 or x > 36 else 0.85), rng, needle, trunk)
+    treeline(-46, -60, 100, 5.0, 240, color=(0.018, 0.033, 0.012), depth=5)
+    for _ in range(500):
+        sphere((rng.uniform(-10, 45), 0.02, rng.uniform(24, 50)), rng.uniform(0.03, 0.12), mat((0.2, 0.17, 0.12), 0.95), scale=(1, 0.5, 1), rough=0.4, seed=rng.randint(0, 9), sub=1)
+    # CLT の 2 階建て試験体
+    clt = mat((0.50, 0.25, 0.075), 0.6, noise=0.35, noise_scale=0.35)
+    seam, dark = mat((0.16, 0.07, 0.025), 0.8), mat((0.015, 0.012, 0.01), 0.9, noise=0)
+    conc = mat((0.62, 0.6, 0.55), 0.85, noise=0.15, noise_scale=1.0)
+    for x, z in ((23.3, 13), (26.6, 13)):
+        box((x, 2.6, z), (2.8, 5.2, 4.5), clt, bevel=0.03)
+        for y in (0.06, 2.6, 5.2):
+            box((x, y, z), (2.95, 0.14, 4.65), seam)
+        for k in range(-2, 3):
+            box((x + k * 0.55, 2.6, z + 2.26), (0.025, 5.2, 0.01), seam)
+    box((30.0, 1.2, 15), (2.2, 2.4, 3.0), clt, bevel=0.03)
+    box((34.0, 1.9, 20), (5.0, 3.8, 4.0), conc, bevel=0.06)
+    box((34.3, 1.45, 22.01), (2.4, 2.9, 0.04), dark)
+    for dx in (-1.3, 1.3):
+        box((34.3 + dx, 1.5, 22.05), (0.14, 3.0, 0.1), conc)
+    for _ in range(14):
+        box((rng.uniform(-3, 6), 0.3, rng.uniform(8, 16)), (rng.uniform(0.8, 2.5), rng.uniform(0.3, 0.7), 0.8), clt, rot_y=rng.uniform(-0.4, 0.4))
+    stem = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.075, 0.068, 0.06), anisotropy=0.2, density_cut=0.02))
+    dust = parcel_volume(shot, 1, dict(density_scale=1.0, albedo=(0.82, 0.74, 0.62), anisotropy=0.2, bounces=3, density_cut=0.02))
+    flash = point_light((15, 4.0, 20), 0.0, (1.0, 0.55, 0.2), radius=3.0)
+
+    def light(t):
+        flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / 0.35)
+
+    return hooks(shot, per_frame=(stem, dust), per_time=(light, camera_shake(0.1, 0.007, 3.0)))
 
 
 def sea(size=60000.0):
@@ -275,28 +362,113 @@ def swordfish(shot):
     return hooks(shot, per_frame=(water,))
 
 
+def concrete_mat(color):
+    """縦の雨だれ汚れと斑のある古いコンクリート。"""
+    m = bpy.data.materials.new("oldconc")
+    m.use_nodes = True
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    b.inputs["Roughness"].default_value = 0.93
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+
+    def noise(scale, detail=8.0):
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = scale
+        nt.links.new(geo.outputs["Position"], mp.inputs["Vector"])
+        t = nt.nodes.new("ShaderNodeTexNoise")
+        t.inputs["Scale"].default_value = 1.0
+        t.inputs["Detail"].default_value = detail
+        t.inputs["Roughness"].default_value = 0.7
+        nt.links.new(mp.outputs["Vector"], t.inputs["Vector"])
+        return t.outputs["Fac"]
+
+    mul = nt.nodes.new("ShaderNodeMath")
+    mul.operation = "MULTIPLY"
+    nt.links.new(noise((1.8, 1.8, 0.18)), mul.inputs[0])
+    nt.links.new(noise((0.35, 0.35, 0.35)), mul.inputs[1])
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.17
+    ramp.color_ramp.elements[0].color = (*[c * 0.3 for c in color], 1)
+    ramp.color_ramp.elements[1].position = 0.34
+    ramp.color_ramp.elements[1].color = (*[c * 1.35 for c in color], 1)
+    nt.links.new(mul.outputs[0], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], b.inputs["Base Color"])
+    bn = nt.nodes.new("ShaderNodeBump")
+    bn.inputs["Strength"].default_value = 0.5
+    bn.inputs["Distance"].default_value = 0.05
+    nt.links.new(noise((6, 6, 6)), bn.inputs["Height"])
+    nt.links.new(bn.outputs["Normal"], b.inputs["Normal"])
+    return m
+
+
+def prism(pts, z0, z1, m):
+    """正面形 pts (x, y) を z0..z1 に押し出す。"""
+    bm = bmesh.new()
+    a = [bm.verts.new(B((x, y, z0))) for x, y in pts]
+    c = [bm.verts.new(B((x, y, z1))) for x, y in pts]
+    bm.faces.new(a)
+    bm.faces.new(c[::-1])
+    for i in range(len(pts)):
+        k = (i + 1) % len(pts)
+        bm.faces.new((a[i], a[k], c[k], c[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return mesh_obj("prism", bm, m)
+
+
 def blast(shot):
-    world((0.20, 0.22, 0.20), (0.40, 0.40, 0.36), clouds=0.5, cloud_color=(0.45, 0.45, 0.43))
-    sun((0.5, 0.6, 0.65), 2.4)
+    world((0.24, 0.27, 0.27), (0.50, 0.52, 0.50), clouds=0.55, cloud_color=(0.30, 0.32, 0.33), cloud_scale=1.6)
+    sun((0.45, 0.6, 0.65), 1.8, color=(0.95, 0.96, 1.0), angle=20.0)
     ground("dirt")
-    tufts(11, 15, 40, 12, 900, 0.4, color=(0.09, 0.11, 0.035))
-    treeline(-30, -40, 70, 3.5, 90, depth=6)
-    conc = mat((0.17, 0.16, 0.12), 0.95, noise=0.45, noise_scale=1.2, bump=0.6)
-    box((11, 4.25, 9.0), (12.5, 0.5, 1.6), conc)
-    box((11, 9.6, 8.0), (13.6, 0.8, 1.6), conc)
-    for x in (4.9, 17.1):
-        box((x, 5.0, 8.4), (0.9, 10, 1.2), conc)
-    door = mat((0.05, 0.16, 0.16), 0.6, metal=0.3, noise=0.4, noise_scale=0.5)
-    for x in (9.4, 12.2, 14.4):
-        box((x, 1.6, 8.6), (1.2, 3.2, 0.12), door)
-    wood = mat((0.32, 0.2, 0.09), 0.8, noise=0.4, noise_scale=0.2)
-    for x0, x1 in ((6.0, 7.6), (12.6, 11.2), (15.2, 16.0)):
-        cylinder((x0, 0, 10.6), (x1, 3.3, 9.4), 0.07, wood, seg=6)
+    rng = random.Random(2)
+    box((11, 0.006, 19), (40, 0.012, 14), mat((0.10, 0.085, 0.035), 0.97, noise=0.6, noise_scale=1.4, bump=1.0))
+    tufts(11, 17, 36, 12, 2200, 0.22, color=(0.11, 0.13, 0.03))
+    tufts(11, 12.5, 20, 3, 500, 0.3, color=(0.22, 0.17, 0.06))
+    for _ in range(300):
+        sphere((rng.uniform(1, 21), 0.02, rng.uniform(10, 18)), rng.uniform(0.03, 0.14), mat((0.16, 0.14, 0.11), 0.95), scale=(1, 0.5, 1), rough=0.4, seed=rng.randint(0, 9), sub=1)
+    treeline(-30, -45, 75, 4.5, 220, color=(0.028, 0.05, 0.016), depth=8)
+    conc = concrete_mat((0.145, 0.14, 0.10))
+    dark = mat((0.012, 0.011, 0.009), 0.95, noise=0)
+    # 背の高い本体 (上部は面取り) と左右の下屋
+    prism(((4.6, 3.9), (17.4, 3.9), (17.4, 10.2), (15.6, 12.6), (6.6, 12.6), (4.6, 10.6)), 3.0, 8.6, conc)
+    box((11, 2.0, 5.0), (12.8, 4.0, 4.4), dark)
+    box((11, 4.2, 9.0), (12.6, 0.55, 1.7), conc, bevel=0.03)
+    box((11, 9.7, 8.65), (13.2, 0.55, 0.3), conc, bevel=0.03)
+    box((3.0, 2.9, 7.0), (3.4, 5.8, 3.6), conc, bevel=0.04)
+    box((0.3, 1.6, 8.0), (2.2, 3.2, 2.0), conc, bevel=0.04)
+    box((18.5, 2.2, 8.0), (2.0, 4.4, 2.6), conc, bevel=0.04)
+    for x, sx in ((5.5, 0.5), (8.5, 0.55), (13.5, 0.55), (16.8, 0.5)):
+        box((x, 2.0, 9.3), (sx, 4.0, 1.8), conc, bevel=0.03)
+    for y in (6.2, 8.1):
+        box((11, y, 8.62), (12.8, 0.05, 0.02), dark)
+    for x, y in ((13.6, 7.4), (14.4, 7.4), (13.6, 8.6), (14.4, 8.6), (13.6, 6.2), (14.4, 6.2)):
+        box((x, y, 8.62), (0.55, 0.8, 0.02), mat((0.22, 0.23, 0.2), 0.9, noise=0.8, noise_scale=0.2))
+    steel = mat((0.03, 0.03, 0.03), 0.6, metal=0.6, noise=0)
+    for dx in (0.0, 0.9):
+        cylinder((5.2 + dx, 12.6, 6.5), (3.6 + dx, 17.0, 6.5), 0.09, steel, seg=6)
+    for k in range(6):
+        cylinder((5.2 - k * 0.27, 12.6 + k * 0.73, 6.5), (6.1 - k * 0.27 - 0.27, 13.3 + k * 0.73, 6.5), 0.04, steel, seg=4)
+    person((20.3, 0.0, 13.0), color=(0.55, 0.57, 0.55), seed=4)
+    bodies = body_objects(shot, {
+        0: mat((0.30, 0.17, 0.07), 0.8, noise=0.45, noise_scale=0.2),
+        1: mat((0.035, 0.13, 0.13), 0.6, metal=0.3, noise=0.5, noise_scale=0.4),
+        2: mat((0.05, 0.028, 0.015), 0.85, emit=(1.0, 0.3, 0.05), emit_strength=0.6, noise=0.5, noise_scale=0.2),
+        3: mat((0.13, 0.12, 0.095), 0.95, noise=0.5, noise_scale=0.15),
+    })
+    grey = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.20, 0.19, 0.165), anisotropy=0.25, bounces=2, density_cut=0.02))
+    white = parcel_volume(shot, 1, dict(density_scale=3.0, albedo=(0.85, 0.85, 0.83), anisotropy=0.2, bounces=4, density_cut=0.02))
+    fire = point_light((11, 3.0, 12.0), 0.0, (1.0, 0.42, 0.1), radius=2.0)
+    inner = point_light((7.0, 1.6, 8.6), 0.0, (1.0, 0.5, 0.15), radius=0.4)
+
+    def light(t):
+        inner.data.energy = 900.0 * math.exp(-t / 0.12)
+        fire.data.energy = 9000.0 * min(1.0, max(0.0, t - 1.05) / 0.2) * math.exp(-max(0.0, t - 1.5) / 0.8)
+
+    return hooks(shot, per_frame=(bodies, grey, white), per_time=(light, camera_shake(0.1, 0.006, 5.0, 40.0), camera_shake(1.2, 0.01, 3.0)))
 
 
 SHOTS = {
-    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.6, albedo=(0.8, 0.8, 0.8), emission=2.5, flame_emission=0.6, temp_bias=600, view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=3.0, bounces=3, albedo=(0.92, 0.90, 0.88), emission=7, flame_emission=1.2, temp_bias=800, view="Standard", exposure=-0.1, glare=0.25)},
+    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.5, 0.22, 0.08), bounces=3, emission=0.5, emission_start=350, flame_emission=0.18, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
+    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.8, bounces=3, albedo=(0.92, 0.90, 0.88), emission=7, flame_emission=1.2, temp_bias=800, view="Standard", exposure=-0.1, glare=0.25)},
     "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, view="Standard", glare=0.1, exposure=0.0)},
     "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=10, flame_emission=1.8, temp_bias=600, view="Standard", glare=0.3)},
 }

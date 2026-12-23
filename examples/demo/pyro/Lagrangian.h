@@ -430,7 +430,8 @@ struct ClothSystem {
     uint32_t a, b, c;
     uint32_t con[3];
   };
-  std::vector<glm::vec3> x, v, prev;
+  std::vector<glm::vec3> x, v, prev, kickV;
+  bool kicked = false;
   std::vector<float> w, release, areaMass;
   std::vector<Con> cons;
   std::vector<Tri> tris;
@@ -456,12 +457,17 @@ struct ClothSystem {
     const float tear    = float(c.number("tear", 1.12));
     const float rel     = float(c.number("release", 0));
     const float cuts    = float(c.number("cuts", 0.02)); // 弱い継ぎ目の割合
+    const glm::vec3 kick = v3(c["kick"]);                 // 爆圧の力積が与える初速 [m/s]
+    const float kickSpin = float(c.number("kick_spin", 0));
+    const glm::vec3 axis = glm::normalize(rng.ball() + glm::vec3(1e-3f));
+    const glm::vec3 mid  = o + (U + V) * 0.5f;
     const uint32_t base = uint32_t(x.size());
     const float area    = glm::length(glm::cross(U, V)) / float((nu - 1) * (nv - 1));
     for(int j = 0; j < nv; j++)
       for(int i = 0; i < nu; i++) {
         x.push_back(o + U * (float(i) / (nu - 1)) + V * (float(j) / (nv - 1)));
         v.push_back(glm::vec3(0.0f));
+        kickV.push_back(kick + glm::cross(axis, x.back() - mid) * kickSpin + abcFlow(x.back() * 2.2f + axis * 7.0f, 0.0f) * float(c.number("kick_noise", 0)));
         w.push_back(1.0f / (density * area));
         // 枠への固定 (下辺・上辺・等間隔の支柱)。固定点は動かず、周りがひずみで破断する
         const int every   = int(c.number("pin_every", 0));
@@ -503,10 +509,11 @@ struct ClothSystem {
         tris.push_back({p00, p11, p01, {d, link(p11, p01, 1e-8f, limit(p11, p01)), link(p01, p00, 1e-8f, limit(p01, p00))}});
         link(p10, p01, 1e-7f, 1e9f);
       }
+    const float bend = float(c.number("bend", 2e-3)); // 曲げのコンプライアンス (大きいほど皺が寄る)
     for(int j = 0; j < nv; j++)
       for(int i = 0; i < nu; i++) {
-        if(i + 2 < nu) link(id(i, j), id(i + 2, j), 2e-3f, 1e9f);
-        if(j + 2 < nv) link(id(i, j), id(i, j + 2), 2e-3f, 1e9f);
+        if(i + 2 < nu) link(id(i, j), id(i + 2, j), bend, 1e9f);
+        if(j + 2 < nv) link(id(i, j), id(i, j + 2), bend, 1e9f);
       }
   }
 
@@ -517,6 +524,11 @@ struct ClothSystem {
     std::vector<glm::vec3> wind(tris.size(), glm::vec3(0.0f));
     if(air)
       for(size_t i = 0; i < tris.size(); i++) wind[i] = air((x[tris[i].a] + x[tris[i].b] + x[tris[i].c]) / 3.0f);
+    if(!kicked && t + dt > t0) {
+      for(size_t i = 0; i < x.size(); i++)
+        if(release[i] < 1e8f) v[i] += kickV[i];
+      kicked = true;
+    }
     for(int s = 0; s < sub; s++) {
       const float tt = t + h * float(s);
       // 爆圧 (指数減衰) + 三角形ごとの法線方向の空気力と粘性抵抗

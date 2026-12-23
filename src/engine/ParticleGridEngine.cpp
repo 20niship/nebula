@@ -501,7 +501,7 @@ MPMSimPC ParticleGridEngine::buildPC(float subDt) const {
 // ── GPU タイムスタンプ ────────────────────────────────────────────────────
 
 const char* const* ParticleGridEngine::gpuPassNames() {
-  static const char* n[] = {"sort", "bounds", "zero", "p2g", "grid", "g2p+after"};
+  static const char* n[] = {"sort", "bounds", "zero", "p2g", "grid", "g2p+after", "div", "pressure", "project"};
   return n;
 }
 
@@ -512,6 +512,12 @@ std::vector<double> ParticleGridEngine::gpuPassTimesMs() const {
   vkGetQueryPoolResults(device_, tsPool_, 0, tsUsed_, t.size() * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
   for(uint32_t i = 1; i < tsUsed_; i++) ms[tsPass_[i]] += double(t[i] - t[i - 1]) * gpuTimestampPeriodNs * 1e-6;
   return ms;
+}
+
+void ParticleGridEngine::gpuStamp(VkCommandBuffer cmd, int pass) {
+  if(!enableGpuTimestamps || tsUsed_ >= tsCap_) return;
+  tsPass_[tsUsed_] = uint8_t(pass);
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, tsPool_, tsUsed_++);
 }
 
 // ── ステップ ──────────────────────────────────────────────────────────────
@@ -566,7 +572,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
   // パスの境目にタイムスタンプを書く (enableGpuTimestamps のときだけ)
   tsUsed_ = 0;
   if(enableGpuTimestamps) {
-    const uint32_t need = uint32_t(numSubsteps) * 8u + 8u;
+    const uint32_t need = uint32_t(numSubsteps) * 12u + 8u;
     if(tsPool_ == VK_NULL_HANDLE || tsCap_ < need) {
       if(tsPool_ != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(device_);
@@ -580,11 +586,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
     }
     vkCmdResetQueryPool(cmd, tsPool_, 0, tsCap_);
   }
-  auto ts = [&](int pass) {
-    if(!enableGpuTimestamps) return;
-    tsPass_[tsUsed_] = uint8_t(pass);
-    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, tsPool_, tsUsed_++);
-  };
+  auto ts = [&](int pass) { gpuStamp(cmd, pass); };
   ts(0);
 
   const uint32_t N  = nParticles_; // ライブパーティクル数

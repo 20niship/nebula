@@ -77,6 +77,7 @@ void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
   computeBarrier(cmd);
   dispatchMPM(cmd, kDivergence_, pc, NC);
   computeBarrier(cmd);
+  gpuStamp(cmd, 6);
   for(int it = 0; it < pressureIterations; ++it) {
     for(uint32_t color = 0; color < 2; ++color) {
       MPMSimPC pcc = pc;
@@ -85,8 +86,10 @@ void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
       computeBarrier(cmd);
     }
   }
+  gpuStamp(cmd, 7);
   dispatchMPM(cmd, kProject_, pc, NC);
   computeBarrier(cmd);
+  gpuStamp(cmd, 8);
   syncGpuForProfiling(cmd);
 }
 

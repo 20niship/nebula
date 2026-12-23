@@ -127,6 +127,7 @@ void ComputePipeline::buildPipeline(VkShaderModule shaderModule) {
 void ComputePipeline::init(VkDevice device, VkDescriptorSetLayout bindlessLayout, const std::string& shaderPath, const ShaderDefines& defines) {
   device_             = device;
   bindlessSetLayout_  = bindlessLayout;
+  name                = shaderPath.substr(shaderPath.find_last_of('/') + 1);
   buildPipeline(loadShader(shaderPath, defines));
 }
 
@@ -157,4 +158,5 @@ void ComputePipeline::dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessS
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &bindlessSet, 0, nullptr);
   vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize, pcData);
   vkCmdDispatch(cmd, groupCountX, 1, 1);
+  if(dispatchHook) dispatchHook(cmd, *this);
 }

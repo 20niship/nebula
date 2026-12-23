@@ -381,6 +381,7 @@ void FluidEngine::resetParticles() {
 // ── クリーンアップ ───────────────────────────────────────────────────────────
 
 void FluidEngine::cleanup() {
+  if(tsPool_ != VK_NULL_HANDLE) vkDestroyQueryPool(device_, tsPool_, nullptr), tsPool_ = VK_NULL_HANDLE;
   cleanupKinematicBoundaryStaging();
   kPredictSdf_.cleanup();
   kSdfVelocity_.cleanup();
@@ -476,6 +477,39 @@ void FluidEngine::cleanupKinematicBoundaryStaging() {
 
 // ── 1フレームのシミュレーション ───────────────────────────────────────────────
 
+void FluidEngine::beginStamps(VkCommandBuffer cmd) {
+  tsNames_.clear();
+  if(!enableGpuTimestamps) return;
+  if(tsPool_ == VK_NULL_HANDLE) {
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+    qi.queryCount = kTsMax;
+    vkCreateQueryPool(device_, &qi, nullptr, &tsPool_);
+  }
+  vkCmdResetQueryPool(cmd, tsPool_, 0, kTsMax);
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, tsPool_, 0);
+}
+
+void FluidEngine::stamp(VkCommandBuffer cmd, const char* name) {
+  if(!enableGpuTimestamps || tsNames_.size() + 1 >= kTsMax) return;
+  tsNames_.push_back(name);
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, tsPool_, uint32_t(tsNames_.size()));
+}
+
+std::vector<std::pair<std::string, double>> FluidEngine::gpuPassTimesMs() const {
+  std::vector<std::pair<std::string, double>> out;
+  if(tsPool_ == VK_NULL_HANDLE || tsNames_.empty()) return out;
+  std::vector<uint64_t> t(tsNames_.size() + 1);
+  vkGetQueryPoolResults(device_, tsPool_, 0, uint32_t(t.size()), t.size() * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  for(size_t i = 0; i < tsNames_.size(); i++) {
+    double ms = double(t[i + 1] - t[i]) * gpuTimestampPeriodNs * 1e-6;
+    auto it   = std::find_if(out.begin(), out.end(), [&](auto& e) { return e.first == tsNames_[i]; });
+    if(it == out.end()) out.emplace_back(tsNames_[i], ms);
+    else it->second += ms;
+  }
+  return out;
+}
+
 void FluidEngine::step(VkCommandBuffer cmd, float dt) {
   ZoneScoped;
   FrameMark;
@@ -485,6 +519,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
   auto ds = attrBuf_.descriptorSet;
 
   uploadForces(dt);
+  beginStamps(cmd);
 
   float subDt     = dt / float(std::max(1, numSubsteps));
   uint32_t totalN = cfg_.max_boundary + nFluid_;
@@ -517,46 +552,46 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     // ① Predict + SDF 壁衝突 (1 dispatch; 境界は invMass==0 固定なので nFluid_ のみ)
     {
       ZoneScopedN("PredictSdf");
-      kPredictSdf_.dispatch(cmd, ds, pc, nFluid_);
+      kPredictSdf_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "PredictSdf");
     }
     // predP と cellCount は書き込み先が異なるためバリア不要 (MoltenVK encoder switch 削減)
 
     // ② 空間ハッシュ構築 (compute ゼロクリアで blit エンコーダー遷移を排除)
     {
       ZoneScopedN("ZeroCells");
-      kZeroCells_.dispatch(cmd, ds, pc, cfg_.totalCells());
+      kZeroCells_.dispatch(cmd, ds, pc, cfg_.totalCells()); stamp(cmd, "ZeroCells");
     }
     computeBarrier(cmd); // kHashCount_ が cellCount を読むため必要
 
     {
       ZoneScopedN("HashCount");
-      kHashCount_.dispatch(cmd, ds, pc, totalN);
+      kHashCount_.dispatch(cmd, ds, pc, totalN); stamp(cmd, "HashCount");
     }
     computeBarrier(cmd);
 
     {
       ZoneScopedN("HashScanLocal");
-      kHashScanLocal_.dispatch(cmd, ds, pc, cfg_.totalCells());
+      kHashScanLocal_.dispatch(cmd, ds, pc, cfg_.totalCells()); stamp(cmd, "HashScanLocal");
     }
     computeBarrier(cmd);
 
     {
       // Pass 2b-1: グループサムの prefix scan（1 workgroup × 1024 threads）
       ZoneScopedN("HashScanGlobal");
-      kHashScanGlobal_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), 1);
+      kHashScanGlobal_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), 1); stamp(cmd, "HashScanGlobal");
     }
     computeBarrier(cmd); // exclusive prefix を書き戻してから kHashAddBase_ が読む
 
     // Pass 2b-2: ベース加算を 1024 wg × 256 threads で並列化（旧: 1 wg × 1024 threads × 256 sequential writes）
     {
       ZoneScopedN("HashAddBase");
-      kHashAddBase_.dispatch(cmd, ds, pc, cfg_.totalCells());
+      kHashAddBase_.dispatch(cmd, ds, pc, cfg_.totalCells()); stamp(cmd, "HashAddBase");
     }
     computeBarrier(cmd);
 
     {
       ZoneScopedN("HashSort");
-      kHashSort_.dispatch(cmd, ds, pc, totalN);
+      kHashSort_.dispatch(cmd, ds, pc, totalN); stamp(cmd, "HashSort");
     }
     computeBarrier(cmd);
 
@@ -565,12 +600,12 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
       {
         ZoneScopedN("PbfDensity");
         // 初回のみ27セル走査してnbrListを作り、2回目以降はそのリストを再利用する。dispatchはソート済みスロット順(有効スロット総数)
-        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatch(cmd, ds, pc, nBoundary + nFluid_);
+        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatch(cmd, ds, pc, nBoundary + nFluid_); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
       }
       computeBarrier(cmd);
       {
         ZoneScopedN("PbfDeltaP");
-        kPbfDeltaP_.dispatch(cmd, ds, pc, nBoundary + nFluid_);
+        kPbfDeltaP_.dispatch(cmd, ds, pc, nBoundary + nFluid_); stamp(cmd, "PbfDeltaP");
       }
       computeBarrier(cmd);
     }
@@ -578,7 +613,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     // ⑤+⑥ SDF 再適用 + 速度更新 (1 dispatch; 境界固定のため nFluid_ のみ)
     {
       ZoneScopedN("SdfVelocity");
-      kSdfVelocity_.dispatch(cmd, ds, pc, nFluid_);
+      kSdfVelocity_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "SdfVelocity");
     }
     computeBarrier(cmd);
 
@@ -586,12 +621,12 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     if(vorticityEnabled) {
       {
         ZoneScopedN("VorticityOmega");
-        kVorticityOmega_.dispatch(cmd, ds, pc, nFluid_);
+        kVorticityOmega_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "VorticityOmega");
       }
       computeBarrier(cmd);
       {
         ZoneScopedN("VorticityForce");
-        kVorticityForce_.dispatch(cmd, ds, pc, nFluid_);
+        kVorticityForce_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "VorticityForce");
       }
       computeBarrier(cmd);
     }
@@ -599,14 +634,14 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     // ⑧ XSPH 粘性 (1 回のみ; 境界粒子は typeFlag チェックで除外)
     {
       ZoneScopedN("PbfViscosity");
-      if(viscosityC > 0.0f) kPbfViscosity_.dispatch(cmd, ds, pc, nBoundary + nFluid_); // viscosityC==0は無変化なのでパスごと省略
+      if(viscosityC > 0.0f) kPbfViscosity_.dispatch(cmd, ds, pc, nBoundary + nFluid_), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
     }
 
     // ⑨ 吸収パス（pc.absorberCount==0 のとき完全スキップ）
     if(pc.absorberCount > 0) {
       computeBarrier(cmd);
       ZoneScopedN("Absorb");
-      kAbsorb_.dispatch(cmd, ds, pc, nFluid_);
+      kAbsorb_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "Absorb");
     }
 
     // ⑩ 泡 (foamEnabled==false または maxDiffuseParticles==0 のとき完全スキップ)
@@ -614,18 +649,18 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
       computeBarrier(cmd); // kFoamGenerate_ が直前の viscosity/absorb 更新後の pos/vel/density を読む
       {
         ZoneScopedN("FoamGenerate");
-        kFoamGenerate_.dispatch(cmd, ds, pc, nFluid_);
+        kFoamGenerate_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "FoamGenerate");
       }
       computeBarrier(cmd); // kFoamAdvect_ が kFoamGenerate_ の書き込んだ foam スロットを読む
       ZoneScopedN("FoamAdvect");
-      kFoamAdvect_.dispatch(cmd, ds, pc, cfg_.maxDiffuseParticles);
+      kFoamAdvect_.dispatch(cmd, ds, pc, cfg_.maxDiffuseParticles); stamp(cmd, "FoamAdvect");
     }
 
     // ⑪ 寿命パス (life は v.w; 寿命切れを墓場送り)
     if(lifetimeEnabled_ && nFluid_ > 0) {
       computeBarrier(cmd);
       ZoneScopedN("Lifetime");
-      kLifetime_.dispatch(cmd, ds, pc, nFluid_);
+      kLifetime_.dispatch(cmd, ds, pc, nFluid_); stamp(cmd, "Lifetime");
     }
 
     // 次の substep がある場合のみバリアが必要（次の kPredictSdf_ が vel/pos を読む）

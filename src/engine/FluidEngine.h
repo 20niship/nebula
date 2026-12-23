@@ -73,6 +73,12 @@ public:
   void init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir, const FluidConfig& cfg = {});
   void cleanup();
 
+  // GPU タイムスタンプ (計測用)。enableGpuTimestamps を立てると step() の各パスの後に打ち、
+  // gpuPassTimesMs() が直近 step() のパス名ごとの合計 [ms] を返す (全サブステップ・全反復を合算)。
+  bool enableGpuTimestamps   = false;
+  float gpuTimestampPeriodNs = 1.0f; // VkPhysicalDeviceLimits::timestampPeriod
+  std::vector<std::pair<std::string, double>> gpuPassTimesMs() const;
+
   void emitFromEmitters(float dt);
 
   void step(VkCommandBuffer cmd, float dt);
@@ -212,6 +218,11 @@ private:
   ComputePipeline kAbsorb_;       // 吸収パス（fluid_absorb.comp; pc_.absorberCount>0 のときのみ使用）
   ComputePipeline kFoamGenerate_; // 泡生成パス（pbf_foam_generate.comp; foamEnabled かつ maxDiffuseParticles>0 のときのみ使用）
   ComputePipeline kFoamAdvect_;   // 泡移流・分類パス（pbf_foam_advect.comp; 同上）
+  static constexpr uint32_t kTsMax = 256;
+  VkQueryPool tsPool_ = VK_NULL_HANDLE;
+  std::vector<const char*> tsNames_;
+  void beginStamps(VkCommandBuffer cmd);
+  void stamp(VkCommandBuffer cmd, const char* name);
   ComputePipeline kLifetime_;     // 寿命パス（fluid_lifetime.comp; lifetimeEnabled_ のときのみ使用）
 
   // ── kinematic staging (TC8) ──────────────────────────────────────────────

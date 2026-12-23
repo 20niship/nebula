@@ -79,8 +79,8 @@ public:
   // gpuTimestampPeriodNs は VkPhysicalDeviceLimits::timestampPeriod。パスの並びは gpuPassNames()。
   bool enableGpuTimestamps       = false;
   float gpuTimestampPeriodNs     = 1.0f;
-  static const char* const* gpuPassNames(); // {"sort","bounds","zero","p2g","grid","g2p+after"}
-  static constexpr int kGpuPasses = 6;
+  static const char* const* gpuPassNames(); // {"sort","bounds","zero","p2g","grid","g2p+after","div","pressure","project"}
+  static constexpr int kGpuPasses = 9; // 先頭 6 つは共通、後ろ 3 つは projectGrid 内 (FLIP) の内訳
   std::vector<double> gpuPassTimesMs() const; // kGpuPasses 個。直近の step() の全サブステップ合計
 
   float restitution   = 0.3f;
@@ -154,6 +154,8 @@ protected:
   void dispatchMPMIndirect(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc);
   // NEBULA_TRACY時のみ有効: submit+queueWaitIdleしてZoneScopedN区間に実GPU時間を含める計測専用パス(通常ビルドではno-op)
   void syncGpuForProfiling(VkCommandBuffer cmd);
+  // 直前のタイムスタンプからここまでの区間を pass に計上する (enableGpuTimestamps のときだけ)
+  void gpuStamp(VkCommandBuffer cmd, int pass);
 
   // GPU 側状態の唯一の格納先
   MPMSimPC pc_{};

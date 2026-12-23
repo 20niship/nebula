@@ -68,6 +68,11 @@ struct PyroFx {
   int spongeCells  = 6;
   float spongeRate = 3.0f; // [1/s]
 
+  // ── 安定成層 (キノコ雲の傘が圏界面で水平に広がる)。stratLapse=0 (既定) で無効 ──
+  // 温度は環境の温位からの偏差とみなし、stratHeight より上では上昇 1m あたり stratLapse [K] だけ冷たくなる (dT'/dt = -w dθ/dy)。
+  float stratLapse  = 0.0f; // [K/m]
+  float stratHeight = 0.0f; // [m]
+
   float time = 0.0f; // シミュレーション時刻 (乱流の時間変化用。step() が進める)
 };
 

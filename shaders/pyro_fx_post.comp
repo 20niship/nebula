@@ -13,7 +13,7 @@ layout(push_constant) uniform PC {
     uvec4 res;
     vec4 cool;   // ambientK, cooling, coolingSoot, tempDiss
     vec4 diss;   // densDiss, densDissCore, fuelDiss, spongeRate
-    vec4 sponge; // spongeCells
+    vec4 sponge; // spongeCells, 成層の温位勾配 [K/m], 成層が始まる高さ [m], cellSize
 } pc;
 
 void main() {
@@ -43,6 +43,8 @@ void main() {
         temp = max(Tabs - Ta, 0.0);
     }
     temp *= exp(-pc.cool.w * dt);
+    // 安定成層: 上昇する空気は周囲より冷たくなる (重力波と傘の水平への広がりが生じる)
+    if (pc.sponge.y > 0.0 && (float(y) + 0.5) * pc.sponge.w > pc.sponge.z) temp -= pc.sponge.y * readFloat(pc.velIdx, id * 4u + 1u) * dt;
     dens *= exp(-pc.diss.x * dt / (1.0 + pc.diss.y * max(dens, 0.0)));
     fuel *= exp(-pc.diss.z * dt);
 

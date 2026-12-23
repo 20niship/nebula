@@ -327,7 +327,7 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
     p.res    = glm::uvec4(r, 0u);
     p.cool   = glm::vec4(fx.ambientK, fx.cooling, fx.coolingSoot, fx.tempDiss);
     p.diss   = glm::vec4(fx.densDiss, fx.densDissCore, fx.fuelDiss, fx.spongeRate);
-    p.sponge = glm::vec4(float(fx.spongeCells), 0.0f, 0.0f, 0.0f);
+    p.sponge = glm::vec4(float(fx.spongeCells), fx.stratLapse, fx.stratHeight, cellSize);
     dispatchFx(cmd, kFxPost_, &p, sizeof(p), g1, 1, 1);
   }
   PyroSimPC post = pc;

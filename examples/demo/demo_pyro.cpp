@@ -301,6 +301,8 @@ int main(int argc, char* argv[]) {
     P(liftHeight, "lift_height");
     P(liftMaxVel, "lift_max_vel");
     P(spongeRate, "sponge_rate");
+    P(stratLapse, "strat_lapse");
+    P(stratHeight, "strat_height");
     P(confinementMax, "confinement_max");
     P(maxSpeed, "max_speed");
 #undef P

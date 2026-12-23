@@ -446,7 +446,8 @@ def oak(pos, height, seed, detail=True):
 def static_merge(shot, animated=()):
     """静止メッシュをマテリアルごとに結合し、フレームごとの BVH 再構築を減らす (--look '{"merge_static": 0}' で切る)。"""
     if shot["look"].get("merge_static", 1):
-        merge_static(animated)
+        # merge_static は頂点だけを写すので、ベベル等のモディファイアを持つ物は結合しない
+        merge_static(list(animated) + [o for o in bpy.context.scene.collection.objects if o.modifiers])
 
 
 def seg_dist(x, z, line):

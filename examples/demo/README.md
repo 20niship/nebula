@@ -149,6 +149,8 @@ ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx26
 | `merge_static` (1) | 静止した背景の部品をマテリアルごとに結合する。見た目は同じで描画が速い (0 で無効化) |
 | `haze` (1) | 遠景の大気の霞 (一様な体積)。0 で省く |
 | `prefront_haze` (1) | phoenix のみ。砂塵の前線より先に漂う塵が濃くなる描画上の演出 (シミュレーション外)。0 で省く |
+| `droplets` (1) | rugeley のみ。レンズに付いた雨滴 (描画上の演出)。0 で省く |
+| `albedo_ramps` (なし) | 場所で体積の散乱色を変える `[(軸, 色を使い切る座標, 使わない座標, 色)]`。軸は Blender 座標 (2 が高さ)。指定した shot だけノードが増える |
 | `bounces` / `step_scale` (1.0) | 体積の多重散乱回数 / レイマーチの刻み幅の倍率 (大きいほど速く粗い。全カテゴリ共通) |
 
 主なオプション (`demo_pyro --help` に全て):

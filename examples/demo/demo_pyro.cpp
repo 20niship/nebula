@@ -11,6 +11,7 @@
 #include "engine/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include "pyro/Json.h"
+#include "pyro/Lagrangian.h"
 
 #include <argparse/argparse.hpp>
 #include <glm/gtc/packing.hpp>
@@ -260,7 +261,50 @@ int main(int argc, char* argv[]) {
     const std::string out  = args.out.empty() ? "out/pyro/" + name : args.out;
     fs::create_directories(out);
 
+    lag::System lagr; // shot に parcels / bodies / cloth があるときだけ使う
+    lagr.init(shot, domain);
+
     const auto tStart = Clock::now();
+    if(shot["sources"].arr.empty() && !lagr.empty()) { // 流体を解かない shot (液滴だけ): GPU を使わない
+      Json used = shot;
+      auto num  = [](double v) {
+        Json j;
+        j.type = Json::Number, j.num = v;
+        return j;
+      };
+      used.obj["name"]     = Json{};
+      used.obj["name"].type = Json::String, used.obj["name"].str = name;
+      used.obj["frames"]   = num(frames);
+      std::ofstream(out + "/shot.json") << used.dump() << "\n";
+      float t = 0.0f;
+      for(int frame = 0; frame < frames; frame++) {
+        lagr.step(t, frameDt, substeps, {});
+        t += frameDt;
+        if(args.no_output) continue;
+        lagr.write(out, frame, t);
+        // 描画スクリプトはフレーム番号を frame_*.pyv で数えるので、空の体積を置く
+        char fn[512];
+        std::snprintf(fn, sizeof(fn), "%s/frame_%04d.pyv", out.c_str(), frame);
+        std::ofstream os(fn, std::ios::binary);
+        const uint32_t head[3] = {8, 8, 8}, nc = 3, cnt = 0;
+        os.write("PYV1", 4);
+        os.write(reinterpret_cast<const char*>(head), 12);
+        os.write(reinterpret_cast<const char*>(&cell), 4);
+        os.write(reinterpret_cast<const char*>(&t), 4);
+        os.write(reinterpret_cast<const char*>(&nc), 4);
+        os.write(reinterpret_cast<const char*>(&cnt), 4);
+      }
+      const double total = std::chrono::duration<double>(Clock::now() - tStart).count();
+      struct rusage ru{};
+      getrusage(RUSAGE_SELF, &ru);
+      const glm::uvec3 g = lagr.parcels.n;
+      char js[600];
+      std::snprintf(js, sizeof(js), "{\"shot\":\"%s\",\"grid\":[%u,%u,%u],\"frames\":%d,\"substeps\":%d,\"ms_per_step_median\":%.3f,\"sim_seconds\":%.3f,\"write_seconds\":0,\"total_seconds\":%.3f,\"gpu_buffer_mb\":0,\"ram_peak_mb\":%.1f}\n",
+                    name.c_str(), g.x, g.y, g.z, frames, substeps, total * 1e3 / (frames * substeps), total, total, ru.ru_maxrss / 1024.0);
+      std::ofstream(out + "/stats.json") << js;
+      std::printf("%s", js);
+      return 0;
+    }
     HeadlessCtx ctx;
     ctx.init();
 
@@ -612,15 +656,25 @@ int main(int argc, char* argv[]) {
         simSeconds += ms * 1e-3;
         t += dt;
       }
-      if(!parts.empty()) {
+      if(!parts.empty() || !lagr.empty()) {
         const auto t0 = Clock::now();
         readback({{engine.getVelocityBuffer(), &stVel}});
-        for(int s = 0; s < 4; s++) stepParticles(frameDt / 4.0f, static_cast<float*>(stVel.ptr));
+        const float* vel = static_cast<float*>(stVel.ptr);
+        if(!parts.empty())
+          for(int s = 0; s < 4; s++) stepParticles(frameDt / 4.0f, vel);
+        if(!lagr.empty())
+          lagr.step(t - frameDt, frameDt, 8, [&](const glm::vec3& p) {
+            const glm::ivec3 c = glm::ivec3(glm::floor(p / cell));
+            if(glm::any(glm::lessThan(c, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(c, glm::ivec3(n)))) return glm::vec3(0.0f);
+            const size_t id = size_t(engine.cellIndex(uint32_t(c.x), uint32_t(c.y), uint32_t(c.z))) * 4u;
+            return glm::vec3(vel[id], vel[id + 1], vel[id + 2]);
+          });
         particleSeconds += std::chrono::duration<double>(Clock::now() - t0).count();
       }
       if(!args.no_output && frame % std::max(1, args.output_every) == 0) {
         writeFrame(frame, t);
         writeParticles(frame);
+        lagr.write(out, frame, t);
       }
       if(frame % 20 == 0 || frame + 1 == frames) {
         std::printf("  frame %4d/%d t=%.2fs step=%.1fms\n", frame + 1, frames, t, stepMs.back());

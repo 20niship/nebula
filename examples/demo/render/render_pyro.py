@@ -376,6 +376,7 @@ def main():
     with open(os.path.join(a.sim_dir, "shot.json")) as f:
         shot = json.load(f)
     name = shot["name"]
+    shot["_sim_dir"] = a.sim_dir  # cat_*.py が追加の出力 (液滴・剛体・布) を読むのに使う
     cat = importlib.import_module("cat_" + shot.get("category", "A").lower())
     cfg = cat.SHOTS.get(name, {})
     look = dict(LOOK)

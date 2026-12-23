@@ -30,25 +30,29 @@ def haze(x0, x1, height, z0, z1, density, color=(0.85, 0.87, 0.9)):
 
 
 # ── 共通の部品 ──
-def merge_static(animated_roots=()):
+def merge_static(animated_roots=(), rigid_parents=()):
     """静止している 1 点ものメッシュをマテリアルごとに 1 つへ結合する。窓や瓦礫を 1 個 1 オブジェクトのままにすると
-    フレームごとの同期と BVH 構築が描画時間の大半を占めるため (見た目は変わらない)。"""
+    フレームごとの同期と BVH 構築が描画時間の大半を占めるため (見た目は変わらない)。
+    rigid_parents の直接の子は、親の座標系のまま親ごとに結合する (剛体として一緒に動く部品)。"""
     bpy.context.view_layer.update()
     skip = set()
     for r in animated_roots:
         skip.add(r)
         skip.update(r.children_recursive)
+    for r in rigid_parents:
+        skip.difference_update(r.children)
     groups = {}
     for o in list(bpy.context.scene.collection.objects):
         if o.type != "MESH" or o in skip or o.data.users > 1 or len(o.data.materials) != 1 or o.material_slots[0].link == "OBJECT":
             continue
-        groups.setdefault((o.data.materials[0], o.data.polygons[0].use_smooth if o.data.polygons else False), []).append(o)
-    for (material, smooth), objs in groups.items():
+        parent = o.parent if o.parent in rigid_parents else None
+        groups.setdefault((o.data.materials[0], o.data.polygons[0].use_smooth if o.data.polygons else False, parent), []).append(o)
+    for (material, smooth, parent), objs in groups.items():
         if len(objs) < 2:
             continue
         verts, faces = [], []
         for o in objs:
-            n, m = len(verts), o.matrix_world.copy()
+            n, m = len(verts), (o.matrix_basis if parent else o.matrix_world).copy()
             verts.extend(m @ v.co for v in o.data.vertices)
             faces.extend([n + i for i in p.vertices] for p in o.data.polygons)
         me = bpy.data.meshes.new("merged")
@@ -60,7 +64,7 @@ def merge_static(animated_roots=()):
             old = o.data
             bpy.data.objects.remove(o)
             bpy.data.meshes.remove(old)
-        link(bpy.data.objects.new("merged", me))
+        link(bpy.data.objects.new("merged", me)).parent = parent
 
 
 def _capsule(bm, a, b, r0, r1=None):
@@ -203,83 +207,101 @@ def leafy_tree(x, z, height, width, color, rng, trunk=True):
 
 
 class CrumblingTower:
-    """冷却塔の殻を破片 (面の小区画) に分け、下から潰れながら落ちる様子を解析式で動かす。
+    """冷却塔の殻。崩れるまでは 1 枚の殻として座屈・傾斜しながら沈み、地面に達した所から不定形の破片に割れる。
     頂の沈下量は流体側の固体 (高さ (1 - sink * u^2) 倍) に合わせる。"""
 
-    ROWS, SEG, PR, PS = 30, 96, 3, 6  # 面の分割と、破片 1 個が持つ面の行・列数
+    ROWS, SEG, PIECES = 36, 96, 70  # 面の分割と破片の数
 
     def __init__(self, o, color, rng):
         self.o = o
         (cx, cy, cz), (w, h, _) = o["center"], o["size"]
         self.h = h
-        verts, faces, vpatch, centers = [], [], [], []
-
-        def ring_point(row, col):
-            u = row / self.ROWS
-            r = w / 2 * (0.60 + 0.40 * (abs(u - 0.75) / 0.75) ** 2)
-            a = col / self.SEG * 6.283185
-            return (r * math.cos(a), r * math.sin(a), h * (0.06 + 0.94 * u))
-
-        for pr in range(self.ROWS // self.PR):
-            for ps in range(self.SEG // self.PS):
-                pid, base = len(centers), len(verts)
-                shift = (pr % 2) * (self.PS // 2)  # 割れ目が縦一直線にならないように段ごとにずらす
-                for i in range(self.PR + 1):
-                    for j in range(self.PS + 1):
-                        verts.append(ring_point(pr * self.PR + i, ps * self.PS + j + shift))
-                        vpatch.append(pid)
-                for i in range(self.PR):
-                    for j in range(self.PS):
-                        q = base + i * (self.PS + 1) + j
-                        faces.append((q, q + 1, q + self.PS + 2, q + self.PS + 1))
-                centers.append(ring_point(pr * self.PR + self.PR // 2, ps * self.PS + self.PS // 2 + shift))
-        self.v0 = np.array(verts, np.float32)
-        self.vp = np.array(vpatch)
-        self.c = np.array(centers, np.float32)
-        n = len(centers)
         r = np.random.default_rng(rng.randrange(1 << 30))
-        theta = np.arctan2(self.c[:, 1], self.c[:, 0])
-        self.fac = 1.0 + 0.16 * np.sin(theta + r.uniform(0, 6.28)) + 0.07 * np.sin(3 * theta + r.uniform(0, 6.28))  # 片側が先に潰れる
-        self.pile = r.uniform(0.2, 2.4, n)
+        rows, seg = self.ROWS, self.SEG
+        # 格子点を面内でずらしてから三角形にする (割れ目が格子状に見えないように)
+        jr, jc = r.uniform(-0.28, 0.28, (rows + 1, seg)), r.uniform(-0.28, 0.28, (rows + 1, seg))
+        jr[0] = jr[-1] = 0
+        u = (np.arange(rows + 1)[:, None] + jr) / rows
+        a = (np.arange(seg)[None, :] + jc) / seg * 2 * np.pi
+        rad = w / 2 * (0.60 + 0.40 * (np.abs(u - 0.75) / 0.75) ** 2)
+        grid = np.stack([rad * np.cos(a), rad * np.sin(a), h * (0.06 + 0.94 * u)], -1).reshape(-1, 3).astype(np.float32)
+        tris = []
+        for i in range(rows):
+            for j in range(seg):
+                q = (i * seg + j, i * seg + (j + 1) % seg, (i + 1) * seg + (j + 1) % seg, (i + 1) * seg + j)
+                tris += [q[:3], (q[0], q[2], q[3])] if r.random() < 0.5 else [(q[0], q[1], q[3]), q[1:]]
+        tris = np.array(tris)
+        # 不定形の破片: 下ほど細かい母点への最近傍割り当て (母点ごとに縦横の伸びを変え、境界を乱す)
+        sa = r.uniform(0, 2 * np.pi, self.PIECES)
+        sz = h * (0.06 + 0.94 * r.uniform(0, 1, self.PIECES) ** 1.3)
+        stretch = r.uniform(0.6, 1.7, self.PIECES)
+        ctr = grid[tris].mean(1)
+        ca = np.arctan2(ctr[:, 1], ctr[:, 0]) + r.normal(0, 0.05, len(tris))
+        cz_ = ctr[:, 2] + r.normal(0, h * 0.012, len(tris))
+        da = np.angle(np.exp(1j * (ca[:, None] - sa[None, :]))) * w * 0.33
+        pid = np.argmin((da * stretch) ** 2 + ((cz_[:, None] - sz[None, :]) / stretch) ** 2, axis=1)
+        _, pid = np.unique(pid, return_inverse=True)
+        key, inv = np.unique((pid[:, None] * len(grid) + tris).ravel(), return_inverse=True)  # 破片ごとに頂点を複製
+        self.vp = key // len(grid)
+        self.v0 = grid[key % len(grid)]
+        faces = inv.reshape(-1, 3)
+        n = int(pid.max()) + 1
+        self.c = np.zeros((n, 3), np.float32)
+        np.add.at(self.c, self.vp, self.v0)
+        self.c /= np.bincount(self.vp)[:, None]
+        self.phase = r.uniform(0, 6.28, 3)
+        self.pile = r.uniform(0.2, 2.4, n).astype(np.float32)
         self.out = r.uniform(0.2, 1.0, n)
         self.axis = r.normal(size=(n, 3))
         self.axis /= np.linalg.norm(self.axis, axis=1)[:, None]
         self.spin = r.uniform(-1, 1, n)
         self.me = bpy.data.meshes.new("shell")
-        self.me.from_pydata(verts, [], faces)
-        self.me.materials.append(mat(color, 0.95, noise=0.2, noise_scale=h * 0.1, bump=0.1))
+        self.me.from_pydata(self.v0.tolist(), [], faces.tolist())
+        self.me.materials.append(mat(color, 0.95, noise=0.14, noise_scale=h * 0.1, bump=0.08))
         self.me.polygons.foreach_set("use_smooth", np.ones(len(faces), bool))
         self.ob = link(bpy.data.objects.new("shell", self.me))
         self.ob.location = B((cx, cy - h / 2, cz))
         leg = mat((0.2, 0.19, 0.17), 0.9)
-        rim = ring_point(self.ROWS, 0)[0]
+        rim = w / 2 * (0.60 + 0.40 * (0.75 / 0.75) ** 2)
         for i in range(28):
-            a, b = i / 28 * 6.2832, (i + 0.5) / 28 * 6.2832
-            r0, r1 = w / 2 * 1.03, w / 2 * 0.97
-            cylinder((cx + r0 * math.cos(a), 0, cz + r0 * math.sin(a)), (cx + r1 * math.cos(b), h * 0.075, cz + r1 * math.sin(b)), w * 0.006, leg, seg=6)
-        del rim
+            a0, a1 = i / 28 * 6.2832, (i + 0.5) / 28 * 6.2832
+            r0, r1 = rim * 1.03, rim * 0.97
+            cylinder((cx + r0 * math.cos(a0), 0, cz + r0 * math.sin(a0)), (cx + r1 * math.cos(a1), h * 0.075, cz + r1 * math.sin(a1)), w * 0.006, leg, seg=6)
+
+    def _shell(self, p, u):
+        """割れる前の殻の連続な変形: 片側が先に沈み、腰の高さでくびれて折れ、頂が傾く。"""
+        o, h = self.o, self.h
+        th = np.arctan2(p[:, 1], p[:, 0])
+        z0 = p[:, 2]
+        fac = 1.0 + 0.16 * np.sin(th + self.phase[0]) + 0.07 * np.sin(3 * th + self.phase[1])
+        side = np.cos(th - self.phase[2])
+        v = z0 / h
+        y = z0 - o["sink"] * h * u * u * fac - u * h * 0.07 * (1 + side) * v
+        pinch = 1.0 - min(1.0, 2.2 * u) * np.exp(-((v - 0.42) / 0.14) ** 2) * (0.22 + 0.2 * side) + 0.07 * u * np.sin(4 * th + 9 * v + self.phase[0])
+        radial = p[:, :2] / np.linalg.norm(p[:, :2], axis=1)[:, None]
+        q = np.empty_like(p)
+        q[:, :2] = p[:, :2] * pinch[:, None] + radial * 0.3 * u
+        q[:, 0] += np.sin(math.radians(o.get("tilt", 0.0)) * min(1.0, 2.0 * u) * 2.0) * np.maximum(y, 0.0)
+        q[:, 2] = y
+        return q
 
     def update(self, t):
         o = self.o
         u = min(1.0, max(0.0, (t - o["collapse_start"]) / o["collapse_duration"]))
-        drop = o["sink"] * self.h * u * u
-        y = self.c[:, 2] - drop * self.fac
-        broken = y < self.pile
-        need = np.maximum(self.c[:, 2] - self.pile, 0.0) / (self.fac * o["sink"] * self.h)
-        tb = o["collapse_start"] + np.sqrt(np.clip(need, 0, 1)) * o["collapse_duration"]
+        c = self._shell(self.c, u)
+        broken = (c[:, 2] < self.pile) & (u > 0)
+        fac = o["sink"] * self.h
+        tb = o["collapse_start"] + np.sqrt(np.clip((self.c[:, 2] - self.pile) / fac, 0, 1)) * o["collapse_duration"]
         s = np.where(broken, np.clip((t - tb) / 0.7, 0.0, 1.0), 0.0)
-        dz = np.where(broken, self.pile, y) - self.c[:, 2]
         radial = self.c[:, :2] / np.linalg.norm(self.c[:, :2], axis=1)[:, None]
-        lean = math.radians(o.get("tilt", 0.0)) * u * u * 2.0
-        off = np.zeros_like(self.c)
-        off[:, :2] = radial * (self.out * (s * (2.0 - s) * 3.0 + 0.35 * u))[:, None]
-        off[:, 2] = dz
-        off[:, 0] += np.sin(lean) * np.maximum(y, 0.0)
-        ang = self.spin * (0.12 * u + 1.6 * s)
+        c[:, :2] += radial * (self.out * s * (2.0 - s) * 3.0)[:, None]
+        c[:, 2] = np.where(broken, self.pile, c[:, 2])
+        ang = self.spin * 1.6 * s
         rel = self.v0 - self.c[self.vp]
         k, a = self.axis[self.vp], ang[self.vp][:, None]
         rot = rel * np.cos(a) + np.cross(k, rel) * np.sin(a) + k * (k * rel).sum(1)[:, None] * (1 - np.cos(a))  # Rodrigues
-        p = (self.c + off)[self.vp] + rot
+        mix = np.clip(s * 3.0, 0.0, 1.0)[self.vp][:, None]
+        p = self._shell(self.v0, u) * (1 - mix) + (c[self.vp] + rot) * mix
         p[:, 2] = np.maximum(p[:, 2], 0.05)
         self.me.vertices.foreach_set("co", p.astype(np.float32).ravel())
         self.me.update()
@@ -306,7 +328,7 @@ def rugeley(shot):
                 return t0 + (t1 - t0) * (f - f0) / (f1 - f0)
         return prof[-1][1]
 
-    greens = [(0.085, 0.15, 0.055), (0.13, 0.21, 0.075), (0.055, 0.10, 0.052), (0.105, 0.165, 0.09)]
+    greens = [(0.055, 0.10, 0.038), (0.082, 0.14, 0.05), (0.034, 0.066, 0.034), (0.066, 0.108, 0.058)]
     _leaves.clear()
     for layer, (dist, count, scale) in enumerate(((33, 30, 0.62), (37, 26, 0.86), (42, 30, 1.0), (49, 30, 0.95))):
         for i in range(count):
@@ -325,7 +347,7 @@ def rugeley(shot):
         leafy_tree(x, z, rng.uniform(3.5, 9.0), rng.uniform(3.5, 6.0), greens[rng.randrange(4)], rng, trunk=False)
 
     # 群衆: 数人ずつのかたまりを不規則に置く (カメラから 9-16 m)
-    cols = [(0.01, 0.022, 0.08), (0.01, 0.01, 0.013), (0.01, 0.01, 0.013), (0.022, 0.025, 0.03), (0.12, 0.012, 0.018), (0.015, 0.06, 0.24), (0.09, 0.1, 0.11), (0.035, 0.045, 0.03), (0.025, 0.16, 0.18), (0.45, 0.16, 0.22), (0.3, 0.32, 0.36)]
+    cols = [(0.008, 0.015, 0.05), (0.006, 0.006, 0.008), (0.006, 0.006, 0.008), (0.014, 0.016, 0.02), (0.012, 0.012, 0.014), (0.06, 0.008, 0.012), (0.01, 0.035, 0.14), (0.05, 0.055, 0.062), (0.02, 0.026, 0.018), (0.012, 0.07, 0.08), (0.22, 0.08, 0.11), (0.16, 0.17, 0.2)]
     spots = []
     taken = []
     for g in range(17):
@@ -349,7 +371,7 @@ def rugeley(shot):
             k = h / 1.75
             box((x + 0.07 * k - math.sin(yaw) * 0.28, 1.72 * k, z - 0.29 * k), (0.15 * k, 0.085 * k, 0.015), phone, rot_y=yaw)
 
-    towers = [CrumblingTower(o, (0.34, 0.235, 0.19), rng) for o in shot["obstacles"]]
+    towers = [CrumblingTower(o, (0.23, 0.165, 0.14), rng) for o in shot["obstacles"]]
 
     def hook(t):
         for tw in towers:
@@ -398,7 +420,7 @@ def _slab_block(center, size, wall, rng, roof_dark=False, balcony=None):
 
 
 def hna(shot):
-    world((0.66, 0.73, 0.72), (0.88, 0.91, 0.87), strength=1.05, clouds=0.35, cloud_color=(0.94, 0.95, 0.95))
+    world((0.66, 0.73, 0.72), (0.88, 0.91, 0.87), strength=1.25, clouds=0.35, cloud_color=(0.94, 0.95, 0.95))
     sun((-0.7, 0.6, 0.35), 2.3, angle=18)
     ground("none")
     box((0, -0.5, 0), (900, 1.0, 900), mat((0.14, 0.065, 0.038), 0.95, noise=0.45, noise_scale=2.5, bump=0.8))
@@ -456,22 +478,39 @@ def hna(shot):
     w, h, d = o["size"]
     root = link(bpy.data.objects.new("target", None))
     root.location = B((cx, 0, cz))
+    cuts = (0.0, 10.85, 20.15, h + 4.0)  # 下段・中段・上段の境 (階の境目)
+    secs = []
+    for y0 in cuts[:3]:
+        e = link(bpy.data.objects.new("section", None))
+        e.parent = root
+        e.location = (0, 0, y0)
+        secs.append(e)
     objs = []
     body = mat((0.56, 0.55, 0.44), 0.85, noise=0.35, noise_scale=0.9)
     dark = mat((0.05, 0.045, 0.04), 0.9, noise=0.6, noise_scale=0.7)
     yellow = mat((0.60, 0.46, 0.16), 0.7, noise=0.35, noise_scale=0.6)
     win = mat((0.04, 0.05, 0.06), 0.2, noise=0.6, noise_scale=0.8, bump=0)
-    objs.append(box((0, h / 2, -0.6), (w * 0.86, h, d * 0.8), body))
-    for side in (-1, 1):  # 左右の張り出し (階段室と住戸)
-        objs.append(box((side * w * 0.39, h / 2 + 1.0, 0.2), (w * 0.22, h + 2.0, d * 0.95), body))
+    for y0, y1 in ((0.0, cuts[1]), (cuts[1], cuts[2]), (cuts[2], h)):
+        objs.append(box((0, (y0 + y1) / 2, -0.6), (w * 0.86, y1 - y0, d * 0.8), body))
+        top = y1 + (2.0 if y1 == h else 0.0)
+        for side in (-1, 1):  # 左右の張り出し (階段室と住戸)
+            objs.append(box((side * w * 0.39, (y0 + top) / 2, 0.2), (w * 0.22, top - y0, d * 0.95), body))
     nf = int(h / 1.55)
     for f in range(nf):
         y = f * 1.55
         low = f < 4
         objs.append(box((0, y + 0.75, d / 2 - 0.9), (w * 0.56, 1.3, 0.2), dark))
-        objs.append(box((0, y + 1.5, d / 2 - 0.35), (w * 0.62, 0.22, 1.3), yellow if not low else body))
-        if not low:
-            objs.append(box((0, y + 1.32, d / 2 + 0.28), (w * 0.62, 0.42, 0.08), yellow))
+        if low:
+            objs.append(box((0, y + 1.5, d / 2 - 0.35), (w * 0.62, 0.22, 1.3), body))
+        else:  # 手前に張り出した弧状のバルコニー (床版と腰壁)
+            for k in range(6):
+                xa, xb = (k / 6 - 0.5) * w * 0.62, ((k + 1) / 6 - 0.5) * w * 0.62
+                za, zb = (d / 2 - 0.05 + 0.95 * (1 - (2 * xx / (w * 0.62)) ** 2) for xx in (xa, xb))
+                L, yaw = math.hypot(xb - xa, zb - za), math.atan2(zb - za, xb - xa)
+                for size, yy, zz in (((L * 1.03, 0.18, 0.9), 1.5, -0.4), ((L * 1.03, 0.4, 0.08), 1.32, 0.0)):
+                    ob = box(((xa + xb) / 2, y + yy, (za + zb) / 2 + zz), size, yellow)
+                    ob.rotation_euler.z = -yaw  # sim の z は Blender の -y
+                    objs.append(ob)
         for i in range(5):
             objs.append(box((-w * 0.25 + i * w * 0.125, y + 0.75, d / 2 - 0.15), (0.16, 1.5, 0.16), body))
         for side in (-1, 1):
@@ -487,17 +526,42 @@ def hna(shot):
                 objs.append(slab)
     objs.append(box((w * 0.1, h + 1.2, -0.5), (w * 0.4, 2.4, d * 0.4), body))
     for ob in objs:
-        ob.parent = root
+        i = 2 if ob.location.z >= cuts[2] else 1 if ob.location.z >= cuts[1] else 0
+        ob.location.z -= cuts[i]
+        ob.parent = secs[i]
     root.rotation_euler.z = math.radians(19)  # 参考と同じく斜めに見せる (左の側面が見える)
+
+    # 折れた所から剥がれて落ちる大きな躯体片 (放物運動)
+    rc = random.Random(31)
+    chunks = []
+    for i in range(22):
+        y0 = rc.uniform(9, 27)
+        ob = box((cx, y0, cz), (rc.uniform(0.3, 1.6), rc.uniform(0.15, 0.8), rc.uniform(0.3, 1.0)), body if i % 6 else yellow)
+        ob.hide_render = True
+        chunks.append((ob, (cx + rc.uniform(-5.5, 3.0), y0, cz + rc.uniform(2.0, 5.0)), (rc.uniform(-5.0, 1.5), rc.uniform(-3.0, 0.5), rc.uniform(0.5, 3.5)),
+                       (rc.uniform(-4, 4), rc.uniform(-4, 4), rc.uniform(-4, 4)), o["collapse_start"] + rc.uniform(0.9, 2.4)))
     if shot["look"].get("merge_static", 1):
-        merge_static([root, heap])
+        merge_static([root, heap] + [c[0] for c in chunks], rigid_parents=secs)
 
     def hook(t):
         u = min(1.0, max(0.0, (t - o["collapse_start"]) / o["collapse_duration"]))
         u2 = u * u
-        # 一体で落下しながら傾く (下から潰れた分は地面の下へ消える)
+        # 下の階から潰れて沈む (潰れた分は地面の下へ消える)。途中で折れ、上段は左手前へ倒れ込みながら落ちる
         root.location = B((cx - 1.2 * u2, -h * o["sink"] * u2, cz))
-        root.rotation_euler.y = -math.radians(o["tilt"]) * u2
+        root.rotation_euler.y = -math.radians(o["tilt"]) * u2 * 0.5
+        k_top = min(1.0, max(0.0, (u - 0.22) / 0.55)) ** 1.5
+        k_mid = min(1.0, max(0.0, (u - 0.35) / 0.5)) ** 1.5
+        secs[2].rotation_euler = (math.radians(14) * k_top, -math.radians(26) * k_top, math.radians(-8) * k_top)
+        secs[2].location = (-2.6 * k_top, -1.0 * k_top, cuts[2] - 1.5 * k_top - 9.0 * max(0.0, u - 0.75) / 0.25)
+        secs[1].rotation_euler = (math.radians(-4) * k_mid, math.radians(11) * k_mid, 0)
+        secs[1].location = (0.8 * k_mid, 0, cuts[1])
+        for ob, p0, v, spin, t0 in chunks:
+            dt = t - t0
+            y = p0[1] + v[1] * dt - 4.9 * dt * dt
+            ob.hide_render = dt < 0 or y < 0
+            if not ob.hide_render:
+                ob.location = B((p0[0] + v[0] * dt, y, p0[2] + v[2] * dt))
+                ob.rotation_euler = tuple(a * dt for a in spin)
         heap.scale.z = 0.05 + 0.6 * u
         heap.location = B((cx, -0.3, cz))
 
@@ -567,7 +631,7 @@ def _altocumulus_world():
 
 def haboob(shot):
     _altocumulus_world()
-    sun((0.92, 0.26, 0.28), 8.0, color=(1.0, 0.64, 0.38), angle=2.0)
+    sun((0.72, 0.30, 0.62), 6.5, color=(1.0, 0.70, 0.48), angle=2.0)
     if shot["look"].get("haze", 1):
         haze(-260, -6, 70, -200, 40, 0.012, (0.80, 0.50, 0.30))
     ground("none")
@@ -575,9 +639,9 @@ def haboob(shot):
     if shot["look"].get("haze", 1):
         haze(-600, 700, 26, -600, -40, 0.004, (0.90, 0.68, 0.48))
     rng = random.Random(5)
-    walls = [mat(c, 0.9, noise=0.25, noise_scale=1.0) for c in ((0.018, 0.010, 0.007), (0.032, 0.019, 0.013), (0.010, 0.008, 0.008), (0.048, 0.036, 0.027))]
+    walls = [mat(c, 0.9, noise=0.25, noise_scale=1.0) for c in ((0.012, 0.006, 0.004), (0.022, 0.012, 0.008), (0.006, 0.005, 0.005), (0.032, 0.022, 0.016))]
     red = mat((0.038, 0.007, 0.004), 0.8, noise=0.4, noise_scale=0.5)
-    flat = mat((0.14, 0.115, 0.095), 0.8, noise=0.3, noise_scale=1.5)
+    flat = mat((0.10, 0.075, 0.06), 0.8, noise=0.3, noise_scale=1.5)
     dark = mat((0.012, 0.01, 0.01), 0.5, noise=0)
 
     def house(x, z, w, h, d, tile):
@@ -607,25 +671,52 @@ def haboob(shot):
         for k in range(3):
             tree((x + rng.uniform(-0.9, 0.9), -k * 0.7, z + rng.uniform(-1, 1)), h, width=h * 0.55, color=(0.016, 0.016, 0.005), seed=int(x * 3) + k, trunk=False)
     # 遠くの岩山 (砂塵に飲み込まれる)
-    for x, r, hh in ((63, 3.2, 3.4), (65.5, 2.4, 2.2), (60.5, 2.0, 1.6)):
-        sphere((x, 0, 30), r, walls[2], scale=(1.0, hh / r, 0.8), rough=0.12, seed=int(x))
+    for x, r, hh in ((51.8, 2.4, 7.2), (54.2, 2.2, 6.3), (49.4, 2.2, 5.8)):  # なだらかな岩山。裾は手前の屋根に隠れる
+        sphere((x, 0, 30), r, walls[2], scale=(1.9, hh / r, 0.8), rough=0.07, seed=int(x))
     if shot["look"].get("merge_static", 1):
         merge_static()
     if not shot["look"].get("prefront_haze", 1):
         return None
-    # 前線より先に漂う砂塵。シミュレーションには含めず、時間とともに濃くする描画上の演出 (look の prefront_haze=0 で切れる)
-    front = haze(-30, 114, 46, 34, 62, 0.001, (0.95, 0.68, 0.45))
-    socket = front.data.materials[0].node_tree.nodes["Principled Volume"].inputs["Density"]
+    # 前線より先に漂う砂塵。シミュレーションには含めず、時間とともに濃くする描画上の演出 (look の prefront_haze=0 で切れる)。
+    # 左ほど砂塵の層が厚く日が届きにくいので、左を濃い褐色、右を淡い桃色にする
+    front = haze(-45, 130, 48, 27, 37, 0.001, (0.95, 0.68, 0.45))  # 手前の街は霞ませず黒い影のまま残す
+    nt = front.data.materials[0].node_tree
+    vol = nt.nodes["Principled Volume"]
+    N, L = nt.nodes.new, nt.links.new
+    geo = N("ShaderNodeNewGeometry")
+    sep = N("ShaderNodeSeparateXYZ")
+    L(geo.outputs["Position"], sep.inputs[0])
+
+    def ramp(x0, x1, v0, v1):
+        m = N("ShaderNodeMapRange")
+        m.interpolation_type = "SMOOTHSTEP"
+        m.inputs["From Min"].default_value = x0
+        m.inputs["From Max"].default_value = x1
+        m.inputs["To Min"].default_value = v0
+        m.inputs["To Max"].default_value = v1
+        L(sep.outputs["X"], m.inputs["Value"])
+        return m.outputs["Result"]
+
+    col = N("ShaderNodeMix")
+    col.data_type = "RGBA"
+    L(ramp(4.0, 48.0, 0.0, 1.0), col.inputs["Factor"])
+    col.inputs["A"].default_value = (0.26, 0.10, 0.04, 1)
+    col.inputs["B"].default_value = (0.90, 0.68, 0.50, 1)
+    L(col.outputs["Result"], vol.inputs["Color"])
+    add = N("ShaderNodeMath")
+    L(ramp(-5.0, 52.0, 0.075, 0.0), add.inputs[0])
+    L(add.outputs[0], vol.inputs["Density"])
 
     def hook(t):
-        u = min(1.0, max(0.0, (t - 2.0) / 5.5))
-        socket.default_value = 0.002 + 0.020 * u * u
+        u = min(1.0, max(0.0, (t - 1.5) / 6.0))
+        add.inputs[1].default_value = 0.004 + 0.045 * u * u
 
+    hook(0.0)
     return hook
 
 
 SHOTS = {
-    "rugeley-cooling-towers-dust": {"scene": rugeley, "look": dict(density_scale=0.8, albedo=(0.97, 0.90, 0.87), density_cut=0.02, bounces=6, debris_color=(0.18, 0.15, 0.13))},
-    "hna-building-implosion-dust": {"scene": hna, "look": dict(density_scale=3.2, albedo=(0.95, 0.87, 0.76), density_cut=0.12, bounces=2, anisotropy=0.25, debris_color=(0.16, 0.13, 0.10))},
-    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(density_scale=0.11, albedo=(0.97, 0.76, 0.60), anisotropy=0.1, bounces=4, look="AgX - High Contrast", exposure=0.0)},
+    "rugeley-cooling-towers-dust": {"scene": rugeley, "look": dict(density_scale=1.15, albedo=(0.95, 0.87, 0.83), density_cut=0.06, bounces=6, debris_color=(0.18, 0.15, 0.13))},
+    "hna-building-implosion-dust": {"scene": hna, "look": dict(density_scale=3.2, albedo=(0.96, 0.85, 0.71), density_cut=0.12, bounces=2, anisotropy=0.25, debris_color=(0.16, 0.13, 0.10))},
+    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(density_scale=0.085, albedo=(0.96, 0.80, 0.68), anisotropy=0.1, bounces=4, step_scale=1.5, look="AgX - High Contrast", exposure=-0.05)},
 }

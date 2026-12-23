@@ -11,7 +11,7 @@ public:
   FLIPEngine() {
     numSubsteps = 4;
     p2gGroupSize  = 256;
-    activeGridBox = false; // 圧力投影 (classify/divergence/pressure/project) が全セルを走査する
+    activeBoxMargin = 1; // 圧力投影は粒子が触れる節点の 1 つ外側の種類 (空気/壁) と圧力まで読む
     flip_ratio  = 0.95f;
   }
 

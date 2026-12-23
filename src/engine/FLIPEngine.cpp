@@ -73,22 +73,24 @@ void FLIPEngine::fillPC(MPMSimPC& pc) const { pc.xi_hard = densityCorrection; }
 
 void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
   const uint32_t NC = pc.hashCells;
-  dispatchMPM(cmd, kClassify_, pc, NC);
-  computeBarrier(cmd);
-  dispatchMPM(cmd, kDivergence_, pc, NC);
-  computeBarrier(cmd);
+  // アクティブ領域があればその 3D indirect dispatch、なければ全セルの 1D dispatch (flip_common.glsl)
+  auto run = [&](ComputePipeline& k, const MPMSimPC& p) {
+    if(p.boxIdx != 0) dispatchMPMIndirect(cmd, k, p);
+    else dispatchMPM(cmd, k, p, NC);
+    computeBarrier(cmd);
+  };
+  run(kClassify_, pc);
+  run(kDivergence_, pc);
   gpuStamp(cmd, 6);
   for(int it = 0; it < pressureIterations; ++it) {
     for(uint32_t color = 0; color < 2; ++color) {
       MPMSimPC pcc = pc;
       pcc.pass     = color;
-      dispatchMPM(cmd, kPressure_, pcc, NC);
-      computeBarrier(cmd);
+      run(kPressure_, pcc);
     }
   }
   gpuStamp(cmd, 7);
-  dispatchMPM(cmd, kProject_, pc, NC);
-  computeBarrier(cmd);
+  run(kProject_, pc);
   gpuStamp(cmd, 8);
   syncGpuForProfiling(cmd);
 }

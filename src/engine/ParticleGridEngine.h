@@ -46,8 +46,10 @@ public:
   // trueならmpm_grid_update.compのatomicAdd集計とstep()冒頭のゼロクリアdispatchを毎フレーム発行する。falseなら両方とも一切発行されずGPU負荷は増えない(既定false)。
   bool enableColliderForceFeedback = false;
   // true なら粒子が触れる格子ノードの AABB (アクティブ領域) だけをゼロクリア/グリッド更新する (結果は全セル処理と同一)。
-  // FLIP は圧力投影が全セルを走査するので使えない (FLIPEngine が false にする)。
+  // FLIP は圧力投影 (classify/divergence/pressure/project) もこの領域だけを処理する (余白 activeBoxMargin = 1)。
   bool activeGridBox = true;
+  // アクティブ領域を粒子が触れる節点の外側へ広げる節点数 (init() 前に設定)。FLIP の圧力投影は 1 つ外側の種類・圧力まで読むので 1。
+  uint32_t activeBoxMargin = 0;
   // P2G の local_size_x (共有メモリタイル集約の粒度)。粒子の並びが空間的にまとまっているほどタイルが効く。
   // 小さいほどタイルが小さくて済むが、グループ数が増える。MPM(雪崩) は 64、FLIP は 256 が最速だった。init() 前に設定する
   uint32_t p2gGroupSize = 128;

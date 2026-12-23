@@ -4,7 +4,7 @@
 
 // 粒子が P2G/G2P で触れる格子ノードの AABB を求める (アクティブ領域)。
 // ワークグループ内で共有メモリの atomic で縮約し、グループごとに 1 回だけグローバルへ atomicMin/Max する。
-// activeBox バッファ: [0..2]=最小ノード (初期値 0xFFFFFFFF), [3..5]=最大ノード (初期値 0)。mpm_bounds_finish.comp が消費して初期値に戻す。
+// activeBox バッファ: [0..2]=最小ノード (初期値 0xFFFFFFFF), [3..5]=最大ノード (初期値 0), [6]=余白 (init() が書く。既定 0)。mpm_bounds_finish.comp が消費して初期値に戻す。
 // 触れるノードは P2G/G2P と同じ base = floor(xp/h) - 1 から +2 までの 3 ノード (領域外はクランプ)。
 // dispatch: (particleCount + 255) / 256
 
@@ -25,8 +25,10 @@ void main() {
         vec3 xp    = readVec4(pc.posIdx, p).xyz;
         ivec3 base = ivec3(floor(xp / pc.cellSize)) - ivec3(1);
         ivec3 top  = ivec3(pc.gridRes) - ivec3(1);
-        uvec3 lo   = uvec3(clamp(base, ivec3(0), top));
-        uvec3 hi   = uvec3(clamp(base + ivec3(2), ivec3(0), top));
+        // 余白 (箱の語 6): FLIP の圧力投影は粒子が触れる節点の 1 つ外側の種類 (空気/壁) と圧力も読むので、その分だけ広げる (0=広げない)
+        int margin = int(buffers[pc.boxIdx].data[6]);
+        uvec3 lo   = uvec3(clamp(base - ivec3(margin), ivec3(0), top));
+        uvec3 hi   = uvec3(clamp(base + ivec3(2 + margin), ivec3(0), top));
         atomicMin(sMin[0], lo.x); atomicMin(sMin[1], lo.y); atomicMin(sMin[2], lo.z);
         atomicMax(sMax[0], hi.x); atomicMax(sMax[1], hi.y); atomicMax(sMax[2], hi.z);
     }

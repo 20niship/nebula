@@ -163,6 +163,7 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     pc_.boxIdx = attrBuf_.addAttribute("activeBox", sizeof(uint32_t), 32);
     uint32_t init[32] = {};
     for(int i = 0; i < 3; ++i) init[i] = 0xFFFFFFFFu;
+    init[6] = activeBoxMargin;
     attrBuf_.upload("activeBox", init, sizeof(init), cmdPool_, queue_);
   }
 

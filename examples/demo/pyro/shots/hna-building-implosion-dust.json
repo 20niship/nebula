@@ -11,7 +11,7 @@
   "sources": [
     {"shape": "box", "center": [22, 1.5, 16], "size": [5.5, 1.4, 5.5], "t0": 0.05, "t1": 0.5, "density": 3.0, "temperature": 10, "expansion": 1.6, "radial": 9, "velocity": [-1.5, 0.5, 2], "noise": 0.7, "breakup": 0.8, "noise_scale": 1.8, "churn": 2, "seed": 141},
     {"shape": "box", "center": [18.5, 13, 18.5], "size": [2.5, 0.8, 2.5], "t0": 0.45, "t1": 1.1, "density": 2.2, "temperature": 8, "velocity": [-7, 0, 3], "vel_rate": 6, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.2, "churn": 2, "seed": 143},
-    {"shape": "cylinder", "center": [22, 2.2, 16], "size": [5.5, 2.2, 5.5], "t0": 0.6, "t1": 3.2, "fade_in": 0.4, "fade_out": 1.0, "density": 2.6, "temperature": 5, "expansion": 0.45, "radial": 3.5, "velocity": [-1.5, 1.0, 2.5], "noise": 0.7, "breakup": 0.85, "noise_scale": 2.0, "churn": 1.2, "seed": 142},
+    {"shape": "cylinder", "center": [22, 2.2, 16], "size": [5.5, 2.2, 5.5], "t0": 0.6, "t1": 2.9, "fade_in": 0.4, "fade_out": 1.0, "density": 2.6, "temperature": 5, "expansion": 0.45, "radial": 3.5, "velocity": [-1.5, 1.0, 2.5], "noise": 0.7, "breakup": 0.85, "noise_scale": 2.0, "churn": 1.2, "seed": 142},
     {"shape": "ring", "center": [22, 5.5, 16], "size": [5.2, 2.0, 1.6], "t0": 0.9, "t1": 3.0, "fade_out": 1.0, "density": 2.2, "temperature": 16, "velocity": [-0.5, 5.5, 0.8], "vel_rate": 3, "noise": 0.7, "breakup": 0.85, "noise_scale": 1.6, "churn": 1.5, "seed": 144}
   ],
   "obstacles": [

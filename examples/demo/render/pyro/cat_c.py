@@ -294,6 +294,7 @@ def _altocumulus_world():
 def haboob(shot):
     _altocumulus_world()
     sun((0.92, 0.22, 0.22), 6.0, color=(1.0, 0.62, 0.34), angle=1.0)
+    haze(-260, -6, 70, -200, 40, 0.012, (0.80, 0.50, 0.30))
     ground("none")
     box((42, -0.5, 0), (3000, 1.0, 3000), mat((0.07, 0.04, 0.025), 0.95, noise=0.4, noise_scale=4.0))
     haze(-600, 700, 26, -600, -40, 0.004, (0.90, 0.68, 0.48))
@@ -336,6 +337,6 @@ def haboob(shot):
 
 SHOTS = {
     "rugeley-cooling-towers-dust": {"scene": rugeley, "look": dict(density_scale=0.8, albedo=(0.97, 0.90, 0.87), density_cut=0.02, bounces=6, debris_color=(0.18, 0.15, 0.13))},
-    "hna-building-implosion-dust": {"scene": hna, "look": dict(density_scale=2.6, albedo=(0.90, 0.81, 0.70), density_cut=0.03, bounces=4, anisotropy=0.25, debris_color=(0.16, 0.13, 0.10))},
-    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(density_scale=0.17, albedo=(0.95, 0.77, 0.62), anisotropy=0.15, bounces=6, look="AgX - High Contrast", exposure=0.15)},
+    "hna-building-implosion-dust": {"scene": hna, "look": dict(density_scale=2.6, albedo=(0.90, 0.81, 0.70), density_cut=0.03, bounces=3, anisotropy=0.25, debris_color=(0.16, 0.13, 0.10))},
+    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(density_scale=0.15, albedo=(0.95, 0.77, 0.62), anisotropy=0.15, bounces=4, look="AgX - High Contrast", exposure=0.15)},
 }

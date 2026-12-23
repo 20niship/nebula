@@ -34,7 +34,7 @@
   "max_temp_k": 1750,
   "soot_yield": 2.0,
   "expansion": 0.45,
-  "cooling": 0.25,
+  "cooling": 0.18,
   "temp_diss": 0.15,
   "dens_diss": 0.12,
   "dens_diss_core": 3.0,
@@ -45,7 +45,7 @@
   "buoyancy": 0.012,
   "upres": 2,
   "upres_turb": 1.2,
-  "upres_shell": 1.2,
+  "upres_shell": 0.4,
   "rad_opacity": 1.5,
   "rad_length": 1.5
  },

@@ -30,7 +30,7 @@ struct Args : public argparse::Args {
   int& frames         = kwarg("frames", "output frames (24fps で 600 = 25 秒)").set_default(600);
   float& fps          = kwarg("fps", "output frame rate").set_default(32.0f);
   int& substeps       = kwarg("substeps", "FLIP substeps per output frame").set_default(6);
-  int& pressure_iters = kwarg("pressure-iters", "pressure GS iterations").set_default(20);
+  int& pressure_iters = kwarg("pressure-iters", "pressure GS iterations (warm start なので 8 で十分。冷スタートなら 20 程度)").set_default(8);
   float& paddle_amp   = kwarg("paddle-amp", "wave paddle amplitude [m]").set_default(2.5f);
   float& paddle_omega = kwarg("paddle-omega", "wave paddle angular frequency [rad/s]").set_default(1.3f);
   int& max_diffuse    = kwarg("max-diffuse", "max foam particles").set_default(4000000);
@@ -98,6 +98,8 @@ int main(int argc, char* argv[]) {
     e.maxDiffuseParticles = uint32_t(a.max_diffuse);
     e.foamEnabled         = a.max_diffuse > 0;
     e.pressureIterations  = a.pressure_iters;
+    e.pressureWarmStart   = true;  // 圧力を前のサブステップの値から始める (少ない反復で収束する)
+    e.reorderParticles    = true;  // 粒子バッファを空間順に並べ替えて P2G/G2P のメモリアクセスを連続にする
     e.numSubsteps         = a.substeps;
     e.setFixedPointScale(a.fp_scale);
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);

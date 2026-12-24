@@ -422,7 +422,7 @@ def oak(pos, height, seed, detail=True):
     """細く曲がった暗い幹と明るい樹皮のまだら、まばらな樹冠を持つナラ。"""
     rng = random.Random(seed)
     x, y, z = pos
-    bark = mat((0.045, 0.036, 0.028), 0.95, noise=0.8, noise_scale=0.09, bump=1.0) if seed % 3 else mat((0.16, 0.15, 0.12), 0.95, noise=0.8, noise_scale=0.12, bump=1.0)
+    bark = lichen_bark((0.035, 0.028, 0.022), (0.45, 0.45, 0.4), 9.0, 0.5 if seed % 3 == 0 else 0.4)
     r = height * rng.uniform(0.012, 0.024)
     p, pts = Vector((x, y, z)), []
     for i in range(6):
@@ -450,6 +450,41 @@ def static_merge(shot, animated=()):
         merge_static(list(animated) + [o for o in bpy.context.scene.collection.objects if o.modifiers])
 
 
+def lichen_bark(dark, light, scale, amount):
+    """暗い樹皮に灰白の地衣類がまだらに付いた材質。"""
+    m = mat(dark, 0.95, noise=0.0, bump=0).copy()
+    nt = m.node_tree
+    N, L = nt.nodes.new, nt.links.new
+    geo = N("ShaderNodeNewGeometry")
+    noise = N("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = scale
+    noise.inputs["Detail"].default_value = 6.0
+    noise.inputs["Roughness"].default_value = 0.7
+    L(geo.outputs["Position"], noise.inputs["Vector"])
+    ramp = N("ShaderNodeMapRange")
+    ramp.inputs["From Min"].default_value, ramp.inputs["From Max"].default_value = 1.0 - amount, 1.04 - amount
+    L(noise.outputs["Fac"], ramp.inputs["Value"])
+    mix = N("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    L(ramp.outputs["Result"], mix.inputs["Factor"])
+    mix.inputs["A"].default_value, mix.inputs["B"].default_value = (*dark, 1), (*light, 1)
+    bsdf = nt.nodes["Principled BSDF"]
+    L(mix.outputs["Result"], bsdf.inputs["Base Color"])
+    bump = N("ShaderNodeBump")
+    bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 1.0, 0.03
+    fine = N("ShaderNodeTexNoise")
+    fine.inputs["Scale"].default_value = scale * 5.0
+    L(geo.outputs["Position"], fine.inputs["Vector"])
+    L(fine.outputs["Fac"], bump.inputs["Height"])
+    L(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return m
+
+
+def hill(z):
+    """usfs の奥の緩い上り斜面の高さ (sim 座標の z が小さいほど奥)。"""
+    return max(0.0, 1.0 - z) * 0.085
+
+
 def seg_dist(x, z, line):
     best = (1e9, 0.0)
     for i in range(len(line) - 1):
@@ -470,6 +505,11 @@ def usfs(shot):
     rng = random.Random(12)
     line = shot["fireline"]
     ground("drygrass")
+    soil = mat((0.23, 0.17, 0.08), 0.95, noise=0.8, noise_scale=0.35, bump=0.8)
+    for z0, z1 in ((1.0, -12.0), (-12.0, -40.0), (-40.0, -90.0)):  # 奥の緩い斜面
+        bm = bmesh.new()
+        bm.faces.new([bm.verts.new(B(p)) for p in ((-80, hill(z0) + 0.004, z0), (90, hill(z0) + 0.004, z0), (90, hill(z1) + 0.004, z1), (-80, hill(z1) + 0.004, z1))])
+        mesh_obj("hill", bm, soil)
     pale = [straw_clump(i, (0.52, 0.42, 0.30), 70, 0.06, 0.6) for i in range(4)]
     tan = [straw_clump(10 + i, (0.17, 0.12, 0.065), 90, 0.08, 0.8) for i in range(3)]
     green = [straw_clump(20 + i, (0.055, 0.085, 0.028), 60, 0.07, 0.9) for i in range(2)]
@@ -496,7 +536,7 @@ def usfs(shot):
             h *= 0.45
             if rng.random() < 0.55:
                 mesh = rng.choice(green)
-        o = scatter(mesh, (x, 0, z), h, rng)
+        o = scatter(mesh, (x, hill(z), z), h, rng)
         if d < 0.5:
             burnt.append((o, u, h))
     for _ in range(16):  # 手前の長い穂
@@ -529,31 +569,31 @@ def usfs(shot):
         cylinder(p1, (x + lean, h * rng.uniform(0.65, 0.95), p1[2]), 0.003, stalk, r1=0.0012, seg=4, caps=False)
     worker = firefighter(cam.ground(690, 470), 0.98)
     # 樹木: 手前左の太い幹、中景の疎林、奥の林
-    big = mat((0.06, 0.048, 0.038), 0.95, noise=0.9, noise_scale=0.07, bump=1.0)
+    big = lichen_bark((0.05, 0.04, 0.032), (0.4, 0.4, 0.36), 6.0, 0.44)
     g = cam.at(10, 300, 4.6)
     cylinder((g[0] - 0.1, 0, g[2]), (g[0] + 0.05, 1.7, g[2]), 0.2, big, r1=0.16, seg=16)
     cylinder((g[0] + 0.05, 1.7, g[2]), (g[0] - 0.15, 3.6, g[2]), 0.16, big, r1=0.11, seg=16)
     for i, px in enumerate((150, 265, 335, 440, 520, 575, 750, 800, 905, 1005, 1140, 1240)):
         d = rng.uniform(7.0, 13.0)
         x, _, z = cam.at(px + rng.uniform(-30, 30), 250, d)
-        oak((x, 0, z), rng.uniform(4.0, 6.0), i + 3)
-    trunk_bark = mat((0.032, 0.027, 0.022), 0.95, noise=0.9, noise_scale=0.08, bump=1.0)
+        oak((x, hill(z), z), rng.uniform(4.0, 6.0), i + 3)
+    trunk_bark = lichen_bark((0.028, 0.023, 0.019), (0.45, 0.45, 0.4), 11.0, 0.44)
     for _ in range(38):  # 中景の細く曲がった幹
         x, _, z = cam.at(rng.uniform(-100, 1380), 250, rng.uniform(8, 24))
         r = rng.uniform(0.035, 0.085)
-        mid = (x + rng.uniform(-0.25, 0.25), rng.uniform(1.2, 2.0), z)
-        cylinder((x, 0, z), mid, r, trunk_bark, r1=r * 0.8, seg=8, caps=False)
+        mid = (x + rng.uniform(-0.25, 0.25), hill(z) + rng.uniform(1.2, 2.0), z)
+        cylinder((x, hill(z), z), mid, r, trunk_bark, r1=r * 0.8, seg=8, caps=False)
         cylinder(mid, (mid[0] + rng.uniform(-0.5, 0.5), mid[1] + rng.uniform(1.2, 2.2), z), r * 0.8, trunk_bark, r1=r * 0.35, seg=8, caps=False)
     for i in range(75):
         x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(14, 45))
-        oak((x, 0, z), rng.uniform(4.0, 7.0), i + 40, detail=False)
+        oak((x, hill(z), z), rng.uniform(4.0, 7.0), i + 40, detail=False)
     for i in range(80):
         x, _, z = cam.at(-250 + i * 22 + rng.uniform(-10, 10), 250, rng.uniform(55, 90))
-        broadleaf((x, rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.20, 0.22, 0.14), seed=i, trunk=False)
+        broadleaf((x, hill(z) + rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.20, 0.22, 0.14), seed=i, trunk=False)
     for _ in range(160):  # 低木と下枝の葉
         x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(9, 36))
         o = link(bpy.data.objects.new("bush", _leaves((0.21, 0.21, 0.12), rng.randrange(6))))
-        o.location = B((x, rng.uniform(0.1, 0.5), z))
+        o.location = B((x, hill(z) + rng.uniform(0.1, 0.5), z))
         r = rng.uniform(0.25, 0.7)
         o.scale = (r, r, r * 0.7)
     cam_ob = bpy.context.scene.camera
@@ -657,18 +697,22 @@ def whirl(shot):
     static_merge(shot)
 
 
+# 火災 shot の速度設定 (preview のみ効く。--look '{"samples": 24, "step_scale": 2, "volume_bounces": 1, "max_bounces": 8}' で回2の画質に戻る)
+FAST = dict(samples=10, step_scale=3.0, volume_bounces=0, max_bounces=3)
+
 SHOTS = {
-    "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=1.2, albedo=(0.42, 0.35, 0.32), hot_clear=0.85, flame_sigma=2.5, flame_power=2.0,
-                                                          flame_radiance=3.2, emission_power=3.0, emission_start=100, temp_bias=450, emission_tint=(1.0, 0.93, 0.9),
-                                                          step_scale=2.0, glare=0.08, view="AgX", exposure=-0.25)},
-    "ul-fsri-room-flashover": {"scene": room, "look": dict(FIRE, density_scale=4.0, albedo=(0.22, 0.09, 0.065), hot_clear=0.55, flame_sigma=3.0, flame_power=2.0,
-                                                         flame_radiance=5.0, emission_power=3.0, emission_start=150, temp_bias=700, emission=0.2,
-                                                         emission_tint=(1.0, 0.95, 0.93), step_scale=2.0, glare=0.45, glare_threshold=1.2, view="AgX",
-                                                         exposure=0.0, bounces=1)},
-    "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=1.0, albedo=(0.8, 0.79, 0.77), hot_clear=0.9, emission=0.1, emission_start=150,
+    "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=1.0, albedo=(0.5, 0.45, 0.43), hot_clear=0.85, flame_sigma=2.5, flame_power=2.0,
+                                                          flame_radiance=3.8, emission_power=2.5, emission_start=100, temp_bias=350, emission_tint=(1.0, 0.86, 0.76),
+                                                          glare=0.08, view="AgX", exposure=-0.25, **FAST)},
+    "ul-fsri-room-flashover": {"scene": room, "look": dict(FIRE, density_scale=4.0, albedo=(0.22, 0.09, 0.065), hot_clear=0.55, flame_sigma=5.0, flame_power=2.0,
+                                                         flame_radiance=4.0, emission_power=3.0, emission_start=150, temp_bias=700, emission=0.2,
+                                                         emission_tint=(1.0, 0.93, 0.96), glare=0.45, glare_threshold=1.2, view="AgX",
+                                                         exposure=-0.15, bounces=1, samples=10, step_scale=3.0, max_bounces=4,
+                                                         albedo_ramps=[(2, 2.7, 1.7, (0.07, 0.035, 0.028))])},
+    "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=2.0, albedo=(0.82, 0.82, 0.84), hot_clear=0.9, emission=0.1, emission_start=150,
                                                             flame_sigma=9.0, flame_power=1.6, flame_radiance=9.0, emission_power=2.0, temp_bias=900,
-                                                            emission_tint=(1.0, 0.92, 0.85), step_scale=2.0, glare=0.15, view="Standard", exposure=0.0)},
-    "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.5, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, flame_sigma=3.5, flame_power=3.0,
-                                                        flame_radiance=4.5, emission_power=5.0, emission_start=200, temp_bias=180, emission_tint=(1.0, 0.92, 0.85),
-                                                        step_scale=2.0, glare=0.08, view="Standard", exposure=-0.3)},
+                                                            emission_tint=(1.0, 0.92, 0.85), glare=0.15, view="Standard", exposure=0.0, **FAST)},
+    "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.0, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, flame_sigma=3.5, flame_power=3.0,
+                                                        flame_radiance=4.5, emission_power=4.5, emission_start=200, temp_bias=220, emission_tint=(1.0, 0.92, 0.85),
+                                                        glare=0.08, view="Standard", exposure=-0.35, **FAST)},
 }

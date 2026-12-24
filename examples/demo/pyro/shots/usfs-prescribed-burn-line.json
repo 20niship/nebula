@@ -32,11 +32,11 @@
   "ignition_k": 250,
   "heat_k": 1900,
   "max_temp_k": 2000,
-  "soot_yield": 0.09,
+  "soot_yield": 0.4,
   "expansion": 0.0,
   "cooling": 5.0,
   "temp_diss": 0.15,
-  "dens_diss": 1.2,
+  "dens_diss": 0.35,
   "dens_diss_core": 3.0,
   "soot_weight": 0.5,
   "turbulence": 10,
@@ -73,7 +73,7 @@
     0.059
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 1.83,
    "temperature": 900,
    "density": 0.0,
@@ -103,7 +103,7 @@
     0.046
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.16,
    "temperature": 900,
    "density": 0.0,
@@ -133,7 +133,7 @@
     0.04
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.15,
    "temperature": 900,
    "density": 0.0,
@@ -163,7 +163,7 @@
     0.076
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 2.62,
    "temperature": 900,
    "density": 0.0,
@@ -193,7 +193,7 @@
     0.062
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.52,
    "temperature": 900,
    "density": 0.0,
@@ -223,7 +223,7 @@
     0.042
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.15,
    "temperature": 900,
    "density": 0.0,
@@ -253,7 +253,7 @@
     0.068
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 2.27,
    "temperature": 900,
    "density": 0.0,
@@ -283,7 +283,7 @@
     0.069
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.99,
    "temperature": 900,
    "density": 0.0,
@@ -313,7 +313,7 @@
     0.05
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.18,
    "temperature": 900,
    "density": 0.0,
@@ -343,7 +343,7 @@
     0.06
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 1.91,
    "temperature": 900,
    "density": 0.0,
@@ -373,7 +373,7 @@
     0.064
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.6,
    "temperature": 900,
    "density": 0.0,
@@ -403,7 +403,7 @@
     0.055
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.27,
    "temperature": 900,
    "density": 0.0,
@@ -433,7 +433,7 @@
     0.044
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 1.18,
    "temperature": 900,
    "density": 0.0,
@@ -463,7 +463,7 @@
     0.067
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.82,
    "temperature": 900,
    "density": 0.0,
@@ -493,7 +493,7 @@
     0.057
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.32,
    "temperature": 900,
    "density": 0.0,
@@ -523,7 +523,7 @@
     0.051
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 1.48,
    "temperature": 900,
    "density": 0.0,
@@ -553,7 +553,7 @@
     0.051
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.2,
    "temperature": 900,
    "density": 0.0,
@@ -583,7 +583,7 @@
     0.048
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.17,
    "temperature": 900,
    "density": 0.0,
@@ -613,7 +613,7 @@
     0.075
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 2.58,
    "temperature": 900,
    "density": 0.0,
@@ -643,7 +643,7 @@
     0.055
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.27,
    "temperature": 900,
    "density": 0.0,
@@ -673,7 +673,7 @@
     0.041
    ],
    "t0": 0.0,
-   "fade_in": 0.05,
+   "fade_in": 0.0,
    "fuel": 0.15,
    "temperature": 900,
    "density": 0.0,
@@ -1480,5 +1480,6 @@
    4.91,
    4.242
   ]
- ]
+ ],
+ "warmup": 1.0
 }

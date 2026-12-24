@@ -5,7 +5,7 @@
   3.6,
   5
  ],
- "res": 192,
+ "res": 144,
  "fps": 30,
  "duration": 8.5,
  "substeps": 2,
@@ -473,5 +473,6 @@
    "look": "none"
   }
  ],
- "particles": []
+ "particles": [],
+ "output_every": 2
 }

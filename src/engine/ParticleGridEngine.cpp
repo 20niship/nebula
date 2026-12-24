@@ -341,6 +341,7 @@ void ParticleGridEngine::buildShaderPipelines_(const std::string& shaderDir) {
   extraForceDefines_ = userDefines_;
   extraForceDefines_.emplace_back("P2G_WG", std::to_string(p2gGroupSize));
   extraForceDefines_.emplace_back("P2G_TILE_MAX", std::to_string(p2gTileMax_) + "u");
+  if(g2pTileMax > 0) extraForceDefines_.emplace_back("G2P_TILE_MAX", std::to_string(g2pTileMax)); // 0 なら G2P の共有メモリタイルを使わない
   p2gTileBuilt_ = p2gTileMax_;
   for(auto& d : shaderDefines()) extraForceDefines_.push_back(d);
   for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);

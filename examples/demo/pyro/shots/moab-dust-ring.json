@@ -36,13 +36,13 @@
   "expansion": 0.15,
   "cooling": 0.5,
   "temp_diss": 0.08,
-  "dens_diss": 0.18,
+  "dens_diss": 0.22,
   "dens_diss_core": 1.8,
   "soot_weight": 0.05,
   "turbulence": 1.1,
   "turb_scale": 2.8,
   "vorticity": 4.5,
-  "buoyancy": 0.0022,
+  "buoyancy": 0.0018,
   "strat_lapse": 35,
   "strat_height": 9,
   "upres": 2,
@@ -57,9 +57,9 @@
     20
    ],
    "size": [
-    4.0,
+    6.0,
     1.7,
-    3.6
+    4.6
    ],
    "set": 1,
    "t0": 0,
@@ -67,10 +67,10 @@
    "fuel": 0.9,
    "temperature": 2000,
    "density": 0.8,
-   "radial": 5.0,
+   "radial": 4.8,
    "velocity": [
     0,
-    3.5,
+    4.0,
     0
    ],
    "noise": 0.5,
@@ -86,16 +86,16 @@
     20
    ],
    "size": [
-    3.6,
+    4.8,
     1.7,
-    3.2
+    3.6
    ],
    "t0": 0,
    "t1": 0.5,
    "fuel": 0.9,
    "temperature": 1700,
    "expansion": 0.2,
-   "radial": 1.0,
+   "radial": 1.4,
    "velocity": [
     0,
     4.5,
@@ -140,54 +140,25 @@
    "shape": "ring",
    "center": [
     20,
-    0.5,
+    0.25,
     20
    ],
    "size": [
     5,
-    0.5,
-    1.0
+    0.25,
+    0.8
    ],
    "t0": 0.1,
    "t1": 2.0,
    "fade_out": 1.2,
-   "density": 0.9,
-   "radial": 3,
-   "grow": 6,
+   "density": 0.18,
+   "radial": 1.8,
+   "grow": 4.0,
    "grow_decay": 1.4,
    "noise": 0.7,
    "breakup": 0.95,
    "noise_scale": 0.9,
    "seed": 44
-  },
-  {
-   "shape": "ring",
-   "center": [
-    18,
-    0.2,
-    18
-   ],
-   "size": [
-    6,
-    0.2,
-    1.4
-   ],
-   "t0": 0.2,
-   "t1": 1.2,
-   "fade_out": 0.8,
-   "density": 0.018,
-   "velocity": [
-    0,
-    0,
-    0
-   ],
-   "radial": 1.6,
-   "grow": 1.5,
-   "grow_decay": 0.5,
-   "noise": 0.9,
-   "breakup": 0.9,
-   "noise_scale": 1.2,
-   "seed": 39
   }
  ],
  "obstacles": [],

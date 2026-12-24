@@ -164,25 +164,25 @@
    "shape": "ring",
    "center": [
     18,
-    0.3,
+    0.2,
     18
    ],
    "size": [
     6,
-    0.25,
+    0.2,
     1.4
    ],
    "t0": 0.2,
-   "t1": 2.2,
-   "fade_out": 1.6,
-   "density": 0.11,
+   "t1": 1.2,
+   "fade_out": 0.8,
+   "density": 0.018,
    "velocity": [
     0,
-    0.2,
+    0,
     0
    ],
-   "radial": 3.0,
-   "grow": 2.4,
+   "radial": 1.6,
+   "grow": 1.5,
    "grow_decay": 0.5,
    "noise": 0.9,
    "breakup": 0.9,

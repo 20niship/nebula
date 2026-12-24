@@ -161,7 +161,7 @@ def castle(shot):
 
     def hook(t):
         for li, energy in glows:
-            li.data.energy = energy * track([(0, 0.0), (8.0, 0.0), (13.0, 1.0)], t)[0]
+            li.data.energy = energy * track([(0, 0.0), (8.0, 0.0), (11.5, 0.45), (15.0, 1.5)], t)[0]
         horizon, zenith, strength = track(sky, t)
         ramp.elements[0].color = (*horizon, 1)
         ramp.elements[1].color = (*[a * 0.6 + b * 0.4 for a, b in zip(horizon, zenith)], 1)
@@ -209,7 +209,7 @@ def bleve(shot):
         fire.data.energy = track([(0.0, 4.0e4), (0.25, 5.0e3), (3.0, 8.0e3), (7.2, 2.0e4)], t)[0]
         # 後半は煙越しの拡散光で白っぽい橙の霞になる (参考のカメラの露出上昇を模す)
         light.data.energy = track([(0.0, 2.2), (3.0, 3.5), (7.2, 6.0)], t)[0]
-        bpy.context.scene.view_settings.exposure = track([(0.0, 1.3), (0.3, 0.0), (1.6, 0.0), (3.1, 0.45), (5.1, 0.75), (7.2, 1.0)], t)[0]
+        bpy.context.scene.view_settings.exposure = track([(0.0, 1.3), (0.3, 0.0), (1.6, 0.0), (3.1, 0.45), (5.1, 1.0), (7.2, 2.1)], t)[0]
 
     return hook
 
@@ -244,6 +244,6 @@ SHOTS = {
     "moab-ground-fireball": {"scene": moab_site, "look": dict(FIREBALL, density_scale=4.6, anisotropy=0.15, albedo_ramps=[(2, 0.8, 3.5, (0.72, 0.55, 0.36))], bounces=4, albedo=(0.86, 0.85, 0.83), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.35, glare_threshold=1.2)},
     "moab-dust-ring": {"scene": moab_site, "look": dict(FIREBALL, density_scale=4.6, anisotropy=0.15, albedo_ramps=[(2, 0.8, 3.5, (0.72, 0.55, 0.36))], bounces=4, albedo=(0.85, 0.83, 0.79), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.3)},
     "castle-bravo-mushroom": {"scene": castle, "look": dict(FIREBALL, density_scale=2.0, bounces=4, albedo=(0.98, 0.95, 0.74), emission_mask=0.15, emission=0.7, flame_emission=0.3, temp_scale=0.9, temp_bias=2100, emission_start=60, emission_power=1.5, emission_tint=(1.0, 0.95, 0.55), glare=0.5)},
-    "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, hot_clear=0.5, samples=18, step_scale=1.5, dense_albedo=((0.012, 0.008, 0.007), 0.3, 1.6), density_scale=3.0, bounces=1, albedo=(0.52, 0.36, 0.27), emission=2.1, flame_emission=0.45, temp_bias=800, temp_scale=1.0, emission_start=180, emission_power=1.6, emission_tint=(1.0, 0.6, 0.36), glare=0.05)},
+    "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, hot_clear=0.5, samples=18, step_scale=1.85, dense_albedo=((0.012, 0.008, 0.007), 0.5, 2.2), density_scale=3.0, bounces=1, albedo=(0.52, 0.36, 0.27), emission=2.1, flame_emission=0.45, temp_bias=800, temp_scale=1.0, emission_start=180, emission_power=1.6, emission_tint=(1.0, 0.6, 0.36), glare=0.05)},
     "slowmo-petrol-fireball": {"scene": petrol, "look": dict(FIREBALL, hot_clear=0.55, density_scale=30, albedo=(0.86, 0.86, 0.88), hot_albedo=(0.3, 0.27, 0.24), bounces=2, emission=40, flame_emission=2.0, temp_bias=950, emission_start=420, debris_color=(0.03, 0.025, 0.02))},
 }

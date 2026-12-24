@@ -71,8 +71,8 @@
     0.3,
     0.96
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.4,
+   "fade_in": 1.0,
    "fuel": 2.1,
    "temperature": 1100,
    "velocity": [
@@ -100,8 +100,8 @@
     0.3,
     0.98
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.2,
+   "fade_in": 1.0,
    "fuel": 2.49,
    "temperature": 1100,
    "velocity": [
@@ -129,8 +129,8 @@
     0.3,
     1.02
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.7,
+   "fade_in": 1.0,
    "fuel": 2.17,
    "temperature": 1100,
    "velocity": [
@@ -158,8 +158,8 @@
     0.3,
     1.12
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.3,
+   "fade_in": 1.0,
    "fuel": 2.37,
    "temperature": 1100,
    "velocity": [
@@ -187,8 +187,8 @@
     0.3,
     1.2
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.1,
+   "fade_in": 1.0,
    "fuel": 2.59,
    "temperature": 1100,
    "velocity": [
@@ -216,8 +216,8 @@
     0.3,
     0.95
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.4,
+   "fade_in": 1.0,
    "fuel": 2.77,
    "temperature": 1100,
    "velocity": [
@@ -245,8 +245,8 @@
     0.3,
     1.02
    ],
-   "t0": 0.4,
-   "fade_in": 1.5,
+   "t0": 1.2,
+   "fade_in": 1.0,
    "fuel": 3.01,
    "temperature": 1100,
    "velocity": [
@@ -274,8 +274,8 @@
     0.3,
     1.08
    ],
-   "t0": 0.6,
-   "fade_in": 1.5,
+   "t0": 2.6,
+   "fade_in": 1.0,
    "fuel": 2.8,
    "temperature": 1100,
    "velocity": [
@@ -303,8 +303,8 @@
     0.3,
     1.08
    ],
-   "t0": 1.0,
-   "fade_in": 1.5,
+   "t0": 2.0,
+   "fade_in": 1.0,
    "fuel": 2.72,
    "temperature": 1100,
    "velocity": [
@@ -332,8 +332,8 @@
     0.3,
     0.84
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.9,
+   "fade_in": 1.0,
    "fuel": 2.94,
    "temperature": 1100,
    "velocity": [
@@ -361,8 +361,8 @@
     0.3,
     0.84
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.4,
+   "fade_in": 1.0,
    "fuel": 2.66,
    "temperature": 1100,
    "velocity": [
@@ -390,8 +390,8 @@
     0.3,
     0.84
    ],
-   "t0": 0.2,
-   "fade_in": 1.5,
+   "t0": 2.8,
+   "fade_in": 1.0,
    "fuel": 3.54,
    "temperature": 1100,
    "velocity": [
@@ -419,8 +419,8 @@
     0.3,
     0.84
    ],
-   "t0": 0.8,
-   "fade_in": 1.5,
+   "t0": 2.8,
+   "fade_in": 1.0,
    "fuel": 2.08,
    "temperature": 1100,
    "velocity": [
@@ -448,8 +448,8 @@
     0.3,
     0.84
    ],
-   "t0": 0.9,
-   "fade_in": 1.5,
+   "t0": 3.0,
+   "fade_in": 1.0,
    "fuel": 3.38,
    "temperature": 1100,
    "velocity": [
@@ -477,8 +477,8 @@
     0.3,
     0.84
    ],
-   "t0": 0.2,
-   "fade_in": 1.5,
+   "t0": 2.4,
+   "fade_in": 1.0,
    "fuel": 2.37,
    "temperature": 1100,
    "velocity": [
@@ -495,25 +495,6 @@
    "flicker": 0.4
   },
   {
-   "shape": "sphere",
-   "center": [
-    13.5,
-    0.5,
-    4.0
-   ],
-   "size": [
-    0.7,
-    0.7,
-    0.7
-   ],
-   "set": 1,
-   "t0": 0.0,
-   "t1": 0.05,
-   "temperature": 1300,
-   "fuel": 1.0,
-   "fade_in": 0.0
-  },
-  {
    "shape": "ellipsoid",
    "center": [
     5.5,
@@ -525,8 +506,8 @@
     0.4,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.3,
+   "fade_in": 1.0,
    "fuel": 4.5,
    "temperature": 1100,
    "velocity": [
@@ -554,8 +535,8 @@
     0.4,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.8,
+   "fade_in": 1.0,
    "fuel": 4.5,
    "temperature": 1100,
    "velocity": [
@@ -583,8 +564,8 @@
     0.4,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.6,
+   "fade_in": 1.0,
    "fuel": 4.0,
    "temperature": 1100,
    "velocity": [
@@ -612,8 +593,8 @@
     0.4,
     0.8
    ],
-   "t0": 0.2,
-   "fade_in": 1.2,
+   "t0": 2.7,
+   "fade_in": 1.0,
    "fuel": 3.5,
    "temperature": 1100,
    "velocity": [
@@ -641,8 +622,8 @@
     0.45,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.5,
+   "fade_in": 1.0,
    "fuel": 2.4,
    "temperature": 1100,
    "velocity": [
@@ -670,8 +651,8 @@
     0.45,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.6,
+   "fade_in": 1.0,
    "fuel": 2.6,
    "temperature": 1100,
    "velocity": [
@@ -699,8 +680,8 @@
     0.45,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.5,
+   "fade_in": 1.0,
    "fuel": 2.6,
    "temperature": 1100,
    "velocity": [
@@ -728,8 +709,8 @@
     0.45,
     0.8
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 1.9,
+   "fade_in": 1.0,
    "fuel": 2.2,
    "temperature": 1100,
    "velocity": [
@@ -757,8 +738,8 @@
     1.0,
     0.45
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.6,
+   "fade_in": 1.0,
    "fuel": 3.2,
    "temperature": 1100,
    "velocity": [
@@ -786,8 +767,8 @@
     1.0,
     0.45
    ],
-   "t0": 0.0,
-   "fade_in": 0.0,
+   "t0": 2.3,
+   "fade_in": 1.0,
    "fuel": 3.2,
    "temperature": 1100,
    "velocity": [
@@ -801,6 +782,35 @@
    "noise_scale": 0.8,
    "churn": 4,
    "seed": 212,
+   "flicker": 0.4
+  },
+  {
+   "shape": "ellipsoid",
+   "center": [
+    15.9,
+    0.2,
+    3.0
+   ],
+   "size": [
+    0.45,
+    0.25,
+    0.45
+   ],
+   "t0": 0.2,
+   "fade_in": 0.6,
+   "fuel": 1.6,
+   "temperature": 1100,
+   "velocity": [
+    0,
+    0.6,
+    0
+   ],
+   "vel_rate": 3,
+   "noise": 0.5,
+   "breakup": 0.95,
+   "noise_scale": 0.8,
+   "churn": 4,
+   "seed": 870,
    "flicker": 0.4
   }
  ],
@@ -820,6 +830,5 @@
    "look": "none"
   }
  ],
- "particles": [],
- "warmup": 2.5
+ "particles": []
 }

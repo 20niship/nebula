@@ -717,8 +717,8 @@ def haboob(shot):
         for k in range(3):
             tree((x + rng.uniform(-0.9, 0.9), -k * 0.7, z + rng.uniform(-1, 1)), h, width=h * 0.55, color=(0.016, 0.016, 0.005), seed=int(x * 3) + k, trunk=False)
     # 遠くの低い岩山 (砂塵に飲み込まれる)。裾を長く引いた尾根の断面を厚みのある板にする
-    ridge = ((42.0, 0.0), (46.0, 4.2), (48.6, 6.3), (50.2, 7.3), (51.0, 7.8), (51.6, 8.35), (52.0, 8.1), (52.5, 8.3),
-             (53.3, 7.7), (54.6, 7.0), (56.4, 6.0), (59.0, 4.0), (62.0, 0.0))
+    ridge = ((45.6, 0.0), (48.0, 4.2), (49.6, 6.2), (50.5, 7.1), (51.1, 7.6), (51.7, 7.35), (52.3, 7.65),
+             (53.0, 7.55), (53.8, 7.0), (55.0, 6.0), (57.0, 4.0), (59.2, 0.0))
     verts, faces = [], []
     for x, y in ridge:
         verts += [B((x, 0, 31.5)), B((x, y - 0.4, 31.5)), B((x, y, 30)), B((x, 0, 28))]
@@ -785,7 +785,7 @@ def haboob(shot):
 
 
 SHOTS = {
-    "rugeley-cooling-towers-dust": {"scene": rugeley, "look": dict(albedo_ramps=[(2, 4.0, 13.0, (0.72, 0.68, 0.66))], density_scale=1.15, albedo=(0.95, 0.87, 0.83), density_cut=0.06, bounces=6, debris_color=(0.18, 0.15, 0.13))},
+    "rugeley-cooling-towers-dust": {"scene": rugeley, "look": dict(albedo_ramps=[(2, 4.0, 13.0, (0.72, 0.68, 0.66))], density_scale=1.15, albedo=(0.95, 0.87, 0.83), density_cut=0.06, bounces=4, debris_color=(0.18, 0.15, 0.13))},
     "hna-building-implosion-dust": {"scene": hna, "look": dict(look="AgX - Base Contrast", density_scale=3.2, albedo=(0.96, 0.85, 0.71), density_cut=0.12, bounces=2, anisotropy=0.25, debris_color=(0.16, 0.13, 0.10))},
-    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(albedo_ramps=[(2, 3.0, 17.0, (0.82, 0.55, 0.38)), (0, 4.0, 40.0, (0.80, 0.56, 0.40))], density_scale=0.085, albedo=(0.96, 0.80, 0.68), anisotropy=0.1, bounces=4, step_scale=1.5, look="AgX - High Contrast", exposure=-0.05)},
+    "phoenix-haboob-duststorm": {"scene": haboob, "look": dict(albedo_ramps=[(2, 3.0, 17.0, (0.82, 0.55, 0.38))], density_scale=0.085, albedo=(0.96, 0.80, 0.68), anisotropy=0.1, bounces=3, step_scale=2.0, look="AgX - High Contrast", exposure=-0.05)},
 }

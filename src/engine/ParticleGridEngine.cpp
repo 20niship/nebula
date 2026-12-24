@@ -636,7 +636,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
     computeBarrier(cmd);
     dispatchMPM(cmd, kSortScatter_, spc, N);
     computeBarrier(cmd);
-    if(reorderPosIdx_ != 0) {
+    if(reorderPosIdx_ != 0 && reorderStep_++ % std::max(1u, reorderInterval) == 0) {
       // 粒子のバッファを処理順に並べ替える (以後 P2G/G2P は連続アドレスを読み書きする)。処理順は恒等になる
       spc.F0Idx = reorderPosIdx_;
       spc.F1Idx = reorderVelIdx_;

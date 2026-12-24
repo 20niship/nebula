@@ -100,6 +100,7 @@ int main(int argc, char* argv[]) {
     e.pressureIterations  = a.pressure_iters;
     e.pressureWarmStart   = true;  // 圧力を前のサブステップの値から始める (少ない反復で収束する)
     e.reorderParticles    = true;  // 粒子バッファを空間順に並べ替えて P2G/G2P のメモリアクセスを連続にする
+    e.reorderInterval     = 4;     // 並べ替えは 4 step に 1 回で足りる (その間の粒子の移動は小さい)
     e.numSubsteps         = a.substeps;
     e.setFixedPointScale(a.fp_scale);
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);

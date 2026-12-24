@@ -22,6 +22,9 @@ public:
 
   uint32_t maxDiffuseParticles = 0; // 泡粒子の上限。0 なら泡パスとバッファを持たない (init() 前に設定)
   bool foamEnabled             = false;
+  // 泡の生成 (全粒子の 27 ノード gather で重い) を何サブステップに 1 回にするか。間引いた回は生成量を interval 倍して期待値を保つ
+  // (1 サブステップの粒子の動きは小さいので、生成位置の差は無視できる)。1 なら従来どおり毎サブステップ。
+  uint32_t foamGenerateInterval = 4;
 
   struct FoamParams {                             // Ihmsen 2012 ポテンシャル関数ベース
     float kTa = 500.0f, kWc = 500.0f;             // 生成係数 (trapped-air / wave-crest) [1/s]
@@ -69,6 +72,7 @@ private:
   uint32_t foamVelIdx_    = 0;
   uint32_t foamKindIdx_   = 0;
   uint32_t foamParamsIdx_ = 0;
+  uint32_t foamStep_      = 0; // 泡生成の間引きカウンタ
   uint32_t foamSalt_      = 0; // 泡生成の乱数ソルト (サブステップごとに進める)
   FoamParams foamParams_;
 };

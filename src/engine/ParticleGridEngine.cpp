@@ -502,7 +502,7 @@ MPMSimPC ParticleGridEngine::buildPC(float subDt) const {
 // ── GPU タイムスタンプ ────────────────────────────────────────────────────
 
 const char* const* ParticleGridEngine::gpuPassNames() {
-  static const char* n[] = {"sort", "bounds", "zero", "p2g", "grid", "g2p+after", "div", "pressure", "project"};
+  static const char* n[] = {"sort", "bounds", "zero", "p2g", "grid", "after", "div", "pressure", "project", "g2p", "foam_gen"};
   return n;
 }
 
@@ -677,6 +677,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
       computeBarrier(cmd);
       syncGpuForProfiling(cmd);
     }
+    ts(9);
 
     {
       ZoneScopedN("AfterG2P");

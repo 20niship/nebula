@@ -82,7 +82,7 @@ public:
   bool enableGpuTimestamps       = false;
   float gpuTimestampPeriodNs     = 1.0f;
   static const char* const* gpuPassNames(); // {"sort","bounds","zero","p2g","grid","g2p+after","div","pressure","project"}
-  static constexpr int kGpuPasses = 9; // 先頭 6 つは共通、後ろ 3 つは projectGrid 内 (FLIP) の内訳
+  static constexpr int kGpuPasses = 11; // 0..5 は共通 (5 は G2P 後の afterG2P 全体)、6..8 は projectGrid 内 (FLIP) の内訳、9 は G2P、10 は FLIP の泡生成
   std::vector<double> gpuPassTimesMs() const; // kGpuPasses 個。直近の step() の全サブステップ合計
 
   float restitution   = 0.3f;

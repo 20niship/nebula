@@ -101,8 +101,14 @@ void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
   MPMSimPC pcf = pc;
   pcf.flipGridIdx = foamParamsIdx_;
   pcf.pass        = ++foamSalt_;
-  dispatchMPM(cmd, kFoamGenerate_, pcf, pc.particleCount);
-  computeBarrier(cmd);
+  const uint32_t interval = std::max(1u, foamGenerateInterval);
+  if(foamStep_++ % interval == 0) {
+    MPMSimPC pcg = pcf;
+    pcg.dt       = pc.dt * float(interval); // 間引いた分の生成量をまとめて出す
+    dispatchMPM(cmd, kFoamGenerate_, pcg, pc.particleCount);
+    computeBarrier(cmd);
+  }
+  gpuStamp(cmd, 10);
   dispatchMPM(cmd, kFoamAdvect_, pcf, maxDiffuseParticles);
   computeBarrier(cmd);
   syncGpuForProfiling(cmd);

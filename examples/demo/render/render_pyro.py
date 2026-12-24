@@ -281,16 +281,18 @@ def setup_render(scene, shot, look, q, res_scale, samples):
             device = "GPU"
             break
     c.device = device
-    c.samples = samples or q["samples"]
+    # look の samples / volume_bounces / max_bounces は shot ごとの速度調整 (preview のみ。無指定は従来どおり)
+    fast = look if q["samples"] < 64 else {}
+    c.samples = samples or fast.get("samples") or q["samples"]
     c.use_adaptive_sampling = True
     c.adaptive_threshold = 0.02 if q["samples"] < 64 else 0.01
     c.use_denoising = True
     c.denoiser = "OPTIX" if device == "GPU" else "OPENIMAGEDENOISE"
-    c.volume_bounces = max(q["volume_bounces"], look["bounces"])
+    c.volume_bounces = fast.get("volume_bounces", max(q["volume_bounces"], look["bounces"]))
     c.volume_step_rate = q["step_rate"] * look.get("step_scale", 1.0)  # >1 で速く粗くする
     c.volume_preview_step_rate = c.volume_step_rate
     c.volume_max_steps = q["max_steps"]
-    c.max_bounces = 8
+    c.max_bounces = fast.get("max_bounces", 8)
     c.sample_clamp_indirect = 8.0
     w, h = shot["camera"].get("resolution", [960, 540])
     scale = res_scale or q["res_scale"]

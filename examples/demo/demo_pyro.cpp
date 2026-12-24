@@ -637,6 +637,9 @@ int main(int argc, char* argv[]) {
       os.write(reinterpret_cast<const char*>(rec.data()), std::streamsize(rec.size() * 4));
     };
 
+    // --output-every を指定しなければ shot の "output_every" (大きい出力を間引く shot 用。既定 1)
+    const int outputEvery = std::max(1, args.output_every > 1 ? args.output_every : int(shot.number("output_every", 1)));
+
     { // 描画側が読む shot.json
       Json used            = shot;
       used.obj["name"]     = Json{};
@@ -650,7 +653,7 @@ int main(int argc, char* argv[]) {
       used.obj["grid"].arr  = {num(n.x), num(n.y), num(n.z)};
       used.obj["cell"]      = num(cell);
       used.obj["frames"]    = num(frames);
-      used.obj["output_every"] = num(args.output_every);
+      used.obj["output_every"] = num(outputEvery);
       used.obj["substeps"]  = num(substeps);
       std::ofstream(out + "/shot.json") << used.dump() << "\n";
     }
@@ -658,6 +661,19 @@ int main(int argc, char* argv[]) {
     double simSeconds = 0.0, particleSeconds = 0.0, lagrStepSec = 0.0, lagrWriteSec = 0.0;
     float t = 0.0f;
     std::vector<double> stepMs;
+    // "warmup" 秒: 撮影開始時点で既に燃えている火のために、t=0 から燃える火源だけで先に計算する (出力しない)
+    if(const float warmup = float(shot.number("warmup", 0)); warmup > 0.0f) {
+      if(!obstacles.empty()) buildSdf(0.0f);
+      for(int i = 0; i < int(std::lround(warmup / dt)); i++) {
+        engine.fxSources.clear();
+        PyroSource src;
+        for(const TimedSource& ts : sources)
+          if(ts.t0 <= 0.0f && ts.at(float(i) * dt, dt, src)) engine.fxSources.push_back(src);
+        VkCommandBuffer cmd = ctx.beginCmd();
+        engine.step(cmd, dt);
+        ctx.submitCmd(cmd);
+      }
+    }
     for(int frame = 0; frame < frames; frame++) {
       if(!obstacles.empty() && collapseEnd > 0.0f && t <= collapseEnd + frameDt) buildSdf(t);
       for(Emit& e : emits)
@@ -704,7 +720,7 @@ int main(int argc, char* argv[]) {
         lagrStepSec += std::chrono::duration<double>(Clock::now() - l0).count();
         particleSeconds += std::chrono::duration<double>(Clock::now() - t0).count();
       }
-      if(!args.no_output && frame % std::max(1, args.output_every) == 0) {
+      if(!args.no_output && frame % outputEvery == 0) {
         writeFrame(frame, t);
         writeParticles(frame);
         const auto w0 = Clock::now();

@@ -174,6 +174,10 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     pc_.sortBuckets  = B;
     pc_.sortCap      = maxParticles_;
     pc_.sortIdx      = attrBuf_.addAttribute("pSort", sizeof(uint32_t), B + 3u * maxParticles_);
+    if(reorderParticles && canReorderParticles()) {
+      reorderPosIdx_ = attrBuf_.addAttribute("reorderP", sizeof(glm::vec4), maxParticles_);
+      reorderVelIdx_ = attrBuf_.addAttribute("reorderV", sizeof(glm::vec4), maxParticles_);
+    }
   }
 
   shaderDir_ = shaderDir;
@@ -191,6 +195,10 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     load(kSortHist_, "mpm_sort_hist.comp");
     load(kSortScan_, "mpm_sort_scan.comp");
     load(kSortScatter_, "mpm_sort_scatter.comp");
+    if(reorderPosIdx_ != 0) {
+      load(kReorderGather_, "mpm_reorder_gather.comp");
+      load(kReorderApply_, "mpm_reorder_apply.comp");
+    }
   }
   if(activeGridBox) {
     load(kBounds_, "mpm_bounds.comp");
@@ -210,6 +218,10 @@ void ParticleGridEngine::cleanup() {
     kSortHist_.cleanup();
     kSortScan_.cleanup();
     kSortScatter_.cleanup();
+    if(reorderPosIdx_ != 0) {
+      kReorderGather_.cleanup();
+      kReorderApply_.cleanup();
+    }
   }
   if(pc_.boxIdx != 0) {
     kBounds_.cleanup();
@@ -624,6 +636,15 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
     computeBarrier(cmd);
     dispatchMPM(cmd, kSortScatter_, spc, N);
     computeBarrier(cmd);
+    if(reorderPosIdx_ != 0) {
+      // 粒子のバッファを処理順に並べ替える (以後 P2G/G2P は連続アドレスを読み書きする)。処理順は恒等になる
+      spc.F0Idx = reorderPosIdx_;
+      spc.F1Idx = reorderVelIdx_;
+      dispatchMPM(cmd, kReorderGather_, spc, N);
+      computeBarrier(cmd);
+      dispatchMPM(cmd, kReorderApply_, spc, N);
+      computeBarrier(cmd);
+    }
   }
   ts(0);
 

@@ -59,6 +59,9 @@ public:
   // 同じブロックの粒子が連続して処理されるので、共有メモリタイルが小さく済みグローバル atomic が減る。
   // 粒子バッファは並べ替えないので粒子番号は変わらず、P2G は整数加算なので結果も変わらない。
   bool sortParticles = true;
+  // true なら粒子の位置・速度のバッファ自体を、step() ごとに処理順 (空間ブロック順) へ並べ替える。P2G/G2P が連続したアドレスを読み書きするので速いが、
+  // 粒子番号が step ごとに入れ替わる (位置と速度の対応は保たれる)。FLIP (canReorderParticles) のみ。init() 前に設定する
+  bool reorderParticles = false;
   // 格子のセル配置: 0=自動 (Morton の確保が実セルの 2 倍を超えるなら線形)、1=常に線形、2=常に Morton
   int forceGridLayout = 0;
 
@@ -107,6 +110,7 @@ public:
   // Emitter::particleType を material id として解釈する
   void addEmitter(std::shared_ptr<Emitter> emitter);
   void clearEmitters();
+  virtual bool canReorderParticles() const { return false; } // 位置と速度の 2 本だけが粒子ごとのバッファなら true
   virtual void resetParticles(); // ライブ粒子数を 0 にリセット (バッファは再生成しない)
 
   // pos.w = 粒子体積 Vp, vel.w = floatBitsToUint(material_id)。maxParticles まで追加
@@ -196,6 +200,8 @@ protected:
   ComputePipeline kP2G_;
   ComputePipeline kGridUpdate_;
   ComputePipeline kG2P_;
+  ComputePipeline kReorderGather_, kReorderApply_; // 粒子バッファの並べ替え (mpm_reorder_*.comp)
+  uint32_t reorderPosIdx_ = 0, reorderVelIdx_ = 0;
   ComputePipeline kSortHist_, kSortScan_, kSortScatter_; // 粒子の処理順 (mpm_sort_*.comp)
   ComputePipeline kBounds_;       // 粒子が触れるノードの AABB (mpm_bounds.comp)
   ComputePipeline kBoundsFinish_; // AABB から範囲と indirect 引数を確定 (mpm_bounds_finish.comp)

@@ -49,6 +49,7 @@ public:
   VkBuffer getFoamVelocityBuffer() const { return attrBuf_.getBuffer("foamVel"); }
   VkBuffer getFoamKindBuffer() const { return attrBuf_.getBuffer("foamKind"); }
 
+  bool canReorderParticles() const override { return true; }
   void resetParticles() override;
 
 protected:

@@ -90,6 +90,8 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/mpm_sort_hist.comp
     ${SHADER_SRC_DIR}/mpm_sort_scan.comp
     ${SHADER_SRC_DIR}/mpm_sort_scatter.comp
+    ${SHADER_SRC_DIR}/mpm_reorder_gather.comp
+    ${SHADER_SRC_DIR}/mpm_reorder_apply.comp
     ${SHADER_SRC_DIR}/mpm_p2g.comp
     ${SHADER_SRC_DIR}/mpm_grid_update.comp
     ${SHADER_SRC_DIR}/mpm_g2p.comp

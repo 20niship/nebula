@@ -34,8 +34,8 @@ struct FluidConfig {
   // 1 substep の移動量を limitVelCfl * cellSize に制限し、高速粒子の境界すり抜けを防ぐ。
   // 近傍リスト (density が書き delta_p が読む) の 1 粒子あたりの上限 (<= 255)。上限を超えた近傍は delta_p から落ち、
   // density 2 回目以降は 27 セル走査に戻る。粒子間隔 d に対して cellSize/d = 3 の密な流体は近傍が 110〜130 個あるので
-  // 既定 (96) では溢れ、160 にすると 2〜3 倍速くなり delta_p も全近傍を使う (結果は変わる)。メモリは 粒子数 × この値 × 4 B。
-  uint32_t maxNeighbors = 96;
+  // 旧既定 (96) では溢れて 2〜3 倍遅く、delta_p も一部の近傍を落としていたので、既定は 160 にしてある。メモリは 粒子数 × この値 × 4 B。
+  uint32_t maxNeighbors = 160;
 
   bool limitVel      = true;
   float limitVelCfl = 0.4f;

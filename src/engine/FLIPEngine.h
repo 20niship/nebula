@@ -21,6 +21,8 @@ public:
   float maxGridSpeed      = 40.0f; // グリッド速度上限 [m/s] (init() 前に設定)
 
   uint32_t maxDiffuseParticles = 0; // 泡粒子の上限。0 なら泡パスとバッファを持たない (init() 前に設定)
+  // true なら圧力の反復を前のサブステップの圧力から始める (静水圧が引き継がれるので、少ない反復で収束する)。false は 0 から始める従来の動作
+  bool pressureWarmStart       = false;
   bool foamEnabled             = false;
   // 泡の生成 (全粒子の 27 ノード gather で重い) を何サブステップに 1 回にするか。間引いた回は生成量を interval 倍して期待値を保つ
   // (1 サブステップの粒子の動きは小さいので、生成位置の差は無視できる)。1 なら従来どおり毎サブステップ。

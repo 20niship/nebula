@@ -80,7 +80,9 @@ void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
     computeBarrier(cmd);
   };
   run(kClassify_, pc);
-  run(kDivergence_, pc);
+  MPMSimPC pcd = pc;
+  pcd.pass     = pressureWarmStart ? 1u : 0u;
+  run(kDivergence_, pcd);
   gpuStamp(cmd, 6);
   for(int it = 0; it < pressureIterations; ++it) {
     for(uint32_t color = 0; color < 2; ++color) {

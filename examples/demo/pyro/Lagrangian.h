@@ -171,9 +171,14 @@ struct ParcelSystem {
         const float R = os.x, r = R * std::pow(rng.u(), float(e.number("radial_pow", 0.7))), a = rng.u(0, 6.2831853f);
         // profile_pow > 1: 爆心付近の打ち上げ速度の差を小さくして、頂を丸くする
         const float fr = std::pow(std::max(0.0f, 1.0f - std::pow(r / R, float(e.number("profile_pow", 1.0)))), float(e.number("falloff", 1.3)));
-        const float vy = (sp.x + (sp.y - sp.x) * fr) * std::exp(jitter * rng.n());
+        float vy       = (sp.x + (sp.y - sp.x) * fr) * std::exp(jitter * rng.n());
         const float vr = float(e.number("radial_speed", 0)) * (r / R);
         const glm::vec3 radial(std::cos(a), 0.0f, std::sin(a));
+        // lump > 0: 爆心まわりの lump_size [m] の塊ごとに打ち上げ速度を揃えてずらし、輪郭に大きな凹凸を作る
+        if(const float lump = float(e.number("lump", 0)); lump > 0.0f) {
+          const glm::vec3 q = radial * r / float(e.number("lump_size", 50.0));
+          vy *= std::max(0.2f, 1.0f + lump * fsin(q.x * 2.3f + 1.7f * fsin(q.z * 1.1f)) * fsin(q.z * 2.9f + 0.8f + 1.3f * fsin(q.x * 0.9f)));
+        }
         const glm::vec3 vel = radial * vr + glm::vec3(0.0f, vy, 0.0f);
         j.speed             = glm::length(vel);
         j.dir               = vel / std::max(j.speed, 1e-3f);

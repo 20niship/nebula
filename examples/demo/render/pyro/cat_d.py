@@ -25,6 +25,18 @@ def parcel_volume(shot, group, look):
     sim = shot["_sim_dir"]
     lk = dict(main.LOOK, emission=0, flame_emission=0, **look)
     vmat = main.volume_material(lk)
+    if lk.get("fill"):  # 多重散乱の代わりの薄い自発光。少ない散乱回数でも水しぶきが灰色に沈まない (描画上の近似)
+        nt = vmat.node_tree
+        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        attr, mul, em, add = (nt.nodes.new(t) for t in ("ShaderNodeAttribute", "ShaderNodeMath", "ShaderNodeEmission", "ShaderNodeAddShader"))
+        attr.attribute_name, mul.operation = "density", "MULTIPLY"
+        mul.inputs[1].default_value = lk["fill"]
+        em.inputs["Color"].default_value = (0.78, 0.86, 1.0, 1)
+        nt.links.new(attr.outputs["Fac"], mul.inputs[0])
+        nt.links.new(mul.outputs[0], em.inputs["Strength"])
+        nt.links.new(out.inputs["Volume"].links[0].from_socket, add.inputs[0])
+        nt.links.new(em.outputs[0], add.inputs[1])
+        nt.links.new(add.outputs[0], out.inputs["Volume"])
     state = {"obj": None}
 
     def update(f):
@@ -306,7 +318,7 @@ def bakerrisk(shot):
         cylinder((x, 0, sz), (x, 0.35, sz), 0.045, steel, seg=8)
         sphere((x, 0.07, sz), 0.08, ink, sub=2)
     merge_background(shot)
-    water = parcel_volume(shot, 0, dict(density_scale=0.2, albedo=(0.995, 0.998, 1.0), anisotropy=0.0, density_cut=0.02))
+    water = parcel_volume(shot, 0, dict(density_scale=0.1, albedo=(0.995, 0.998, 1.0), anisotropy=0.0, density_cut=0.02, fill=0.02))
     cloth = cloth_object(shot, sheet_material((0.72, 0.84, 1.0), translucency=0.06, rough=0.25))
     return hooks(shot, per_frame=(cloth, water), per_time=(camera_shake(0.08, 0.006, 4.0),))
 
@@ -366,7 +378,7 @@ def woodworks(shot):
     flash = point_light((15, 4.0, 20), 0.0, (1.0, 0.55, 0.2), radius=3.0)
 
     def light(t):
-        flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / 0.35)
+        flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / shot["look"].get("flash_tau", 0.35))
 
     return hooks(shot, per_frame=(stem, dust), per_time=(light, tint, camera_pullback(1.4, 3.6, 36.5, 0.045), camera_shake(0.1, 0.007, 3.0, shot_tilt=True)))
 
@@ -430,7 +442,7 @@ def swordfish(shot):
             L = rng.uniform(1.0, 7.0) * w
             for k in range(6):
                 sphere((x + rng.uniform(-L, L), 0.0, z + rng.uniform(-1, 1)), rng.uniform(0.25, 0.7), foam, scale=(L * 0.5, 0.35, 0.8), rough=0.35, seed=k, sub=1)
-    water = parcel_volume(shot, 0, dict(density_scale=0.14, albedo=(0.965, 0.997, 1.0), anisotropy=0.0, bounces=10, density_cut=0.03))  # 1960 年代のカラーフィルムの青緑寄り
+    water = parcel_volume(shot, 0, dict(density_scale=shot["look"].get("water_density", 0.2), albedo=(0.965, 0.997, 1.0), anisotropy=0.0, bounces=10, density_cut=0.03))  # 1960 年代のカラーフィルムの青緑寄り
     return hooks(shot, per_frame=(water,))
 
 
@@ -527,7 +539,7 @@ def blast(shot):
         3: mat((0.13, 0.12, 0.095), 0.95, noise=0.5, noise_scale=0.15),
     })
     grey = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.30, 0.29, 0.255), anisotropy=0.25, bounces=2, density_cut=0.02))
-    white = parcel_volume(shot, 1, dict(density_scale=3.0, albedo=(0.85, 0.85, 0.83), anisotropy=0.2, bounces=4, density_cut=0.02))
+    white = parcel_volume(shot, 1, dict(density_scale=3.0, albedo=(0.85, 0.85, 0.83), anisotropy=0.2, bounces=4, density_cut=0.02, fill=0.035))
     merge_background(shot)
     fire = point_light((11, 3.0, 12.0), 0.0, (1.0, 0.42, 0.1), radius=2.0)
     inner = point_light((7.0, 1.6, 8.6), 0.0, (1.0, 0.5, 0.15), radius=0.4)
@@ -536,12 +548,20 @@ def blast(shot):
         inner.data.energy = 900.0 * math.exp(-t / 0.12)
         fire.data.energy = 9000.0 * min(1.0, max(0.0, t - 1.05) / 0.2) * math.exp(-max(0.0, t - 1.5) / 0.8)
 
-    return hooks(shot, per_frame=(bodies, grey, white), per_time=(light, camera_shake(0.1, 0.006, 5.0, 40.0), camera_shake(1.2, 0.01, 3.0)))
+    scene, base_ev = bpy.context.scene, shot["look"]["exposure"]
+
+    def flash_exposure(t):
+        # 火球がカメラを覆う瞬間の露出オーバー (参考の 3.6 秒)。look "flash_ev": 0 で切る
+        x = t - 1.12
+        k = min(1.0, x / 0.2) * math.exp(-max(0.0, x - 0.35) / 0.25) if x > 0 else 0.0
+        scene.view_settings.exposure = base_ev + shot["look"].get("flash_ev", 1.3) * k
+
+    return hooks(shot, per_frame=(bodies, grey, white), per_time=(light, flash_exposure, camera_shake(0.1, 0.006, 5.0, 40.0), camera_shake(1.2, 0.01, 3.0)))
 
 
 SHOTS = {
     "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.82, 0.74, 0.66), bounces=2, step_scale=1.8, flame_power=2.0, emission=0.8, emission_start=720, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.3, density_cut=0.1, tint_z=(3.0, 9.0), bounces=3, step_scale=2.2, albedo=(0.92, 0.90, 0.88), emission=2.8, emission_start=700, flame_emission=0.5, temp_bias=950, emission_tint=(1.0, 0.82, 0.48), view="Standard", exposure=-0.3, glare=0.15)},
+    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.3, density_cut=0.1, tint_z=(3.0, 9.0), bounces=3, step_scale=2.2, albedo=(0.92, 0.90, 0.88), emission=2.8, emission_start=700, flame_emission=0.5, temp_bias=650, emission_tint=(1.0, 0.76, 0.34), flame_sigma=3.0, flame_radiance=6.0, flash_tau=0.18, view="Standard", exposure=-0.3, glare=0.15)},
     "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, step_scale=1.8, view="Standard", glare=0.1, exposure=0.0)},
     "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=14, flame_emission=2.2, temp_bias=850, bounces=2, step_scale=1.8, view="Standard", glare=0.3)},
 }

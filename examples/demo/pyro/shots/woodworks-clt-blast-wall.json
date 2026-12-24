@@ -77,6 +77,8 @@
    "noise_scale": 2.0,
    "seed": 171
   },
+  {"shape": "ellipsoid", "center": [15, 5.2, 18], "size": [3.4, 3.0, 2.8], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 1.6, "temperature": 1900, "density": 0.08, "radial": 6, "velocity": [0, 11, 0], "noise": 0.5, "breakup": 0.6, "noise_scale": 1.6, "seed": 177},
+  {"shape": "box", "center": [15, 1.0, 19], "size": [3.2, 0.7, 1.6], "t0": 0.35, "t1": 0.95, "fade_out": 0.3, "fuel": 0.7, "temperature": 1400, "density": 0.0, "noise": 0.5, "breakup": 0.85, "noise_scale": 1.0, "churn": 3, "seed": 178},
   {
    "shape": "ellipsoid",
    "center": [
@@ -84,7 +86,7 @@
     2.0,
     18
    ],
-   "size": [5.2, 2.6, 4.2],
+   "size": [4.4, 2.6, 3.8],
    "t0": 0,
    "t1": 0.35,
    "fuel": 3.0,
@@ -92,11 +94,7 @@
    "density": 0.5,
    "expansion": 1.8,
    "radial": 7,
-   "velocity": [
-    0,
-    14,
-    0
-   ],
+   "velocity": [0, 22, 0],
    "noise": 0.6,
    "breakup": 0.7,
    "noise_scale": 1.8,
@@ -274,7 +272,7 @@
       1,
       0
      ],
-     "spread": 0.06,
+     "spread": 0.09,
      "speed": [
       6,
       15
@@ -323,7 +321,7 @@
       4,
       8
      ],
-     "weight": 0.035
+     "weight": 0.07
     },
     {
      "type": "ring",
@@ -351,7 +349,7 @@
      "blob": 0.8,
      "drag": 0.1,
      "life": [2.5, 4.5],
-     "weight": 0.03
+     "weight": 0.065
     }
    ]
   }

@@ -54,6 +54,7 @@ LOOK = dict(
     emission_mask=0.0,  # >0 なら密度がこれ未満の所の黒体発光を弱める (成層の重力波で温度偏差だけがある澄んだ空気を光らせない)
     bounces=0,  # 体積の多重散乱回数の下限 (白い煙・粉塵は増やすと明るく柔らかくなる)
     albedo_ramps=None,  # 場所で散乱色を変える [(軸, 色を完全に使う座標, 使わない座標, 色)] (Blender 座標、z が高さ)。粗い土の多い下層などの色分け
+    dense_albedo=None,  # (色, 下限, 上限): 密度が下限から上限へ上がるほど散乱色をこの色にする (濃い煤の塊を黒くする)
 )
 
 
@@ -206,6 +207,23 @@ def volume_material(look):
             mix.inputs["B"].default_value = (*rgb, 1)
             color = mix.outputs["Result"]
         L(color, pv.inputs["Color"])
+    if look["dense_albedo"]:
+        rgb, lo, hi = look["dense_albedo"]
+        mr = N("ShaderNodeMapRange")
+        mr.interpolation_type = "SMOOTHSTEP"
+        mr.inputs["From Min"].default_value = lo
+        mr.inputs["From Max"].default_value = hi
+        L(dens, mr.inputs["Value"])
+        mix = N("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        L(mr.outputs["Result"], mix.inputs["Factor"])
+        col = pv.inputs["Color"]
+        if col.is_linked:
+            L(col.links[0].from_socket, mix.inputs["A"])
+        else:
+            mix.inputs["A"].default_value = tuple(col.default_value)
+        mix.inputs["B"].default_value = (*rgb, 1)
+        L(mix.outputs["Result"], col)
 
     # 黒体発光: 色は温度から、強さは温度のべき乗 + 炎チャンネル
     bb = N("ShaderNodeBlackbody")

@@ -151,6 +151,7 @@ ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx26
 | `prefront_haze` (1) | phoenix のみ。砂塵の前線より先に漂う塵が濃くなる描画上の演出 (シミュレーション外)。0 で省く |
 | `droplets` (1) | rugeley のみ。レンズに付いた雨滴 (描画上の演出)。0 で省く |
 | `albedo_ramps` (なし) | 場所で体積の散乱色を変える `[(軸, 色を使い切る座標, 使わない座標, 色)]`。軸は Blender 座標 (2 が高さ)。指定した shot だけノードが増える |
+| `dense_albedo` (なし) | `(色, 下限, 上限)`。密度が下限から上限へ上がるほど散乱色をこの色にする (濃い煤の塊を黒くする)。指定した shot だけノードが増える |
 | `bounces` / `step_scale` (1.0) | 体積の多重散乱回数 / レイマーチの刻み幅の倍率 (大きいほど速く粗い。全カテゴリ共通) |
 
 主なオプション (`demo_pyro --help` に全て):

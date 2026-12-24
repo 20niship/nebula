@@ -27,6 +27,9 @@ public:
   // 泡の生成 (全粒子の 27 ノード gather で重い) を何サブステップに 1 回にするか。間引いた回は生成量を interval 倍して期待値を保つ
   // (1 サブステップの粒子の動きは小さいので、生成位置の差は無視できる)。1 なら従来どおり毎サブステップ。
   uint32_t foamGenerateInterval = 4;
+  // 泡の移流・寿命更新 (泡 1 個あたり 27 ノードの gather で、格子へのアクセスが粒子順に並ばず重い) を何サブステップに 1 回にするか。
+  // 間引いた回は dt を interval 倍にし、格子速度への追従率も interval 回ぶんにそろえる。1 なら毎サブステップ (従来の動作)
+  uint32_t foamAdvectInterval = 2;
 
   struct FoamParams {                             // Ihmsen 2012 ポテンシャル関数ベース
     float kTa = 500.0f, kWc = 500.0f;             // 生成係数 (trapped-air / wave-crest) [1/s]
@@ -75,6 +78,7 @@ private:
   uint32_t foamVelIdx_    = 0;
   uint32_t foamKindIdx_   = 0;
   uint32_t foamParamsIdx_ = 0;
+  uint32_t foamAdvStep_   = 0; // 泡の移流の間引きカウンタ
   uint32_t foamStep_      = 0; // 泡生成の間引きカウンタ
   uint32_t foamSalt_      = 0; // 泡生成の乱数ソルト (サブステップごとに進める)
   FoamParams foamParams_;

@@ -111,8 +111,14 @@ void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
     computeBarrier(cmd);
   }
   gpuStamp(cmd, 10);
-  dispatchMPM(cmd, kFoamAdvect_, pcf, maxDiffuseParticles);
-  computeBarrier(cmd);
+  const uint32_t advInterval = std::max(1u, foamAdvectInterval);
+  if(foamAdvStep_++ % advInterval == 0) {
+    MPMSimPC pca = pcf;
+    pca.dt       = pc.dt * float(advInterval);
+    pca.pass     = advInterval;
+    dispatchMPM(cmd, kFoamAdvect_, pca, maxDiffuseParticles);
+    computeBarrier(cmd);
+  }
   syncGpuForProfiling(cmd);
 }
 

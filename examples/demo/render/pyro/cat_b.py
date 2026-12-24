@@ -701,18 +701,18 @@ def whirl(shot):
 FAST = dict(samples=10, step_scale=3.0, volume_bounces=0, max_bounces=3)
 
 SHOTS = {
-    "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=1.0, albedo=(0.5, 0.45, 0.43), hot_clear=0.85, flame_sigma=2.5, flame_power=2.0,
-                                                          flame_radiance=3.8, emission_power=2.5, emission_start=100, temp_bias=350, emission_tint=(1.0, 0.86, 0.76),
+    "arff-fuel-fire-iwakuni": {"scene": arff, "look": dict(FIRE, density_scale=3.0, albedo=(0.2, 0.18, 0.17), hot_clear=0.85, flame_sigma=2.5, flame_power=2.0,
+                                                          flame_radiance=2.4, emission_power=2.5, emission_start=100, temp_bias=350, emission_tint=(1.0, 0.72, 0.55),
                                                           glare=0.08, view="AgX", exposure=-0.25, **FAST)},
     "ul-fsri-room-flashover": {"scene": room, "look": dict(FIRE, density_scale=4.0, albedo=(0.22, 0.09, 0.065), hot_clear=0.55, flame_sigma=5.0, flame_power=2.0,
                                                          flame_radiance=4.0, emission_power=3.0, emission_start=150, temp_bias=700, emission=0.2,
                                                          emission_tint=(1.0, 0.93, 0.96), glare=0.45, glare_threshold=1.2, view="AgX",
-                                                         exposure=-0.15, bounces=1, samples=10, step_scale=3.0, max_bounces=4,
+                                                         exposure=0.3, bounces=1, samples=10, step_scale=3.0, max_bounces=4,
                                                          albedo_ramps=[(2, 2.7, 1.7, (0.07, 0.035, 0.028))])},
-    "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=2.0, albedo=(0.82, 0.82, 0.84), hot_clear=0.9, emission=0.1, emission_start=150,
+    "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=0.9, albedo=(0.6, 0.6, 0.62), hot_clear=0.9, emission=0.1, emission_start=150,
                                                             flame_sigma=9.0, flame_power=1.6, flame_radiance=9.0, emission_power=2.0, temp_bias=900,
                                                             emission_tint=(1.0, 0.92, 0.85), glare=0.15, view="Standard", exposure=0.0, **FAST)},
-    "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.0, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, flame_sigma=3.5, flame_power=3.0,
-                                                        flame_radiance=4.5, emission_power=4.5, emission_start=200, temp_bias=220, emission_tint=(1.0, 0.92, 0.85),
-                                                        glare=0.08, view="Standard", exposure=-0.35, **FAST)},
+    "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.5, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, flame_sigma=3.5, flame_power=4.5,
+                                                        flame_radiance=7.0, emission_power=5.0, emission_start=200, temp_bias=180, emission_tint=(1.0, 0.92, 0.85),
+                                                        glare=0.08, view="Standard", exposure=-0.7, **dict(FAST, samples=16, step_scale=2.0))},
 }

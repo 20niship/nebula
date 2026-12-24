@@ -36,7 +36,7 @@
   "expansion": 0.15,
   "cooling": 0.5,
   "temp_diss": 0.08,
-  "dens_diss": 0.22,
+  "dens_diss": 0.18,
   "dens_diss_core": 1.8,
   "soot_weight": 0.05,
   "turbulence": 1.1,

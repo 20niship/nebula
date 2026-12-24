@@ -34,15 +34,15 @@
   "max_temp_k": 2000,
   "soot_yield": 1.0,
   "expansion": 0.2,
-  "cooling": 2.0,
+  "cooling": 3.2,
   "temp_diss": 0.12,
-  "dens_diss": 1.2,
+  "dens_diss": 2.0,
   "dens_diss_core": 1.0,
   "soot_weight": 0.5,
   "turbulence": 3,
   "turb_scale": 0.6,
   "vorticity": 5,
-  "buoyancy": 0.012,
+  "buoyancy": 0.0145,
   "upres": 2,
   "upres_turb": 1.0,
   "upres_shell": 1.2,
@@ -54,7 +54,7 @@
    "shape": "sphere",
    "center": [
     6,
-    2.3,
+    2.7,
     6
    ],
    "size": [
@@ -68,7 +68,7 @@
    "fuel": 2.0,
    "temperature": 1600,
    "density": 0.3,
-   "radial": 3.2,
+   "radial": 2.4,
    "velocity": [
     0,
     3.0,

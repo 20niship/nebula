@@ -57,9 +57,9 @@
     18
    ],
    "size": [
-    5.0,
+    4.0,
     1.7,
-    4.4
+    3.6
    ],
    "set": 1,
    "t0": 0,
@@ -67,10 +67,10 @@
    "fuel": 0.9,
    "temperature": 2000,
    "density": 0.8,
-   "radial": 7.5,
+   "radial": 5.0,
    "velocity": [
     0,
-    2,
+    3.5,
     0
    ],
    "noise": 0.5,
@@ -98,7 +98,7 @@
    "radial": 1.0,
    "velocity": [
     0,
-    3,
+    4.5,
     0
    ],
    "noise": 0.6,
@@ -159,6 +159,35 @@
    "breakup": 0.95,
    "noise_scale": 0.9,
    "seed": 34
+  },
+  {
+   "shape": "ring",
+   "center": [
+    18,
+    0.3,
+    18
+   ],
+   "size": [
+    6,
+    0.25,
+    1.4
+   ],
+   "t0": 0.2,
+   "t1": 2.2,
+   "fade_out": 1.6,
+   "density": 0.11,
+   "velocity": [
+    0,
+    0.2,
+    0
+   ],
+   "radial": 3.0,
+   "grow": 2.4,
+   "grow_decay": 0.5,
+   "noise": 0.9,
+   "breakup": 0.9,
+   "noise_scale": 1.2,
+   "seed": 39
   }
  ],
  "obstacles": [],

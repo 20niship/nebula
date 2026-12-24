@@ -29,7 +29,7 @@ struct Args : public argparse::Args {
   float& spacing      = kwarg("spacing", "particle spacing [m] (cell = 2x). 0.1 ≈ 1.3M, 0.065 ≈ 6.1M, 0.055 ≈ 10M particles").set_default(0.065f);
   int& frames         = kwarg("frames", "output frames (24fps で 600 = 25 秒)").set_default(600);
   float& fps          = kwarg("fps", "output frame rate").set_default(32.0f);
-  int& substeps       = kwarg("substeps", "FLIP substeps per output frame").set_default(6);
+  int& substeps       = kwarg("substeps", "FLIP substeps per output frame (3 で CFL < 1。粒子の貫通が気になるなら 4〜6)").set_default(3);
   int& pressure_iters = kwarg("pressure-iters", "pressure GS iterations (warm start なので 8 で十分。冷スタートなら 20 程度)").set_default(8);
   float& paddle_amp   = kwarg("paddle-amp", "wave paddle amplitude [m]").set_default(2.5f);
   float& paddle_omega = kwarg("paddle-omega", "wave paddle angular frequency [rad/s]").set_default(1.3f);

@@ -23,8 +23,8 @@ struct Args : public argparse::Args {
   std::string& out    = kwarg("out", "output directory").set_default(std::string("out/seashore"));
   std::string& sdf    = kwarg("sdf", "scene SDF (seashore/make_scene.py)").set_default(std::string("assets_local/seashore/scene.sdf"));
   float& domain_x     = kwarg("domain-x", "domain X [m] (make_scene.py と一致させる)").set_default(52.0f);
-  float& domain_y     = kwarg("domain-y", "domain Y [m]").set_default(12.0f);
-  float& domain_z     = kwarg("domain-z", "domain Z [m]").set_default(32.0f);
+  float& domain_y     = kwarg("domain-y", "domain Y (幅) [m]").set_default(32.0f);
+  float& domain_z     = kwarg("domain-z", "domain Z (高さ) [m]").set_default(12.0f);
   float& water        = kwarg("water", "still water level [m]").set_default(3.0f);
   float& spacing      = kwarg("spacing", "particle spacing [m] (cell = 2x). 0.1 ≈ 1.3M, 0.065 ≈ 6.1M, 0.055 ≈ 10M particles").set_default(0.065f);
   int& frames         = kwarg("frames", "output frames (24fps で 600 = 25 秒)").set_default(600);
@@ -61,7 +61,7 @@ int main(int argc, char* argv[]) {
       if(std::fread(&res, 4, 1, f) != 1 || std::fread(&c, 4, 1, f) != 1) throw std::runtime_error("bad SDF header");
       grid.res      = uint32_t(res);
       grid.cellSize = c;
-      grid.localMin = glm::vec3(0.0f);
+      grid.localMin = glm::vec3(0.5f * c); // 値はセル中心で持つ
       grid.data.resize(size_t(res) * res * res);
       if(std::fread(grid.data.data(), 4, grid.data.size(), f) != grid.data.size()) throw std::runtime_error("bad SDF body");
       std::fclose(f);
@@ -79,9 +79,9 @@ int main(int argc, char* argv[]) {
       std::mt19937 rng(1);
       std::uniform_real_distribution<float> J(-0.25f * d, 0.25f * d);
       const float Vp = d * d * d;
-      for(float z = 0.5f * d; z < DOMAIN_SIZE.z; z += d)
+      for(float y = 0.5f * d; y < DOMAIN_SIZE.y; y += d)
         for(float x = xStart; x < DOMAIN_SIZE.x - cell; x += d)
-          for(float y = 0.5f * d; y < a.water; y += d) {
+          for(float z = 0.5f * d; z < a.water; z += d) {
             const glm::vec3 p(x + J(rng), y + J(rng), z + J(rng));
             if(sdfAt(p) > 0.75f * d) pos.emplace_back(p, Vp);
           }
@@ -104,10 +104,9 @@ int main(int argc, char* argv[]) {
     e.numSubsteps         = a.substeps;
     e.setFixedPointScale(a.fp_scale);
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
-    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f)); // Y-up
+    e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f)); // Z-up
 
     FLIPEngine::FoamParams fp; // 岩・砕波での生成を見やすくするため、wave_foam より生成しやすく寿命を長めに
-    fp.gravity     = {0.0f, -9.8f, 0.0f};
     fp.kTa         = a.foam_rate > 0.0f ? a.foam_rate : 100.0f * (d / 0.2f) * (d / 0.2f);
     fp.kWc         = fp.kTa;
     fp.taLo        = 4.0f;

@@ -12,13 +12,13 @@ T = Path(__file__).parent
 
 def uv_sphere_obj(path: Path, seg=32, rings=16):
     """半径 1 の UV 球 (Blender 既定相当: 482 頂点 / 512 面)。"""
-    v = [(0.0, 1.0, 0.0)]
+    v = [(0.0, 0.0, 1.0)]
     for r in range(1, rings):
         t = math.pi * r / rings
         for s in range(seg):
             p = 2 * math.pi * s / seg
-            v.append((math.sin(t) * math.sin(p), math.cos(t), -math.sin(t) * math.cos(p)))
-    v.append((0.0, -1.0, 0.0))
+            v.append((math.sin(t) * math.sin(p), math.sin(t) * math.cos(p), math.cos(t)))
+    v.append((0.0, 0.0, -1.0))
     f = [(1, 2 + (s + 1) % seg, 2 + s) for s in range(seg)]
     for r in range(rings - 2):
         a, b = 2 + r * seg, 2 + (r + 1) * seg

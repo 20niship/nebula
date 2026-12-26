@@ -21,7 +21,7 @@ void main() {
     }
 
     vec3 p = (vec3(ijk) + 0.5) * pc.cellSize + pc.worldMin;
-    float sdf = p.y - pc.cellSize; // 地面
+    float sdf = p.z - pc.cellSize; // 地面 (Z-up)
 
     // ワールド -> ローカル: 剛体の位置を引いて、姿勢の逆回転 (共役クォータニオン) をかける
     vec4 qc = pyroBodyQuat();

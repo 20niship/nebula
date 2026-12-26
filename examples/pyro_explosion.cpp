@@ -21,10 +21,10 @@
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 struct ExplosionArgs : public argparse::Args {
-  // issue #46フォローアップ: 直方体ドメイン対応につき、高さ方向(Y)だけ広めに取れる
+  // issue #46フォローアップ: 直方体ドメイン対応につき、高さ方向(Z)だけ広めに取れる
   float& domain_size_x = kwarg("domain-size-x", "ドメイン物理サイズ X [m]").set_default(10.0f);
-  float& domain_size_y = kwarg("domain-size-y", "ドメイン物理サイズ Y [m] (高さ方向に余裕を持たせる)").set_default(14.0f);
-  float& domain_size_z = kwarg("domain-size-z", "ドメイン物理サイズ Z [m]").set_default(10.0f);
+  float& domain_size_y = kwarg("domain-size-y", "ドメイン物理サイズ Y [m]").set_default(10.0f);
+  float& domain_size_z = kwarg("domain-size-z", "ドメイン物理サイズ Z [m] (高さ方向に余裕を持たせる)").set_default(14.0f);
   float& cell_size      = kwarg("cell-size", "セルサイズ [m] (小さいほど高解像度)").set_default(14.0f / 64.0f);
   int& n_frames        = kwarg("n-frames", "実行フレーム数").set_default(240);
   float& dt            = kwarg("dt", "フレームタイムステップ [s]").set_default(1.0f / 60.0f);
@@ -70,9 +70,9 @@ int main(int argc, char* argv[]) {
 
     // ── 地表付近での爆発源 (短時間バースト後、燃焼と浮力のみで自律的に発達) ──
     auto blast             = std::make_shared<SphereEmitter>();
-    blast->center          = {W.x * 0.5f, W.y * 0.06f, W.z * 0.5f};
+    blast->center          = {W.x * 0.5f, W.y * 0.5f, W.z * 0.06f};
     blast->radius          = W.x * 0.07f;
-    blast->inflowVelocity  = {0.0f, 4.0f, 0.0f}; // 上向きの初速キック
+    blast->inflowVelocity  = {0.0f, 0.0f, 4.0f}; // 上向きの初速キック
     blast->densityRate     = 30.0f;
     blast->temperatureRate = 40.0f;
     blast->fuelRate        = 25.0f;

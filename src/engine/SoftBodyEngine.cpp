@@ -74,7 +74,7 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
   FrameMark;
   if(totalCount_ == 0) return;
 
-  uploadForces(dt);
+  uploadForces(cmd, dt);
 
   VkDescriptorSet ds = attrBuf_.descriptorSet;
   const float subDt  = dt / float(std::max(1, numSubsteps));
@@ -235,6 +235,13 @@ void SoftBodyEngine::loadSBFile(InstanceData& inst) {
 }
 
 void SoftBodyEngine::buildCombinedBuffers() {
+  // init() し直したときに前回ぶんへ追記しないように作り直す
+  combinedPos_.clear();
+  combinedInvMass_.clear();
+  combinedTypeFlag_.clear();
+  combinedEdgeData_.clear();
+  combinedTetData_.clear();
+  combinedTetRestVol_.clear();
   if(instances_.empty()) return;
 
   // 最大色数を決定

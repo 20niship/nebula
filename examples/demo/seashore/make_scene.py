@@ -6,9 +6,9 @@
 先に seashore/fetch_rocks.py で岩を取得しておく。出力は assets_local/seashore/ (git 管理外):
   scene.sdf   : int res, float cell, 続けて float[res^3] (ix + iy*res + iz*res^2, 原点=ドメイン原点)。demo_seashore が読む
   scene.json  : ドメイン・水位・パドル・岩の配置
-  terrain.npz : 砂浜ハイトフィールド h[nz,nx] と step
+  terrain.npz : 砂浜ハイトフィールド h[ny,nx] と step
 
-座標は Y-up (x: 沖→岸, y: 高さ, z: 幅)。岩 i の頂点は  pos + Ry(yaw) @ (scale * (v - pivot))  (pivot = AABB の x,z 中心 / y 最小)。
+座標は Z-up (x: 沖→岸, y: 幅, z: 高さ)。岩 i の頂点は  pos + Rz(yaw) @ (scale * (v - pivot))  (pivot = AABB の x,y 中心 / z 最小)。
   uv run seashore/make_scene.py --seed 3
 """
 import argparse
@@ -20,13 +20,14 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets_local/seashore"
-DOMAIN = np.array([52.0, 12.0, 32.0])
+DOMAIN = np.array([52.0, 32.0, 12.0])
 WATER = 3.0  # 静水面の高さ [m]
 
 
-def beach_height(x, z):
+def beach_height(x, y):
     """x=12 から岸 (x=40 で頂上)に向かって上がる斜面 (約 1:5)。水際は x≈26。"""
     t = np.clip((x - 12.0) / 28.0, 0, 1)
+    z = DOMAIN[1] - y  # 起伏の位相 (幅方向の反対側の端から測る)
     return 6.5 * (0.35 * t + 0.65 * t * t) + 0.12 * np.sin(0.9 * x + 1.3 * z) * np.sin(0.5 * z + 0.4) * t
 
 
@@ -45,6 +46,7 @@ def rock_sdf(pts, lo_idx, shape, cell):
     """表面点群を体素化 -> 内部を塗りつぶし -> 符号付き距離 (外側 +)。"""
     occ = np.zeros(shape, bool)
     ij = np.floor(pts / cell).astype(int) - lo_idx
+    ij = ij[np.all((ij >= 0) & (ij < shape), axis=1)]  # 領域の外にはみ出した点は捨てる (負の添字は反対側へ回り込む)
     occ[tuple(ij.T)] = True
     inside = binary_fill_holes(occ)
     return (distance_transform_edt(~inside) - distance_transform_edt(inside)) * cell - 0.5 * cell
@@ -62,6 +64,8 @@ def main():
     if not files:
         raise SystemExit("岩が無い: uv run seashore/fetch_rocks.py")
     meshes = {p.stem: np.load(p) for p in files}
+    if any("up" not in m.files for m in meshes.values()):
+        raise SystemExit("岩の npz が古い形式 (Y-up): uv run seashore/fetch_rocks.py で作り直す")
 
     # 岩の配置: 水際〜砕波帯 (x 22..38) に間隔を空けて置く。下 40% は砂に埋める
     placed = []
@@ -69,28 +73,28 @@ def main():
         if len(placed) >= a.rocks:
             break
         name = rng.choice(list(meshes))
-        x, z = rng.uniform(20, 46), rng.uniform(1.5, DOMAIN[2] - 1.5)
+        x, y = rng.uniform(20, 46), DOMAIN[1] - rng.uniform(1.5, DOMAIN[1] - 1.5)
         s = rng.uniform(0.8, 1.3)
         r = 2.1 * s
-        if any(math.hypot(p["pos"][0] - x, p["pos"][2] - z) < p["r"] + r - 0.6 for p in placed):
+        if any(math.hypot(p["pos"][0] - x, p["pos"][1] - y) < p["r"] + r - 0.6 for p in placed):
             continue
         v = meshes[name]["verts"]
-        h = np.ptp(v[:, 1]) * s
-        placed.append(dict(name=str(name), pos=[float(x), float(beach_height(x, z) - 0.4 * h), float(z)], yaw=float(rng.uniform(0, 2 * math.pi)), scale=float(s), r=r))
+        h = np.ptp(v[:, 2]) * s
+        placed.append(dict(name=str(name), pos=[float(x), float(y), float(beach_height(x, y) - 0.4 * h)], yaw=float(rng.uniform(0, 2 * math.pi)), scale=float(s), r=r))
 
     cell = a.sdf_cell
     res = int(math.ceil(DOMAIN.max() / cell))
     ix = (np.arange(res) + 0.5) * cell
     X, Y, Z = np.meshgrid(ix, ix, ix, indexing="ij")  # [x,y,z]
-    h = beach_height(X[:, 0, :], Z[:, 0, :])
-    gx, gz = np.gradient(h, cell, cell)
-    n = 1.0 / np.sqrt(1 + gx**2 + gz**2)
-    sdf = (Y - h[:, None, :]) * n[:, None, :]
+    h = beach_height(X[:, :, 0], Y[:, :, 0])
+    gx, gy = np.gradient(h, cell, cell)
+    n = 1.0 / np.sqrt(1 + gx**2 + gy**2)
+    sdf = (Z - h[:, :, None]) * n[:, :, None]
     for p in placed:
         v, f = meshes[p["name"]]["verts"], meshes[p["name"]]["faces"]
-        pivot = np.array([(v[:, 0].min() + v[:, 0].max()) / 2, v[:, 1].min(), (v[:, 2].min() + v[:, 2].max()) / 2])
+        pivot = np.array([(v[:, 0].min() + v[:, 0].max()) / 2, (v[:, 1].min() + v[:, 1].max()) / 2, v[:, 2].min()])
         c, s_ = math.cos(p["yaw"]), math.sin(p["yaw"])
-        R = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
+        R = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
         w = (p["scale"] * (v - pivot)) @ R.T + p["pos"]
         p["pivot"] = pivot.tolist()
         lo = np.floor(w.min(0) / cell).astype(int) - 8
@@ -105,8 +109,8 @@ def main():
         fh.write(np.ascontiguousarray(sdf.transpose(2, 1, 0), np.float32).tobytes())
 
     step = 0.2
-    gxs, gzs = np.arange(0, DOMAIN[0] + step, step), np.arange(0, DOMAIN[2] + step, step)
-    np.savez(ASSETS / "terrain.npz", h=beach_height(gxs[None, :], gzs[:, None]).astype(np.float32), step=step)
+    gxs, gys = np.arange(0, DOMAIN[0] + step, step), np.arange(0, DOMAIN[1] + step, step)
+    np.savez(ASSETS / "terrain.npz", h=beach_height(gxs[None, :], gys[:, None]).astype(np.float32), step=step)
     json.dump(dict(domain=DOMAIN.tolist(), water=WATER, paddle_x=2.0, rocks=[{k: v for k, v in p.items() if k != "r"} for p in placed]), open(ASSETS / "scene.json", "w"), indent=1)
     print(f"{len(placed)} rocks, sdf {res}^3 cell {cell} -> {ASSETS}")
 

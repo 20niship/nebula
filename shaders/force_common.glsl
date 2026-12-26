@@ -7,6 +7,11 @@
 // 各ドメインの predict.comp 等は本ファイルより先に該当の *_common.glsl を
 // #include すること。
 
+// 温度・密度場を持つシェーダー (pyro_forces.comp) が main() で設定する。BuoyancyForce が参照する。
+bool  forceHasThermal  = false;
+float forceTemperature = 0.0;
+float forceDensity     = 0.0;
+
 // ForceGPU (32 bytes = 8 words, src/core/Force.h と同一レイアウト) の読み取り
 // マクロ。base = fi * 8u (fi = 配列内インデックス)。
 // word0 の下位16bit=type、上位16bit=affectMask (ビット演算で分離)。[1-7]=data[0..6]

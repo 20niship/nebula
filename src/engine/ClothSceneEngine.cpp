@@ -24,6 +24,7 @@ void ClothSceneEngine::addConstraint(const ClothConstraint& c) { constraints_.pu
 
 void ClothSceneEngine::buildCombinedEdges() {
   nColors_ = 12;
+  combinedEdgeData_.clear(); // init() し直したときに追記しない
   combinedColorBatch_.assign(nColors_ + 1, 0);
 
   uint32_t edgeCursor = 0;
@@ -206,6 +207,9 @@ void ClothSceneEngine::cleanup() {
   kZeroCells_.cleanup();
   if(hasPinAnimated_) kMovePins_.cleanup();
   if(stagingBuf_) vmaDestroyBuffer(allocator_, stagingBuf_, stagingAlloc_);
+  stagingBuf_     = VK_NULL_HANDLE;
+  hasPinAnimated_ = false;
+  animatedPinParticles_.clear();
   cleanupEngineBase();
 }
 
@@ -245,7 +249,7 @@ void ClothSceneEngine::step(VkCommandBuffer cmd, float dt) {
     pinnedTargetDirty_ = false;
   }
 
-  uploadForces(dt);
+  uploadForces(cmd, dt);
 
   const float subDt = dt / std::max(1, numSubsteps);
 

@@ -101,8 +101,8 @@ def main():
 
     parser = argparse.ArgumentParser(description="球体 (icosphere) STL 生成")
     parser.add_argument("--cx",           type=float, default=5.0,  help="中心 X [m]")
-    parser.add_argument("--cy",           type=float, default=2.5,  help="中心 Y [m]")
-    parser.add_argument("--cz",           type=float, default=5.0,  help="中心 Z [m]")
+    parser.add_argument("--cy",           type=float, default=5.0,  help="中心 Y [m]")
+    parser.add_argument("--cz",           type=float, default=2.5,  help="中心 Z [m] (高さ)")
     parser.add_argument("--radius",       type=float, default=1.5,  help="半径 [m]")
     parser.add_argument("--subdivisions", type=int,   default=3,    help="再分割回数 (デフォルト: 3 → 1280 面)")
     parser.add_argument("--out",          type=str,

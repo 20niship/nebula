@@ -42,7 +42,7 @@ void accumulate(uint k) {
 }
 
 void main() {
-    uint kSelf = gl_GlobalInvocationID.x;
+    uint kSelf = LINEAR_INVOCATION_ID;
     if (kSelf >= pc.edgeCount) return; // ソート済みスロット順dispatch(edgeCount=有効スロット総数)
     vec4 pk   = readVec4(pc.predPSortedIdx, kSelf);
     uint fi   = uint(pk.w + 0.5);

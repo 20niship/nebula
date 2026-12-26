@@ -150,7 +150,7 @@ vec3 pyroQuatRotate(vec4 q, vec3 v) {
 }
 // 移動コライダー表面 (点 p) の速度 v = linVel + angVel x (p - pos)。地面 (最下段の固体行) は静止。移動コライダーが無ければ 0。
 vec3 pyroSolidVel(vec3 p) {
-    if (pc.rotSdfIdx == 0u || p.y < 1.5 * pc.cellSize) return vec3(0.0);
+    if (pc.rotSdfIdx == 0u || p.z < 1.5 * pc.cellSize) return vec3(0.0);
     return pyroBodyLinVel() + cross(pyroBodyAngVel(), p - pyroBodyPos());
 }
 // 固体隣接セル (クランプ後) の壁面速度。移動コライダーがあれば壁面速度、なければ自セル速度 (従来の Neumann/ミラー近似)。

@@ -4,12 +4,10 @@
 #include "force_common.glsl"
 #include "force_noise.glsl"
 
-// 浮力: 温度が周囲より高いほど上昇し、密度が高いほど重くなる (下降)。
-// v.y += dt * (buoyancyAlpha * (T - Tambient) - buoyancyBeta * density)
-// A バッファへインプレースで適用する。渦度閉じ込めは pyro_curl.comp /
-// pyro_vorticity_force.comp (2パス構成、隣接セル読み取りが必要なため) で別途行う。
-// 浮力はPyro固有の温度連成物理でありForceシステムには含めない (issue #30)。
-// 風・Turbulence・Noise等の任意のForceは浮力適用後にFORCE_AUTOGENブロックで加算する。
+// 浮力・風・乱流などはすべて Force システム (src/core/Force.h) で加える。このシェーダーは
+// 速度の向きを仮定しない。浮力は BuoyancyForce (PyroEngine が既定で登録) が
+// ここで設定する温度・密度を使って計算する。A バッファへインプレースで適用する。
+// 渦度閉じ込めは pyro_curl.comp / pyro_vorticity_force.comp で別途行う。
 // dispatch: (totalCells + 255) / 256
 
 layout(local_size_x = 256) in;
@@ -21,9 +19,9 @@ void main() {
 
     vec4 v = readVec4(pc.velIdxA, gid);
     if (CHANNEL_ON(CH_TEMPERATURE) && CHANNEL_ON(CH_DENSITY)) {  // 浮力は温度と密度の両方が有効なときだけ
-        float T   = readFloat(pc.temperatureIdxA, gid);
-        float rho = readFloat(pc.densityIdxA, gid);
-        v.y += pc.dt * (pc.buoyancyAlpha * (T - pc.ambientTemp) - pc.buoyancyBeta * rho);
+        forceHasThermal  = true;
+        forceTemperature = readFloat(pc.temperatureIdxA, gid);
+        forceDensity     = readFloat(pc.densityIdxA, gid);
     }
 
     ivec3 ijk = pyroCellCoord(gid);

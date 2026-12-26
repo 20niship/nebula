@@ -74,6 +74,7 @@ private:
   ComputePipeline kFoamGenerate_;
   ComputePipeline kFoamAdvect_;
 
+  void resetParticlesGrid_(); // 格子の圧力と泡スロットを 0 にする (粒子は触らない)
   uint32_t foamPosIdx_    = 0;
   uint32_t foamVelIdx_    = 0;
   uint32_t foamKindIdx_   = 0;

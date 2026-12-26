@@ -57,7 +57,7 @@ vec4 quatConj(vec4 q) { return vec4(-q.xyz, q.w); }
     float resMax_ = float(int(res_) - 1) + padCells_; \
     if (any(lessThan(gposChk_, vec3(-padCells_))) || any(greaterThan(gposChk_, vec3(resMax_)))) { \
         out_sdf_ = 1e6; \
-        out_n_local_ = vec3(0.0, 1.0, 0.0); \
+        out_n_local_ = vec3(0.0, 0.0, 1.0); \
     } else { \
         MESH_SDF_TRILERP(bufIdx_, localP_, localMin_, cellSize_, res_, out_sdf_) \
         float eps = (cellSize_) * 0.5; \
@@ -70,7 +70,7 @@ vec4 quatConj(vec4 q) { return vec4(-q.xyz, q.w); }
         MESH_SDF_TRILERP(bufIdx_, (localP_) - vec3(0.0, 0.0, eps), localMin_, cellSize_, res_, sdz0) \
         vec3 g = vec3(sdx1 - sdx0, sdy1 - sdy0, sdz1 - sdz0); \
         float glen = length(g); \
-        out_n_local_ = (glen > 1e-6) ? (g / glen) : vec3(0.0, 1.0, 0.0); \
+        out_n_local_ = (glen > 1e-6) ? (g / glen) : vec3(0.0, 0.0, 1.0); \
     } \
 }
 
@@ -86,7 +86,7 @@ float planeSDF(vec3 p, vec3 cpos, vec3 cnrm, out vec3 out_n) {
 float sphereSDF(vec3 p, vec3 cpos, float cr, out vec3 out_n) {
     vec3  d    = p - cpos;
     float dist = length(d);
-    out_n = (dist > 1e-8) ? (d / dist) : vec3(0.0, 1.0, 0.0);
+    out_n = (dist > 1e-8) ? (d / dist) : vec3(0.0, 0.0, 1.0);
     return dist - cr;
 }
 
@@ -115,28 +115,28 @@ float boxSDF(vec3 p, vec3 cpos, vec3 halfExt, vec4 q, out vec3 out_n) {
     return sdf;
 }
 
-// 有向・平底円柱距離関数(解析幾何、SDFグリッド不使用): ローカルY軸=軸方向。boxSDFと同じ流儀でquat変換+piecewise法線
+// 有向・平底円柱距離関数(解析幾何、SDFグリッド不使用): ローカルZ軸=軸方向 (無回転なら鉛直, Z-up)。boxSDFと同じ流儀でquat変換+piecewise法線
 float cylinderSDF(vec3 p, vec3 cpos, float radius, float halfHeight, vec4 q, out vec3 out_n) {
     vec3 rel = quatRotate(quatConj(q), p - cpos);
-    float r  = length(rel.xz);
-    vec2  d  = vec2(r - radius, abs(rel.y) - halfHeight); // (半径方向の超過, 軸方向の超過)
+    float r  = length(rel.xy);
+    vec2  d  = vec2(r - radius, abs(rel.z) - halfHeight); // (半径方向の超過, 軸方向の超過)
     float sdf = min(max(d.x, d.y), 0.0) + length(max(d, vec2(0.0)));
-    vec2 rdir = (r > 1e-8) ? (rel.xz / r) : vec2(1.0, 0.0);
+    vec2 rdir = (r > 1e-8) ? (rel.xy / r) : vec2(1.0, 0.0);
     vec3 nLocal;
     if (d.x < 0.0 && d.y < 0.0) {
         // 内部: 側面/端面のうち近い方
         if (d.x > d.y)
-            nLocal = vec3(rdir.x, 0.0, rdir.y);
+            nLocal = vec3(rdir, 0.0);
         else
-            nLocal = vec3(0.0, sign(rel.y + 1e-8), 0.0);
+            nLocal = vec3(0.0, 0.0, sign(rel.z + 1e-8));
     } else {
         vec2 dPos = max(d, vec2(0.0));
         float dLen = length(dPos);
         if (dLen > 1e-8) {
             vec2 rc = rdir * dPos.x;
-            nLocal = normalize(vec3(rc.x, sign(rel.y + 1e-8) * dPos.y, rc.y));
+            nLocal = normalize(vec3(rc, sign(rel.z + 1e-8) * dPos.y));
         } else {
-            nLocal = vec3(0.0, 1.0, 0.0);
+            nLocal = vec3(0.0, 0.0, 1.0);
         }
     }
     out_n = quatRotate(q, nLocal);
@@ -146,12 +146,12 @@ float cylinderSDF(vec3 p, vec3 cpos, float radius, float halfHeight, vec4 q, out
 // カプセル SDF: cpos=始点, axisVec=軸方向×長さ, cr=半径
 float capsuleSDF(vec3 p, vec3 cpos, vec3 axisVec, float cr, out vec3 out_n) {
     float axisLen = length(axisVec);
-    vec3  axisDir = (axisLen > 1e-8) ? (axisVec / axisLen) : vec3(0.0, 1.0, 0.0);
+    vec3  axisDir = (axisLen > 1e-8) ? (axisVec / axisLen) : vec3(0.0, 0.0, 1.0);
     float t       = clamp(dot(p - cpos, axisDir), 0.0, axisLen);
     vec3  closest = cpos + t * axisDir;
     vec3  d       = p - closest;
     float dist    = length(d);
-    out_n = (dist > 1e-8) ? (d / dist) : vec3(0.0, 1.0, 0.0);
+    out_n = (dist > 1e-8) ? (d / dist) : vec3(0.0, 0.0, 1.0);
     return dist - cr;
 }
 

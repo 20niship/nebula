@@ -128,14 +128,14 @@ uv run python render/render_milk_cookie.py out/milk_cookie --frames 0 288 --out 
 
 ### 爆発・火災・粉塵 (demo_pyro)
 
-火球・キノコ雲、燃料火災、解体の粉塵・砂塵嵐、爆発試験の 13 shot。全 shot の計算条件・発生源・見た目・配置は `pyro/shots.py` の 1 ファイルにある。
-物体はすべて `Box` / `Sphere` / `Ellipsoid` / `Cylinder` / `Ring` / `Plane` の形状クラスで表し、外部アセットは使わない。
+火球・キノコ雲、燃料火災、解体の粉塵・砂塵嵐、爆発試験の 13 shot。全 shot の計算条件・発生源・見た目・配置は `demo_pyro.cpp` に C++ の struct (`Shot`) で定義している。
+発生源・障害物・背景の物体は同じ `Shape` (`box` / `sphere` / `ellipsoid` / `cylinder` / `ring` / `tower` / `plane` / `rod`) で表し、外部アセットは使わない。
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DNEBULA_BUILD_DEMOS=ON && cmake --build build -j --target demo_pyro
-python3 examples/demo/pyro/shots.py --list                                  # shot の一覧
-python3 examples/demo/pyro/shots.py moab-dust-ring --render                  # 計算して描画 (Blender 4.5。場所は --blender か環境変数 BLENDER)
-python3 examples/demo/pyro/shots.py bam-castor-bleve --res 128 --frames 60   # 残りの引数は demo_pyro へ渡る
+./build/examples/demo/demo_pyro --list                                       # shot の一覧
+./build/examples/demo/demo_pyro --shot moab-dust-ring                        # 計算 (出力は out/pyro/<shot>)
+blender -b -P examples/demo/render/render_pyro.py -- out/pyro/moab-dust-ring  # 描画 (Blender 4.5、preview)
 blender -b -P examples/demo/render/render_pyro.py -- out/pyro/moab-dust-ring --quality final --times 0.3,0.9
 ffmpeg -framerate 30 -i out/pyro/moab-dust-ring/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p moab.mp4
 ```
@@ -147,21 +147,22 @@ preview は速さ優先の Cycles 設定 (8 サンプル + デノイズ、体積
 
 | オプション | 効果 |
 |---|---|
-| `--res N` / `--res-scale S` / `--substeps N` | 解像度と時間刻み |
+| `--res N` / `--res-scale S` / `--substeps N` / `--frames N` | 解像度と時間刻み、フレーム数 |
+| `--set key=value,...` | shot の値の上書き (`PyroFx` の項目、`vorticity`、`duration`、`time_scale` など) |
 | `--no-maccormack` | 移流をセミラグランジュにする (速いが細部がなまる) |
 | `--no-multigrid` (`--pressure-iters N`) | 圧力を Red-Black GS にする |
 | `--no-turbulence` / `--no-vorticity` / `--no-particles` | 乱流・渦度閉じ込め・粒子を切る |
 | `--velocity` + `render_pyro.py --motion-blur` | 速度場も書き出してモーションブラーをかける |
 | `--no-output` / `--report-residual` | 体積を書き出さない (速度計測) / 圧力残差と最大速度を表示 |
-| `--no-parcels` / `--no-bodies` / `--no-cloth` | 爆発試験 (カテゴリ D) の追加要素を切る。既定はすべて有効 (shot に指定があるときだけ動く) |
+| `--no-parcels` / `--no-bodies` | 爆発試験 (カテゴリ D) の追加要素を切る。既定はすべて有効 (shot に指定があるときだけ動く) |
 | `--no-body-collisions` / `--no-body-break` | 破片どうしの衝突 (shot の `body_collisions`) と、強くぶつかった部材が折れる処理 (`body_break` [m/s]) を切る |
-| `--no-upres` | 2 倍解像度のスカラー (下記) を切る。shot の `"features": {"upres": 0}` でも切れる |
+| `--no-upres` | 2 倍解像度のスカラー (下記) を切る |
 
-追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`)、剛体の破片 (`bodies`)、XPBD の布 (`cloth`) を
-shot に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0, "collisions": 0, "break": 0}` でも切れる。
-液滴は計算と描画の両方が重いので、`"parcel_res"` (密度格子の解像度) と `"parcel_substeps"` (1 フレームの刻み数) で調整する。
+追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`) と剛体の破片 (`bodies`) を
+shot の `lagrangian` に書くと有効になる。
+液滴は計算と描画の両方が重いので、`parcelRes` (密度格子の解像度) と `parcelSubsteps` (1 フレームの刻み数) で調整する。
 
-physics に `"upres": 2` がある shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。
+`fx.upres = 2` の shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。
 計算は元の解像度のままで、GPU メモリ (約 1 GB)・計算時間・出力サイズが増える。`upres_turb` (細かい渦の強さ)、`upres_every` (何サブステップごとに進めるか。既定は 1 出力フレームに 1 回)、
 `upres_shell` (表面の放射冷却) で調整する。`--velocity` と併用すると無効になる。描画の刻み幅はボクセルの大きさに合わせて自動で広げる。
 

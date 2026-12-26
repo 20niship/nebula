@@ -1,13 +1,10 @@
 #pragma once
 /**
- * demo_pyro の Lagrange 要素 (shot に該当キーがあるときだけ動く)。
+ * demo_pyro の Lagrange 要素 (shot の lagrangian に指定があるときだけ動く)。
  *   parcels : 液滴・土砂の塊。重力 + 二次抗力 (周囲の気流に対する) + 乱流分散。密度格子にスプラットして書き出す
  *   bodies  : 剛体の破片 (直方体)。爆風の力積 + 気流の抗力 + 地面・固定障害物との衝突 (力積法)
- *   cloth   : XPBD の布。爆圧 + 三角形ごとの空気力 + ひずみによる破断
- * 出力: parcels<i>_%04d.pyv (1 チャンネル), bodies_%04d.bin, cloth_%04d.bin
+ * 出力: parcels<i>_%04d.pyv (1 チャンネル), bodies_%04d.bin
  */
-#include "Json.h"
-
 #include <glm/glm.hpp>
 #include <glm/gtc/packing.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -17,6 +14,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -27,17 +25,6 @@
 #endif
 
 namespace lag {
-
-inline glm::vec3 v3(const Json& j, glm::vec3 def = glm::vec3(0.0f)) {
-  if(j.type == Json::Number) return glm::vec3(float(j.num));
-  if(j.type != Json::Array || j.arr.size() != 3) return def;
-  return {float(j.arr[0].num), float(j.arr[1].num), float(j.arr[2].num)};
-}
-inline glm::vec2 v2(const Json& j, glm::vec2 def) {
-  if(j.type == Json::Number) return glm::vec2(float(j.num));
-  if(j.type != Json::Array || j.arr.size() != 2) return def;
-  return {float(j.arr[0].num), float(j.arr[1].num)};
-}
 
 /// 塊 (grain 個) を空いたスレッドから順に取る。f(begin, end, thread)。小さい仕事は呼び出し元で処理する
 inline void parallelFor(uint32_t n, const std::function<void(uint32_t, uint32_t, uint32_t)>& f, uint32_t grain = 4096) {
@@ -114,11 +101,36 @@ struct Parcel {
   float born, life;
 };
 
+/// 液滴・土砂の噴き出し 1 回分
+struct ParcelEmitter {
+  enum Type { Jet, Dome, Ring };
+  Type type      = Jet;
+  float t        = 0.0f, duration = 0.0f;
+  uint32_t count = 10000, jets = 64;
+  glm::vec3 origin{0.0f}, originSize{1.0f};
+  float radialPow = 0.7f, falloff = 1.3f, profilePow = 1.0f;
+  glm::vec2 speed{10, 20};
+  float lump = 0.0f, lumpSize = 50.0f, radialSpeed = 0.0f;
+  float jitter = 0.15f;    // 噴流ごとの速さのばらつき
+  float thickness = 0.04f; // 噴流の中の向きのばらつき
+  float along = 0.6f, alongPow = 1.5f; // 噴流内の速度差 (根元まで詰まった柱になる)
+  float blob = 0.5f, drag = 0.01f;
+  glm::vec2 life{5, 8};
+  float weight = 1.0f;
+  glm::vec3 dir{0, 0, 1};
+  float spread = 0.3f, up = 0.12f;
+};
+
+struct ParcelGroup {
+  float turbulence = 0.0f, turbScale = 10.0f, gravity = 9.81f, fade = 0.3f;
+  std::vector<ParcelEmitter> emitters;
+};
+
 struct ParcelSystem {
   struct Group {
     std::vector<Parcel> p;
     float turb = 0.0f, turbScale = 10.0f, gravity = 9.81f, fade = 0.3f, grow = 0.0f;
-    std::vector<Json> emitters;
+    std::vector<ParcelEmitter> emitters;
     std::vector<uint8_t> done;
   };
   std::vector<Group> groups;
@@ -128,69 +140,56 @@ struct ParcelSystem {
 
   bool empty() const { return groups.empty(); }
 
-  void init(const Json& shot, glm::vec3 domain) {
-    for(const Json& g : shot["parcels"].arr) {
+  void init(const std::vector<ParcelGroup>& defs, float res, glm::vec3 domain, uint32_t seed) {
+    for(const ParcelGroup& g : defs) {
       Group G;
-      G.turb      = float(g.number("turbulence", 0));
-      G.turbScale = float(g.number("turb_scale", 10));
-      G.gravity   = float(g.number("gravity", 9.81));
-      G.fade      = float(g.number("fade", 0.3));
-      G.emitters  = g["emitters"].arr;
+      G.turb = g.turbulence, G.turbScale = g.turbScale, G.gravity = g.gravity, G.fade = g.fade;
+      G.emitters = g.emitters;
       G.done.assign(G.emitters.size(), 0);
       groups.push_back(std::move(G));
     }
     if(groups.empty()) return;
-    const float res = float(shot.number("parcel_res", shot.number("res", 160)));
-    cell            = std::max({domain.x, domain.y, domain.z}) / res;
-    n               = glm::uvec3(glm::ceil(domain / cell / 8.0f - 1e-3f)) * 8u;
-    rng.g.seed(uint32_t(shot.number("seed", 7)) + 101u);
+    cell = std::max({domain.x, domain.y, domain.z}) / res;
+    n    = glm::uvec3(glm::ceil(domain / cell / 8.0f - 1e-3f)) * 8u;
+    rng.g.seed(seed + 101u);
   }
 
-  void spawn(Group& G, const Json& e, float t) {
-    const uint32_t count = uint32_t(e.number("count", 10000));
-    const std::string ty = e.text("type", "jet");
-    const glm::vec3 o    = v3(e["origin"]);
-    const glm::vec3 os   = v3(e["origin_size"], glm::vec3(1.0f));
-    const glm::vec2 sp   = v2(e["speed"], {10, 20});
-    const glm::vec2 life = v2(e["life"], {5, 8});
-    const float drag     = float(e.number("drag", 0.01));
-    const float weight   = float(e.number("weight", 1.0));
-    const float duration = float(e.number("duration", 0.0));
-    const uint32_t jets  = std::max(1u, uint32_t(e.number("jets", 64)));
-    const float jitter   = float(e.number("jitter", 0.15));  // 噴流ごとの速さのばらつき
-    const float thick    = float(e.number("thickness", 0.04)); // 噴流の中の向きのばらつき
-    const float along    = float(e.number("along", 0.6));    // 噴流内の速度差 (根元まで詰まった柱になる)
-    const float alongPow = float(e.number("along_pow", 1.5));
+  void spawn(Group& G, const ParcelEmitter& e, float t) {
+    const uint32_t count = e.count;
+    const glm::vec3 o = e.origin, os = e.originSize;
+    const glm::vec2 sp = e.speed, life = e.life;
+    const float drag = e.drag, weight = e.weight, duration = e.duration, jitter = e.jitter, thick = e.thickness, along = e.along, alongPow = e.alongPow;
+    const uint32_t jets = std::max(1u, e.jets);
     struct Jet {
       glm::vec3 pos, dir;
       float speed, delay;
     };
     std::vector<Jet> J(jets);
     for(auto& j : J) {
-      if(ty == "dome") { // 水面の飛沫ドーム: 打ち上げ速度が爆心からの距離で下がる (スポール速度)
-        const float R = os.x, r = R * std::pow(rng.u(), float(e.number("radial_pow", 0.7))), a = rng.u(0, 6.2831853f);
+      if(e.type == ParcelEmitter::Dome) { // 水面の飛沫ドーム: 打ち上げ速度が爆心からの距離で下がる (スポール速度)
+        const float R = os.x, r = R * std::pow(rng.u(), e.radialPow), a = rng.u(0, 6.2831853f);
         // profile_pow > 1: 爆心付近の打ち上げ速度の差を小さくして、頂を丸くする
-        const float fr = std::pow(std::max(0.0f, 1.0f - std::pow(r / R, float(e.number("profile_pow", 1.0)))), float(e.number("falloff", 1.3)));
+        const float fr = std::pow(std::max(0.0f, 1.0f - std::pow(r / R, e.profilePow)), e.falloff);
         float vz       = (sp.x + (sp.y - sp.x) * fr) * std::exp(jitter * rng.n());
-        const float vr = float(e.number("radial_speed", 0)) * (r / R);
+        const float vr = e.radialSpeed * (r / R);
         const glm::vec3 radial(std::cos(a), std::sin(a), 0.0f);
         // lump > 0: 爆心まわりの lump_size [m] の塊ごとに打ち上げ速度を揃えてずらし、輪郭に大きな凹凸を作る
-        if(const float lump = float(e.number("lump", 0)); lump > 0.0f) {
-          const glm::vec3 q = radial * r / float(e.number("lump_size", 50.0));
+        if(const float lump = e.lump; lump > 0.0f) {
+          const glm::vec3 q = radial * r / e.lumpSize;
           vz *= std::max(0.2f, 1.0f + lump * fsin(q.x * 2.3f + 1.7f * fsin(q.y * 1.1f)) * fsin(q.y * 2.9f + 0.8f + 1.3f * fsin(q.x * 0.9f)));
         }
         const glm::vec3 vel = radial * vr + glm::vec3(0.0f, 0.0f, vz);
         j.speed             = glm::length(vel);
         j.dir               = vel / std::max(j.speed, 1e-3f);
         j.pos               = o + radial * r;
-      } else if(ty == "ring") { // 地表を放射状に広がるダストサージ
-        const float a = rng.u(0, 6.2831853f), up = std::abs(rng.n()) * float(e.number("up", 0.12));
+      } else if(e.type == ParcelEmitter::Ring) { // 地表を放射状に広がるダストサージ
+        const float a = rng.u(0, 6.2831853f), up = std::abs(rng.n()) * e.up;
         j.dir   = glm::normalize(glm::vec3(std::cos(a), std::sin(a), up));
         j.pos   = o + glm::vec3(std::cos(a), std::sin(a), 0) * os.x + glm::vec3(0, 0, rng.u(0, os.z));
         j.speed = rng.u(sp.x, sp.y) * std::exp(jitter * rng.n());
       } else {
-        const glm::vec3 d = glm::normalize(v3(e["dir"], {0, 0, 1}));
-        j.dir             = glm::normalize(d + rng.ball() * float(e.number("spread", 0.3)));
+        const glm::vec3 d = glm::normalize(e.dir);
+        j.dir             = glm::normalize(d + rng.ball() * e.spread);
         j.pos             = o + rng.ball() * os;
         j.speed           = rng.u(sp.x, sp.y) * std::exp(jitter * rng.n());
       }
@@ -210,7 +209,7 @@ struct ParcelSystem {
       const float spd = j.speed * (1.0f - along * u);
       Parcel p;
       p.vel    = glm::normalize(j.dir + rng.ball() * thick) * spd;
-      p.pos    = j.pos + rng.ball() * float(e.number("blob", 0.5));
+      p.pos    = j.pos + rng.ball() * e.blob;
       p.pos.z  = std::max(p.pos.z, 0.0f);
       p.k      = drag * std::exp(0.35f * rng.n());
       p.weight = weight;
@@ -223,7 +222,7 @@ struct ParcelSystem {
   void step(float t, float h, const Air& air) {
     for(Group& G : groups) {
       for(size_t i = 0; i < G.emitters.size(); i++)
-        if(!G.done[i] && t + h > float(G.emitters[i].number("t", 0))) spawn(G, G.emitters[i], float(G.emitters[i].number("t", 0))), G.done[i] = 1;
+        if(!G.done[i] && t + h > G.emitters[i].t) spawn(G, G.emitters[i], G.emitters[i].t), G.done[i] = 1;
       parallelFor(uint32_t(G.p.size()), [&](uint32_t a, uint32_t b, uint32_t) {
         for(uint32_t i = a; i < b; i++) {
           Parcel& p       = G.p[i];
@@ -359,37 +358,41 @@ struct Body {
   int generation = 0; // 割れた回数
 };
 
+/// 剛体の破片。region を指定すると箱状の領域に count 個ばらまき、split で 1 個の部材を割る
+struct BodySpec {
+  uint32_t count = 1;
+  glm::vec3 center{0.0f}, region{0.0f}, size{0.2f};
+  std::optional<glm::vec3> sizeMax{}, blastCenter{};
+  float rho = 600.0f, release = 0.0f, releaseSpread = 0.0f;
+  uint32_t kind = 0;
+  glm::vec3 velocity{0.0f};
+  float spread = 0.25f; // 速度のばらつき (割合)
+  float spin = 3.0f, blast = 0.0f; // blast: 1 m の距離での反射力積 [Pa s]
+  glm::ivec3 split{1};
+  bool randomRotation = false, hidden = false;
+  glm::vec3 rotation{0.0f}; // [deg]
+};
+
 struct BodySystem {
   std::vector<Body> b;
   std::vector<Box> solids;
   Rng rng;
-  bool collide     = false; // shot "body_collisions"
-  float breakSpeed = 0.0f;  // shot "body_break": 地面・壁にこの速さ [m/s] で当たった細長い部材は折れる (0 = 折れない)
+  bool collide     = false;
+  float breakSpeed = 0.0f; // 地面・壁にこの速さ [m/s] で当たった細長い部材は折れる (0 = 折れない)
 
-  void add(const Json& j) {
-    // region: 箱状の領域にばらまく破片 / それ以外: 1 個の部材 (split で割る)
-    const uint32_t count    = uint32_t(j.number("count", 1));
-    const glm::vec3 center  = v3(j["center"]);
-    const glm::vec3 region  = v3(j["region"]);
-    const glm::vec3 size    = v3(j["size"], glm::vec3(0.2f));
-    const glm::vec3 sizeMax = v3(j["size_max"], size);
-    const float rho         = float(j.number("rho", 600));
-    const float release     = float(j.number("release", 0));
-    const uint32_t kind     = uint32_t(j.number("kind", 0));
-    const glm::vec3 vel     = v3(j["velocity"]);
-    const float spread      = float(j.number("spread", 0.25)); // 速度のばらつき (割合)
-    const float spin        = float(j.number("spin", 3));
-    const glm::vec3 bc      = v3(j["blast_center"], center);
-    const float blast       = float(j.number("blast", 0)); // 1 m の距離での反射力積 [Pa s]
-    const glm::ivec3 split  = glm::ivec3(v3(j["split"], glm::vec3(1.0f)));
-    const bool randomRot    = j.number("random_rotation", 0) != 0;
-    const glm::vec3 rot     = glm::radians(v3(j["rotation"]));
+  void add(const BodySpec& j) {
+    const uint32_t count = j.count, kind = j.kind;
+    const glm::vec3 center = j.center, region = j.region, size = j.size, sizeMax = j.sizeMax.value_or(j.size), vel = j.velocity;
+    const glm::vec3 bc = j.blastCenter.value_or(j.center), rot = glm::radians(j.rotation);
+    const float rho = j.rho, release = j.release, spread = j.spread, spin = j.spin, blast = j.blast;
+    const glm::ivec3 split = j.split;
+    const bool randomRot   = j.randomRotation;
     auto one                = [&](glm::vec3 p, glm::vec3 s) {
       Body o;
-      o.pos = p, o.half = s * 0.5f, o.mass = rho * s.x * s.y * s.z, o.release = release + rng.u(0, float(j.number("release_spread", 0))), o.kind = kind;
+      o.pos = p, o.half = s * 0.5f, o.mass = rho * s.x * s.y * s.z, o.release = release + rng.u(0, j.releaseSpread), o.kind = kind;
       o.q    = randomRot ? glm::normalize(glm::quat(rng.n(), rng.n(), rng.n(), rng.n())) : glm::quat(rot);
       o.vel  = glm::vec3(0.0f);
-      o.live = false, o.hidden = j.number("hidden", 0) != 0;
+      o.live = false, o.hidden = j.hidden;
       // 爆風の力積: J = I(r) * 受圧面積。薄い部材ほど速く飛ぶ
       glm::vec3 r     = p - bc;
       const float d   = std::max(0.7f, glm::length(r));
@@ -414,12 +417,11 @@ struct BodySystem {
     }
   }
 
-  void init(const Json& shot) {
-    rng.g.seed(uint32_t(shot.number("seed", 7)) + 202u);
-    for(const Json& j : shot["bodies"].arr) add(j);
+  void init(const std::vector<BodySpec>& defs, const std::vector<Box>& fixed, uint32_t seed) {
+    rng.g.seed(seed + 202u);
+    for(const BodySpec& j : defs) add(j);
     if(b.empty()) return;
-    for(const Json& j : shot["obstacles"].arr)
-      if(j.number("solid", 1) != 0 && j.number("body_solid", 1) != 0 && j.text("shape", "box") == "box") solids.push_back({v3(j["center"]), v3(j["size"], glm::vec3(1.0f)) * 0.5f});
+    solids = fixed;
   }
 
   static glm::mat3 invInertia(const Body& o, const glm::mat3& R) {
@@ -628,250 +630,38 @@ struct BodySystem {
   }
 };
 
-// ── XPBD の布 ──────────────────────────────────────────────
-struct ClothSystem {
-  struct Con {
-    uint32_t a, b;
-    float rest, compliance, limit;
-    bool broken = false;
-  };
-  struct Tri {
-    uint32_t a, b, c;
-    uint32_t con[3];
-  };
-  std::vector<glm::vec3> x, v, prev, kickV;
-  bool kicked = false;
-  std::vector<float> w, release, areaMass;
-  std::vector<Con> cons;
-  std::vector<Tri> tris;
-  struct Sheet {
-    uint32_t v0, v1, t0, t1, c0, c1;
-  };
-  std::vector<Sheet> sheets; // 布どうしは拘束を共有しないので、枚ごとに並列に解く
-  glm::vec3 blast{0.0f};
-  float pressure = 0.0f, tau = 0.1f, t0 = 0.0f;
-  Rng rng;
-
-  void init(const Json& shot) {
-    if(shot["cloth"].arr.empty()) return;
-    rng.g.seed(uint32_t(shot.number("seed", 7)) + 303u);
-    const Json& bl = shot["cloth_blast"];
-    blast          = v3(bl["center"]);
-    pressure       = float(bl.number("pressure", 0));
-    tau            = float(bl.number("tau", 0.1));
-    t0             = float(bl.number("t", 0));
-    for(const Json& c : shot["cloth"].arr) {
-      Sheet sh{uint32_t(x.size()), 0, uint32_t(tris.size()), 0, uint32_t(cons.size()), 0};
-      add(c);
-      sh.v1 = uint32_t(x.size()), sh.t1 = uint32_t(tris.size()), sh.c1 = uint32_t(cons.size());
-      sheets.push_back(sh);
-    }
-  }
-
-  void add(const Json& c) {
-    const glm::vec3 o = v3(c["origin"]), U = v3(c["u"]), V = v3(c["v"]);
-    const int nu = int(c.number("nu", 20)), nv = int(c.number("nv", 10));
-    const float density = float(c.number("mass", 0.15)); // [kg/m^2]
-    const float tear    = float(c.number("tear", 1.12));
-    const float rel     = float(c.number("release", 0));
-    const float cuts    = float(c.number("cuts", 0.02)); // 弱い継ぎ目の割合
-    const glm::vec3 kick = v3(c["kick"]);                 // 爆圧の力積が与える初速 [m/s]
-    const float kickSpin = float(c.number("kick_spin", 0));
-    const glm::vec3 axis = glm::normalize(rng.ball() + glm::vec3(1e-3f));
-    const glm::vec3 mid  = o + (U + V) * 0.5f;
-    // bulge: 中央を膨らませた初期形状 (ガス圧で張った覆い)、wrinkle: 細かい皺
-    const glm::vec3 bulge = v3(c["bulge"]);
-    const float wrinkle   = float(c.number("wrinkle", 0));
-    const glm::vec2 span  = v2(c["bulge_span"], {0, 0}); // x の範囲。指定すると隣の布と 1 つの覆いになるように膨らむ
-    const float bpow      = float(c.number("bulge_pow", 1.0)); // < 1 で天面が平らで縁が丸い形
-    const uint32_t base   = uint32_t(x.size());
-    const float area    = glm::length(glm::cross(U, V)) / float((nu - 1) * (nv - 1));
-    for(int j = 0; j < nv; j++)
-      for(int i = 0; i < nu; i++) {
-        const float su = float(i) / (nu - 1), sv = float(j) / (nv - 1);
-        const glm::vec3 flat = o + U * su + V * sv;
-        const float gu       = span.y > span.x ? glm::clamp((flat.x - span.x) / (span.y - span.x), 0.0f, 1.0f) : su;
-        // 天面 (v が水平) は手前の縁で膨らみ 0、正面の上端は天面の縁とつながる
-        const float gv = span.y > span.x && std::abs(V.z) > std::abs(V.y) ? sv * 0.5f : sv;
-        glm::vec3 p          = flat + bulge * std::pow(std::max(0.0f, std::sin(3.14159265f * gu) * std::sin(3.14159265f * gv)), bpow);
-        if(wrinkle > 0.0f) p += abcFlow(p * 4.0f, 0.0f) * wrinkle;
-        x.push_back(p);
-        v.push_back(glm::vec3(0.0f));
-        kickV.push_back(kick + glm::cross(axis, x.back() - mid) * kickSpin + abcFlow(x.back() * 2.2f + axis * 7.0f, 0.0f) * float(c.number("kick_noise", 0)));
-        w.push_back(1.0f / (density * area));
-        // 枠への固定 (下辺・上辺・等間隔の支柱)。固定点は動かず、周りがひずみで破断する
-        const int every   = int(c.number("pin_every", 0));
-        const bool pinned = (j == 0 && c.number("pin_bottom", 0) != 0) || (j == nv - 1 && c.number("pin_top", 0) != 0) || (every > 0 && i % every == 0 && rng.u() < float(c.number("pin_prob", 0.3)));
-        release.push_back(pinned ? 1e9f : rel);
-        areaMass.push_back(density);
-      }
-    auto id = [&](int i, int j) { return base + uint32_t(j * nu + i); };
-    std::unordered_map<uint64_t, uint32_t> map;
-    auto link = [&](uint32_t a, uint32_t b, float compliance, float lim) {
-      const uint64_t key = (uint64_t(std::min(a, b)) << 32) | std::max(a, b);
-      auto it            = map.find(key);
-      if(it != map.end()) return it->second;
-      cons.push_back({a, b, glm::length(x[a] - x[b]), compliance, lim});
-      return map[key] = uint32_t(cons.size() - 1);
-    };
-    // 継ぎ目: ランダムな折れ線に沿って強度を下げ、大きな切れ端に裂けるようにする
-    std::vector<float> weak(size_t(nu) * nv, 1.0f);
-    const int lines = int(c.number("seams", 6));
-    for(int l = 0; l < lines; l++) {
-      float px = rng.u(0, float(nu)), py = rng.u(0, float(nv)), ang = rng.u(0, 6.28f);
-      for(int s = 0; s < nu; s++) {
-        const int i = int(px), j = int(py);
-        if(i < 0 || j < 0 || i >= nu || j >= nv) break;
-        weak[size_t(j) * nu + i] = 0.25f;
-        ang += rng.n() * 0.4f;
-        px += std::cos(ang), py += std::sin(ang);
-      }
-    }
-    auto limit = [&](uint32_t a, uint32_t b) {
-      const float s = std::min(weak[a - base], weak[b - base]) * (rng.u() < cuts ? 0.2f : 1.0f);
-      return 1.0f + (tear - 1.0f) * s * rng.u(0.8f, 1.2f);
-    };
-    for(int j = 0; j + 1 < nv; j++)
-      for(int i = 0; i + 1 < nu; i++) {
-        const uint32_t p00 = id(i, j), p10 = id(i + 1, j), p01 = id(i, j + 1), p11 = id(i + 1, j + 1);
-        const uint32_t d = link(p00, p11, 1e-7f, limit(p00, p11));
-        tris.push_back({p00, p10, p11, {link(p00, p10, 1e-8f, limit(p00, p10)), link(p10, p11, 1e-8f, limit(p10, p11)), d}});
-        tris.push_back({p00, p11, p01, {d, link(p11, p01, 1e-8f, limit(p11, p01)), link(p01, p00, 1e-8f, limit(p01, p00))}});
-        link(p10, p01, 1e-7f, 1e9f);
-      }
-    const float bend = float(c.number("bend", 2e-3)); // 曲げのコンプライアンス (大きいほど皺が寄る)
-    for(int j = 0; j < nv; j++)
-      for(int i = 0; i < nu; i++) {
-        if(i + 2 < nu) link(id(i, j), id(i + 2, j), bend, 1e9f);
-        if(j + 2 < nv) link(id(i, j), id(i, j + 2), bend, 1e9f);
-      }
-  }
-
-  void step(float t, float dt, const Air& air) {
-    if(x.empty()) return;
-    const int sub = std::max(1, int(std::ceil(dt / 0.0012f)));
-    const float h = dt / float(sub);
-    std::vector<glm::vec3> wind(tris.size(), glm::vec3(0.0f));
-    if(air)
-      for(size_t i = 0; i < tris.size(); i++) wind[i] = air((x[tris[i].a] + x[tris[i].b] + x[tris[i].c]) / 3.0f);
-    if(!kicked && t + dt > t0) {
-      for(size_t i = 0; i < x.size(); i++)
-        if(release[i] < 1e8f) v[i] += kickV[i];
-      kicked = true;
-    }
-    prev.resize(x.size());
-    parallelFor(
-      uint32_t(sheets.size()),
-      [&](uint32_t a, uint32_t b, uint32_t) {
-        for(uint32_t k = a; k < b; k++) solve(sheets[k], t, h, sub, wind);
-      },
-      1);
-  }
-
-  void solve(const Sheet& sh, float t, float h, int sub, const std::vector<glm::vec3>& wind) {
-    for(int s = 0; s < sub; s++) {
-      const float tt = t + h * float(s);
-      // 爆圧 (指数減衰) + 三角形ごとの法線方向の空気力と粘性抵抗
-      const float dp = tt >= t0 ? pressure * std::exp(-(tt - t0) / tau) : 0.0f;
-      for(size_t i = sh.t0; i < sh.t1; i++) {
-        const Tri& tr = tris[i];
-        if(cons[tr.con[0]].broken || cons[tr.con[1]].broken || cons[tr.con[2]].broken) continue;
-        glm::vec3 nn   = glm::cross(x[tr.b] - x[tr.a], x[tr.c] - x[tr.a]);
-        const float a2 = glm::length(nn);
-        if(a2 < 1e-9f) continue;
-        nn /= a2;
-        const float area      = 0.5f * a2;
-        const glm::vec3 mid   = (x[tr.a] + x[tr.b] + x[tr.c]) / 3.0f;
-        const glm::vec3 rel   = wind[i] - (v[tr.a] + v[tr.b] + v[tr.c]) / 3.0f;
-        const float vn        = glm::dot(rel, nn);
-        const glm::vec3 F     = nn * (0.6f * 1.2f * vn * std::abs(vn) * area) + rel * (0.02f * area * glm::length(rel));
-        const glm::vec3 out   = glm::dot(nn, mid - blast) >= 0.0f ? nn : -nn;
-        // 乱流火炎の圧力むら (布が一様に動くと裂けないので)
-        const float uneven = 1.0f + 0.8f * std::sin(mid.x * 2.3f + mid.z * 1.1f) * std::sin(mid.y * 1.9f + mid.x * 0.7f);
-        const glm::vec3 Fp = out * (dp * uneven * area);
-        for(uint32_t k : {tr.a, tr.b, tr.c}) {
-          glm::vec3 dv = (F + Fp) * (w[k] * h / 3.0f);
-          const float l = glm::length(dv);
-          if(l > 2.0f) dv *= 2.0f / l;
-          v[k] += dv;
-        }
-      }
-      std::copy(x.begin() + sh.v0, x.begin() + sh.v1, prev.begin() + sh.v0);
-      for(size_t i = sh.v0; i < sh.v1; i++) {
-        if(tt < release[i]) continue;
-        v[i].z -= 9.81f * h;
-        x[i] += v[i] * h;
-      }
-      for(size_t ci = sh.c0; ci < sh.c1; ci++) {
-        Con& c = cons[ci];
-        if(c.broken) continue;
-        const float wa = tt < release[c.a] ? 0.0f : w[c.a], wb = tt < release[c.b] ? 0.0f : w[c.b];
-        if(wa + wb <= 0.0f) continue;
-        const glm::vec3 d = x[c.a] - x[c.b];
-        const float len   = glm::length(d);
-        if(len < 1e-7f) continue;
-        if(len > c.rest * c.limit) {
-          c.broken = true;
-          continue;
-        }
-        const float dl    = -(len - c.rest) / (wa + wb + c.compliance / (h * h));
-        const glm::vec3 g = d / len * dl;
-        x[c.a] += g * wa;
-        x[c.b] -= g * wb;
-      }
-      for(size_t i = sh.v0; i < sh.v1; i++) {
-        if(tt < release[i]) continue;
-        v[i] = (x[i] - prev[i]) / h;
-        if(x[i].z < 0.02f) x[i].z = 0.02f, v[i] = glm::vec3(v[i].x * 0.9f, v[i].y * 0.9f, 0.0f);
-      }
-    }
-  }
-
-  void write(const std::string& out, int frame) const {
-    std::vector<uint32_t> idx;
-    for(const Tri& t : tris)
-      if(!cons[t.con[0]].broken && !cons[t.con[1]].broken && !cons[t.con[2]].broken) idx.insert(idx.end(), {t.a, t.b, t.c});
-    char fn[512];
-    std::snprintf(fn, sizeof(fn), "%s/cloth_%04d.bin", out.c_str(), frame);
-    std::ofstream os(fn, std::ios::binary);
-    const uint32_t nv = uint32_t(x.size()), nt = uint32_t(idx.size() / 3);
-    os.write(reinterpret_cast<const char*>(&nv), 4);
-    os.write(reinterpret_cast<const char*>(&nt), 4);
-    os.write(reinterpret_cast<const char*>(x.data()), std::streamsize(nv * 12));
-    os.write(reinterpret_cast<const char*>(idx.data()), std::streamsize(idx.size() * 4));
-  }
+/// shot に書く追加要素の定義
+struct Config {
+  std::vector<ParcelGroup> parcels;
+  std::vector<BodySpec> bodies;
+  float parcelRes = 0.0f; // 液滴の密度格子の解像度 (0 = shot の res)
+  int parcelSubsteps = 0; // 0 = 呼び出し側の刻み数
+  bool bodyCollisions = false;
+  float bodyBreak = 0.0f; // この速さ [m/s] で当たった細長い部材は折れる (0 = 折れない)
 };
 
 struct System {
   ParcelSystem parcels;
   BodySystem bodies;
-  ClothSystem cloth;
-  int parcelSubsteps = 0; // shot "parcel_substeps" (0 = 呼び出し側の刻み数)
+  int parcelSubsteps = 0;
 
-  /// 重い追加要素は --no-parcels / --no-bodies / --no-cloth か shot "features": {"cloth": 0} で切れる
-  void init(const Json& shot, glm::vec3 domain, bool useParcels = true, bool useBodies = true, bool useCloth = true, bool useCollide = true, bool useBreak = true) {
-    const Json& f  = shot["features"];
-    parcelSubsteps = int(shot.number("parcel_substeps", 0));
-    if(useParcels && f.number("parcels", 1) != 0) parcels.init(shot, domain);
-    if(useBodies && f.number("bodies", 1) != 0) bodies.init(shot);
-    bodies.collide    = useCollide && f.number("collisions", 1) != 0 && shot.number("body_collisions", 0) != 0;
-    bodies.breakSpeed = useBreak && f.number("break", 1) != 0 ? float(shot.number("body_break", 0)) : 0.0f;
-    if(useCloth && f.number("cloth", 1) != 0) cloth.init(shot);
+  void init(const Config& c, const std::vector<Box>& fixed, float res, glm::vec3 domain, uint32_t seed, bool useParcels, bool useBodies, bool useCollide, bool useBreak) {
+    parcelSubsteps = c.parcelSubsteps;
+    if(useParcels) parcels.init(c.parcels, c.parcelRes > 0.0f ? c.parcelRes : res, domain, seed);
+    if(useBodies) bodies.init(c.bodies, fixed, seed);
+    bodies.collide    = useCollide && c.bodyCollisions;
+    bodies.breakSpeed = useBreak ? c.bodyBreak : 0.0f;
   }
-  bool empty() const { return parcels.empty() && bodies.b.empty() && cloth.x.empty(); }
+  bool empty() const { return parcels.empty() && bodies.b.empty(); }
   void step(float t, float dt, int sub, const Air& air) {
     const int ps   = parcelSubsteps > 0 ? parcelSubsteps : sub;
     const float hp = dt / float(ps), h = dt / float(sub);
     for(int s = 0; s < ps; s++) parcels.step(t + hp * s, hp, air);
-    for(int s = 0; s < sub; s++) {
-      bodies.step(t + h * s, h, air);
-      cloth.step(t + h * s, h, air);
-    }
+    for(int s = 0; s < sub; s++) bodies.step(t + h * s, h, air);
   }
   void write(const std::string& out, int frame, float t) const {
     if(!parcels.empty()) parcels.write(out, frame, t);
     if(!bodies.b.empty()) bodies.write(out, frame);
-    if(!cloth.x.empty()) cloth.write(out, frame);
   }
 };
 

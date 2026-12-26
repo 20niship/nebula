@@ -1,4 +1,4 @@
-"""render_pyro.py の共通部品: 材質・空・ライト。形状の定義は ../../pyro/shots.py。"""
+"""render_pyro.py の共通部品: 材質・空・ライト。形状の定義は ../../demo_pyro.cpp。"""
 import math
 
 import bmesh

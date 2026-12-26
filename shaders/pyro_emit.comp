@@ -49,6 +49,12 @@ void main() {
         } else if (shape == EMITTER_SHAPE_ELLIPSE) {
             float e = (d.x * d.x) / (sz.x * sz.x) + (d.y * d.y) / (sz.y * sz.y); // XY 平面の楕円 × Z 半高さ
             inside = (e <= 1.0) && (abs(d.z) <= sz.z);
+        } else if (shape == 3u) { // RING: sz = (大半径, 管の半径, 半高)
+            vec2 q = vec2((length(d.xy) - sz.x) / sz.y, d.z / sz.z);
+            inside = dot(q, q) <= 1.0;
+        } else if (shape == 4u) { // ELLIPSOID
+            vec3 q = d / sz;
+            inside = dot(q, q) <= 1.0;
         } else {
             // EMITTER_SHAPE_AABB
             inside = abs(d.x) <= sz.x && abs(d.y) <= sz.y && abs(d.z) <= sz.z;

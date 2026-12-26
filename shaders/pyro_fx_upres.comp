@@ -1,0 +1,175 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// 2 倍解像度の受動スカラー (密度・温度・炎) の upres (Kim et al. 2008 の wavelet turbulence と同じ考え方)。
+// mode 0: 粗い速度 + 渦度に比例する格子以下の curl noise で高解像度場を移流する (A → B)
+// mode 1: B の 2x2x2 ブロック平均を粗いセルに書く
+// mode 2: 低周波成分だけを粗いシミュレーションの値へ寄せる (B → A)。細部 (高周波) は移流で作られたまま残る
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+layout(push_constant) uniform PC {
+    uint velIdx, densC, tempC, flameC;
+    uint densA, tempA, flameA, densB;
+    uint tempB, flameB, lowD, lowT;
+    uint lowF, noiseIdx, mode, maskIdx;
+    uvec4 res;  // 粗い格子の解像度
+    vec4 p0;    // dt, 粗いセル幅, 乱流の強さ, 低周波を寄せる速さ [1/s]
+    vec4 p1;    // 表面の放射冷却 [1/s], 不透明度 [1/m/密度], 光路長 [m], 時刻
+} pc;
+
+const int NN = 32; // makeCurlNoise の kNoiseN
+
+uint hiId(ivec3 c, ivec3 n) { return CELL(clamp(c, ivec3(0), n - 1), uvec3(n)); }
+
+vec3 noiseAt(vec3 p) {
+    ivec3 i = ivec3(floor(p));
+    vec3 f = p - vec3(i);
+    vec3 c[8];
+    for (int k = 0; k < 8; k++) {
+        ivec3 q = (i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1)) & (NN - 1);
+        c[k] = readVec4(pc.noiseIdx, uint(q.x + NN * (q.y + NN * q.z))).xyz;
+    }
+    return mix(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), mix(mix(c[4], c[5], f.x), mix(c[6], c[7], f.x), f.y), f.z);
+}
+
+vec3 velCoarse(ivec3 c) { return readVec4(pc.velIdx, hiId(c, ivec3(pc.res.xyz))).xyz; }
+
+// g: 粗い格子の添字座標
+vec3 velAt(vec3 g) {
+    ivec3 i = ivec3(floor(g));
+    vec3 f = g - vec3(i), c[8];
+    for (int k = 0; k < 8; k++) c[k] = velCoarse(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1));
+    return mix(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), mix(mix(c[4], c[5], f.x), mix(c[6], c[7], f.x), f.y), f.z);
+}
+
+float coarseAt(uint b, vec3 g) {
+    ivec3 i = ivec3(floor(g)), n = ivec3(pc.res.xyz);
+    vec3 f = g - vec3(i);
+    float c[8];
+    for (int k = 0; k < 8; k++) c[k] = readFloat(b, hiId(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), n));
+    return mix(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), mix(mix(c[4], c[5], f.x), mix(c[6], c[7], f.x), f.y), f.z);
+}
+
+vec4 catmull(float t) {
+    float t2 = t * t, t3 = t2 * t;
+    return 0.5 * vec4(-t3 + 2.0 * t2 - t, 3.0 * t3 - 5.0 * t2 + 2.0, -3.0 * t3 + 4.0 * t2 + t, t3 - t2);
+}
+
+// 高解像度場の tricubic (周囲 8 点の範囲に制限して振動を防ぐ)
+vec3 sampleHi(ivec3 i, vec3 f, ivec3 n) {
+    vec4 wx = catmull(f.x), wy = catmull(f.y), wz = catmull(f.z);
+    vec3 acc = vec3(0.0), lo = vec3(1e30), hi = vec3(-1e30);
+    for (int z = 0; z < 4; z++)
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++) {
+                uint id = hiId(i + ivec3(x, y, z) - 1, n);
+                vec3 v = vec3(readFloat(pc.densA, id), readFloat(pc.tempA, id), readFloat(pc.flameA, id));
+                acc += v * (wx[x] * wy[y] * wz[z]);
+                if (x >= 1 && x <= 2 && y >= 1 && y <= 2 && z >= 1 && z <= 2) { lo = min(lo, v); hi = max(hi, v); }
+            }
+    return clamp(acc, lo, hi);
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 n = ivec3(pc.res.xyz), nh = n * 2;
+    float dt = pc.p0.x, h = pc.p0.y;
+
+    if (pc.mode == 3u) {
+        // 粗いセルごとの印: そのセル・隣・移流の出発点のどこかに物があれば 1。空の所の高解像度セルは何もしない
+        if (any(greaterThanEqual(c, n))) return;
+        vec3 gd = vec3(c) - velCoarse(c) * (dt / h);
+        bool a = coarseAt(pc.densC, gd) > 1e-4 || coarseAt(pc.tempC, gd) > 1.0;
+        for (int k = 0; k < 7 && !a; k++) {
+            ivec3 o = ivec3(0);
+            if (k > 0) o[(k - 1) >> 1] = ((k - 1) & 1) != 0 ? 2 : -2;
+            uint q = hiId(c + o, n);
+            a = readFloat(pc.densC, q) > 1e-4 || readFloat(pc.tempC, q) > 1.0 || readFloat(pc.flameC, q) > 1e-4;
+        }
+        writeFloat(pc.maskIdx, CELL(c, pc.res.xyz), a ? 1.0 : 0.0);
+        return;
+    }
+
+    if (pc.mode == 1u) {
+        if (any(greaterThanEqual(c, n))) return;
+        if (readFloat(pc.maskIdx, CELL(c, pc.res.xyz)) == 0.0) {
+            uint e = CELL(c, pc.res.xyz);
+            writeFloat(pc.lowD, e, 0.0); writeFloat(pc.lowT, e, 0.0); writeFloat(pc.lowF, e, 0.0);
+            return;
+        }
+        vec3 sum = vec3(0.0);
+        for (int k = 0; k < 8; k++) {
+            uint id = hiId(c * 2 + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), nh);
+            sum += vec3(readFloat(pc.densB, id), readFloat(pc.tempB, id), readFloat(pc.flameB, id));
+        }
+        sum *= 0.125;
+        uint id = CELL(c, pc.res.xyz);
+        writeFloat(pc.lowD, id, sum.x); writeFloat(pc.lowT, id, sum.y); writeFloat(pc.lowF, id, sum.z);
+        return;
+    }
+    if (any(greaterThanEqual(c, nh))) return;
+    uint id = CELL(c, uvec3(nh));
+    if (readFloat(pc.maskIdx, CELL(c / 2, pc.res.xyz)) == 0.0) {
+        uint db = pc.mode == 0u ? pc.densB : pc.densA, tb = pc.mode == 0u ? pc.tempB : pc.tempA, fb = pc.mode == 0u ? pc.flameB : pc.flameA;
+        writeFloat(db, id, 0.0); writeFloat(tb, id, 0.0); writeFloat(fb, id, 0.0);
+        return;
+    }
+    vec3 g = (vec3(c) + 0.5) * 0.5 - 0.5; // 粗い格子の添字座標
+
+    if (pc.mode == 2u) {
+        vec3 v = vec3(readFloat(pc.densB, id), readFloat(pc.tempB, id), readFloat(pc.flameB, id));
+        vec3 C = vec3(coarseAt(pc.densC, g), coarseAt(pc.tempC, g), coarseAt(pc.flameC, g));
+        vec3 L = vec3(coarseAt(pc.lowD, g), coarseAt(pc.lowT, g), coarseAt(pc.lowF, g));
+        vec3 eps = vec3(1e-4, 0.5, 1e-4);
+        float base = 1.0 - exp(-pc.p0.w * dt);
+        for (int j = 0; j < 3; j++) {
+            // 高解像度場にまだ無い (発生直後の) 物は直ちに写す。炎は寿命が短いので速く追従させる
+            float k = L[j] < 0.3 * C[j] ? 1.0 : (j == 2 ? max(base, 0.6) : base);
+            // 温度は比で合わせる (足し算だと表面の冷えた外殻まで一様に温め直されて明暗が消える)
+            bool ratio = C[j] < L[j] || (j == 1 && L[j] > 30.0);
+            v[j] = ratio ? v[j] * mix(1.0, min(C[j] / max(L[j], eps[j]), 3.0), k) : v[j] + (C[j] - L[j]) * k;
+        }
+        v = max(v, vec3(0.0));
+        writeFloat(pc.densA, id, v.x); writeFloat(pc.tempA, id, v.y); writeFloat(pc.flameA, id, v.z);
+        return;
+    }
+
+    // mode 0: 移流
+    vec3 u = velAt(g);
+    ivec3 ci = ivec3(floor(g + 0.5));
+    vec3 dx = velCoarse(ci + ivec3(1,0,0)) - velCoarse(ci - ivec3(1,0,0));
+    vec3 dy = velCoarse(ci + ivec3(0,1,0)) - velCoarse(ci - ivec3(0,1,0));
+    vec3 dz = velCoarse(ci + ivec3(0,0,1)) - velCoarse(ci - ivec3(0,0,1));
+    // 渦度 × セル幅 = 解像できる最小の渦の速度。格子より細かい渦の振幅の目安にする
+    float amp = min(pc.p0.z * 0.5 * length(vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x)), 2.0 + 0.5 * length(u));
+    vec3 ph = (vec3(c) + 0.5) * 0.5; // 位置 [粗いセル]
+    vec3 drift = vec3(3.1, 5.7, 4.3) * pc.p1.w;
+    // 波長 6 と 3 粗セルの 2 オクターブ (振幅は Kolmogorov 則の k^-1/3)
+    vec3 sub = amp * (noiseAt(ph * (8.0 / 6.0) + drift) + 0.79 * noiseAt(ph * (8.0 / 3.0) + drift.zxy + 13.0));
+    vec3 dep = vec3(c) - (u + sub) * (dt * 2.0 / h);
+    ivec3 i = ivec3(floor(dep));
+    vec3 f = dep - vec3(i);
+    bool any_ = false;
+    for (int k = 0; k < 8 && !any_; k++) {
+        uint q = hiId(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1) * 3 - 1, nh);
+        uint q2 = hiId(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), nh);
+        any_ = readFloat(pc.densA, q) > 1e-4 || readFloat(pc.tempA, q) > 1.0 || readFloat(pc.densA, q2) > 1e-4 || readFloat(pc.tempA, q2) > 1.0 || readFloat(pc.flameA, q2) > 1e-4;
+    }
+    vec3 v = any_ ? sampleHi(i, f, nh) : vec3(0.0);
+    // 表面の放射冷却: 周囲に煤が少ない (放射が逃げる) 所ほど速く冷え、黒い外殻と熱い裂け目ができる
+    if (pc.p1.x > 0.0 && v.y > 50.0) {
+        int r = max(1, int(pc.p1.z * 2.0 / h + 0.5));
+        float esc = 0.0;
+        for (int k = 0; k < 6; k++) {
+            ivec3 o = ivec3(0);
+            o[k >> 1] = (k & 1) != 0 ? r : -r;
+            ivec3 q = c + o;
+            float rho = any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, nh)) ? 0.0 : readFloat(pc.densA, CELL(q, uvec3(nh)));
+            esc += exp(-pc.p1.y * pc.p1.z * rho);
+        }
+        v.y *= exp(-pc.p1.x * dt * esc / 6.0);
+    }
+    writeFloat(pc.densB, id, v.x); writeFloat(pc.tempB, id, v.y); writeFloat(pc.flameB, id, v.z);
+}

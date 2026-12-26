@@ -9,6 +9,7 @@ nebula で時間をかけてシミュレーションし、結果を Blender (`bp
 | 2. 海岸の波 (issue #137) | `demo_seashore` | `FLIPEngine` (非圧縮 FLIP + 泡) | 既定 約 610 万粒子 (`--spacing 0.055` で約 1000 万) + 泡 最大 400 万 | 水面等値面 + 泡の小球インスタンス + 岩 usdc (Cycles, 横動画) |
 | 3. 回転する車の風洞 | `demo_car_wind` | `PyroEngine` (オイラー格子, 回転コライダー) | 既定 1024×512×256 格子 (風下×幅×高さ, セル 1.17 cm, 領域 12×6×3 m) / 全長 4.4 m の手続き生成スポーツカー | Q 基準の渦の等値面を速度で着色 + 車メッシュ (PyVista) |
 | 4. ミルクとクッキーの撹拌 | `demo_milk_cookie` | `MPMEngine` (流体 + Von Mises 固体の 2 材料, APIC) | 既定 約 90 万粒子 (`--spacing 0.0018` で約 1000 万) / 円筒ジャー + 回転する十字の刃 | ミルクとクッキーの合成密度の等値面 + クッキー混合率の頂点色 (Cycles) |
+| 5. 爆発・火災・粉塵 (13 shot) | `demo_pyro` | `PyroEngine` + `PyroFx` (MacCormack, マルチグリッド圧力, 燃焼・放射冷却) | 既定は最長軸 192 セル (`--res` で変更) | 体積 (密度・黒体発光) + 手続き生成の背景 (Blender Cycles) |
 
 ## 使い方
 
@@ -124,3 +125,53 @@ uv run python render/render_milk_cookie.py out/milk_cookie --frames 0 288 --out 
 - FLIP は弱圧縮流体の体積が潰れるので使わず APIC にしている。
 - 刃は 1 ブロック 0.1 rad 以下になるようフレームを分けて姿勢を更新する。サブステップ数は音速と刃の速度から CFL で決まる (`--cfl`)。
 - ガラスのジャーは `--jar` を付けたときだけ描く (既定は液体と刃のみ)。
+
+### 爆発・火災・粉塵 (demo_pyro)
+
+火球・キノコ雲、燃料火災、解体の粉塵・砂塵嵐、爆発試験の 13 shot。全 shot の計算条件・発生源・見た目・配置は `demo_pyro.cpp` に C++ の struct (`Shot`) で定義している。
+発生源・障害物・背景の物体は同じ `Shape` (`box` / `sphere` / `ellipsoid` / `cylinder` / `ring` / `tower` / `plane` / `rod`) で表し、外部アセットは使わない。
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DNEBULA_BUILD_DEMOS=ON && cmake --build build -j --target demo_pyro
+./build/examples/demo/demo_pyro --list                                       # shot の一覧
+./build/examples/demo/demo_pyro --shot moab-dust-ring                        # 計算 (出力は out/pyro/<shot>)
+blender -b -P examples/demo/render/render_pyro.py -- out/pyro/moab-dust-ring  # 描画 (Blender 4.5、preview)
+blender -b -P examples/demo/render/render_pyro.py -- out/pyro/moab-dust-ring --quality final --times 0.3,0.9
+ffmpeg -framerate 30 -i out/pyro/moab-dust-ring/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p moab.mp4
+```
+
+preview は速さ優先の Cycles 設定 (8 サンプル + デノイズ、体積の刻み 2 倍以上、反射 4 回まで)。`--quality final` は 96 サンプル。
+見た目の値は `render_pyro.py --look '{"キー": 値}'` で上書きできる (キーは `render_pyro.py` の `LOOK`)。
+
+主なオプション (`demo_pyro --help` に全て):
+
+| オプション | 効果 |
+|---|---|
+| `--res N` / `--res-scale S` / `--substeps N` / `--frames N` | 解像度と時間刻み、フレーム数 |
+| `--set key=value,...` | shot の値の上書き (`PyroFx` の項目、`vorticity`、`duration`、`time_scale` など) |
+| `--no-maccormack` | 移流をセミラグランジュにする (速いが細部がなまる) |
+| `--no-multigrid` (`--pressure-iters N`) | 圧力を Red-Black GS にする |
+| `--no-turbulence` / `--no-vorticity` / `--no-particles` | 乱流・渦度閉じ込め・粒子を切る |
+| `--velocity` + `render_pyro.py --motion-blur` | 速度場も書き出してモーションブラーをかける |
+| `--no-output` / `--report-residual` | 体積を書き出さない (速度計測) / 圧力残差と最大速度を表示 |
+| `--no-parcels` / `--no-bodies` | 爆発試験 (カテゴリ D) の追加要素を切る。既定はすべて有効 (shot に指定があるときだけ動く) |
+| `--no-body-collisions` / `--no-body-break` | 破片どうしの衝突 (shot の `body_collisions`) と、強くぶつかった部材が折れる処理 (`body_break` [m/s]) を切る |
+| `--no-upres` | 2 倍解像度のスカラー (下記) を切る |
+
+追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`) と剛体の破片 (`bodies`) を
+shot の `lagrangian` に書くと有効になる。
+液滴は計算と描画の両方が重いので、`parcelRes` (密度格子の解像度) と `parcelSubsteps` (1 フレームの刻み数) で調整する。
+
+`fx.upres = 2` の shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。
+計算は元の解像度のままで、GPU メモリ (約 1 GB)・計算時間・出力サイズが増える。`upres_turb` (細かい渦の強さ)、`upres_every` (何サブステップごとに進めるか。既定は 1 出力フレームに 1 回)、
+`upres_shell` (表面の放射冷却) で調整する。`--velocity` と併用すると無効になる。描画の刻み幅はボクセルの大きさに合わせて自動で広げる。
+
+出力は shot ごとに `frame_%04d.pyv` (空でない 8^3 タイルだけを half float で保存)、`particles_%04d.bin`、`shot.json`、`stats.json` (ms/step・GPU バッファ・RAM・出力サイズ)。
+描画時間は `render_stats_<quality>.json` に残る。1 shot の出力は解像度とフレーム数により数百 MB から数 GB になる。
+
+物理は `PyroEngine` の拡張経路 (`fx.enabled=true`, `src/core/PyroFx.h`) で、既存の `pyro_basic` などが使う既定の経路は変更していない。
+
+- 温度は環境温度からの超過 [K]。燃料の一次反応から発熱・煤・体積膨張 (圧力投影の発散源)・炎を同時に作り、T^4 則の放射冷却をかける。
+- 爆風は速度の直接指定に加えて、ソースの `expansion` (発散源 [1/s]) で膨張させる。
+- 非圧縮ソルバなので衝撃波・爆轟は解けない (ダストリングはリング状のソースで表現)。建物の崩落は障害物 SDF を縮め、粉塵はソースで与える (部材の割れ方は解かない。飛ぶ破片は `bodies`)。
+- 参照した映像の時間軸に合わせるため、shot によって `time_scale` (出力 1 秒あたりのシミュレーション秒) を変えている。

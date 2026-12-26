@@ -1,0 +1,55 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// 燃料の一次反応。発熱・煤・体積膨張 (発散源)・炎 (発光) を同じ燃焼量から作るので互いに整合する。
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint densIdx, tempIdx, fuelIdx, flameIdx;
+    uint expIdx, cells;
+    float dt, burnRate;
+    float ignitionK, heatK, maxTempK, sootYield;
+    float expansion, flameGain, flameDecay, mixing;
+    uvec4 res; // xyz: 格子 (mixing > 0 のとき近傍の燃料を読む)
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.cells) return;
+    float flame = readFloat(pc.flameIdx, id) * exp(-pc.flameDecay * pc.dt);
+    float fuel = readFloat(pc.fuelIdx, id);
+    if (fuel > 1e-5) {
+        float temp = readFloat(pc.tempIdx, id);
+        float gate = smoothstep(pc.ignitionK * 0.8, pc.ignitionK * 1.2, temp);
+        if (gate > 0.0) {
+            float rate = pc.burnRate * gate;
+            if (pc.mixing > 0.0) {
+                // 非予混合燃焼の簡易モデル: 反応は燃料と空気が混ざる界面 (燃料の勾配が大きい所) で進み、
+                // 燃料過多の塊の内部は酸素が足りず燃え残る (スカラー散逸率に比例する flamelet 近似)。
+                // 炎が薄い面と舌状の筋になり、塊ごと光らなくなる。
+                // 2 セル離れた 6 近傍の中心差分を、近傍の最大値で正規化する。自セルの値を使うと
+                // 「燃料の少ないセルほど速く燃える」正帰還で格子スケールの斑点が出るので使わない。
+                ivec3 c = ivec3(id % pc.res.x, (id / pc.res.x) % pc.res.y, id / (pc.res.x * pc.res.y));
+                uvec3 res = pc.res.xyz;
+                uvec3 lo = uvec3(max(c - 2, ivec3(0))), hi = min(uvec3(c + 2), res - 1u), u = uvec3(c);
+                float xm = readFloat(pc.fuelIdx, CELL(uvec3(lo.x, u.y, u.z), res)), xp = readFloat(pc.fuelIdx, CELL(uvec3(hi.x, u.y, u.z), res));
+                float ym = readFloat(pc.fuelIdx, CELL(uvec3(u.x, lo.y, u.z), res)), yp = readFloat(pc.fuelIdx, CELL(uvec3(u.x, hi.y, u.z), res));
+                float zm = readFloat(pc.fuelIdx, CELL(uvec3(u.x, u.y, lo.z), res)), zp = readFloat(pc.fuelIdx, CELL(uvec3(u.x, u.y, hi.z), res));
+                float peak = max(max(max(xm, xp), max(ym, yp)), max(zm, zp));
+                float chi = length(vec3(xp - xm, yp - ym, zp - zm)) / (peak + 0.02);
+                rate *= mix(1.0, clamp(chi * chi * 3.0, 0.08, 2.0), pc.mixing);
+            }
+            float burn = fuel * (1.0 - exp(-rate * pc.dt));
+            fuel -= burn;
+            temp = min(temp + burn * pc.heatK, max(temp, pc.maxTempK));
+            writeFloat(pc.fuelIdx, id, fuel);
+            writeFloat(pc.tempIdx, id, temp);
+            writeFloat(pc.densIdx, id, readFloat(pc.densIdx, id) + burn * pc.sootYield);
+            writeFloat(pc.expIdx, id, readFloat(pc.expIdx, id) + pc.expansion * burn / pc.dt);
+            flame = min(flame + burn * pc.flameGain, 4.0);
+        }
+    }
+    writeFloat(pc.flameIdx, id, flame);
+}

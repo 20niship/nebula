@@ -1,0 +1,82 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// 移流後の場の更新 (インプレース): T^4 放射冷却、混合冷却、密度減衰、開境界スポンジ、固体内のスカラー消去、地面、発散源のクリア。
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint velIdx, densIdx, tempIdx, fuelIdx;
+    uint expIdx, sdfIdx, cells;
+    float dt;
+    uvec4 res;
+    vec4 cool;   // ambientK, cooling, coolingSoot, tempDiss
+    vec4 diss;   // densDiss, densDissCore, fuelDiss, spongeRate
+    vec4 sponge; // spongeCells, 成層の温位勾配 [K/m], 成層が始まる高さ [m], cellSize
+    vec4 rad;    // 煤の消散係数 [1/m/密度] (0 で無効), 逃げる度合いを調べる距離 [m]
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.cells) return;
+    uint x = id % pc.res.x, t = id / pc.res.x;
+    uint y = t % pc.res.y, z = t / pc.res.y;
+    float dt = pc.dt;
+    writeFloat(pc.expIdx, id, 0.0);
+
+    if (pc.sdfIdx != 0u && readFloat(pc.sdfIdx, id) < 0.0) {
+        writeFloat(pc.densIdx, id, 0.0); writeFloat(pc.tempIdx, id, 0.0); writeFloat(pc.fuelIdx, id, 0.0);
+        return;
+    }
+    if (z == 0u) {
+        vec3 v = readVec4(pc.velIdx, id).xyz;
+        if (v.z < 0.0) writeVec4(pc.velIdx, id, vec4(v.x, v.y, 0.0, 0.0));
+    }
+
+    float dens = readFloat(pc.densIdx, id), temp = readFloat(pc.tempIdx, id), fuel = readFloat(pc.fuelIdx, id);
+    if (temp > 1.0) {
+        // dT/dt = -c (T/Tref)^3 T  (T は絶対温度) の厳密解
+        float Ta = pc.cool.x, Ta3 = Ta * Ta * Ta;
+        float Tabs = temp + Ta;
+        float c = pc.cool.y * (1.0 + pc.cool.z * min(dens, 4.0)) / (1500.0 * 1500.0 * 1500.0);
+        if (pc.rad.x > 0.0) {
+            // 6 方向へ放射が逃げる割合。煤に囲まれた芯は冷めにくく、表面だけが先に黒くなる
+            int r = max(1, int(0.5 * pc.rad.y / pc.sponge.w + 0.5));
+            ivec3 p = ivec3(x, y, z), n = ivec3(pc.res.xyz);
+            float esc = 0.0;
+            for (int k = 0; k < 6; k++) {
+                ivec3 o = ivec3(0);
+                o[k >> 1] = (k & 1) != 0 ? r : -r;
+                float rho = 0.0;
+                for (int j = 1; j <= 2; j++) {
+                    ivec3 q = p + o * j;
+                    if (all(greaterThanEqual(q, ivec3(0))) && all(lessThan(q, n))) rho += readFloat(pc.densIdx, CELL(q, pc.res.xyz));
+                }
+                esc += exp(-pc.rad.x * pc.rad.y * 0.5 * rho);
+            }
+            c *= esc / 6.0;
+        }
+        Tabs *= pow(1.0 + 3.0 * c * Tabs * Tabs * Tabs * dt, -1.0 / 3.0);
+        temp = max(Tabs - Ta, 0.0);
+    }
+    temp *= exp(-pc.cool.w * dt);
+    // 安定成層: 上昇する空気は周囲より冷たくなる (重力波と傘の水平への広がりが生じる)
+    if (pc.sponge.y > 0.0 && (float(z) + 0.5) * pc.sponge.w > pc.sponge.z) temp -= pc.sponge.y * readFloat(pc.velIdx, id * 4u + 2u) * dt;
+    dens *= exp(-pc.diss.x * dt / (1.0 + pc.diss.y * max(dens, 0.0)));
+    fuel *= exp(-pc.diss.z * dt);
+
+    float sc = pc.sponge.x;
+    if (sc > 0.5) {
+        float dSide = min(min(float(x), float(pc.res.x - 1u - x)), min(float(y), float(pc.res.y - 1u - y)));
+        float dTop = float(pc.res.z - 1u - z);
+        float d = min(dSide, dTop);
+        if (d < sc) {
+            float k = exp(-pc.diss.w * dt * (1.0 - d / sc));
+            dens *= k; temp *= k; fuel *= k;
+        }
+    }
+    writeFloat(pc.densIdx, id, max(dens, 0.0));
+    writeFloat(pc.tempIdx, id, temp);
+    writeFloat(pc.fuelIdx, id, max(fuel, 0.0));
+}

@@ -1,0 +1,74 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// shape は EmitterShape (0 AABB, 1 SPHERE, 2 ELLIPSE=楕円柱, 3 RING, 4 ELLIPSOID)。
+// Emitter 1 個を、その AABB のセルだけに適用する (A バッファへインプレース)。
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+layout(push_constant) uniform PC {
+    uint velIdx, densIdx, tempIdx, fuelIdx;
+    uint expIdx, shape, setMode, pad0;
+    uvec4 res;          // xyz: 格子
+    ivec4 offset;       // AABB の最小セル
+    uvec4 extent;       // AABB のセル数
+    vec4 centerCell;    // xyz: 中心 [m], w: cellSize
+    vec4 sizeDt;        // xyz: 寸法, w: dt
+    vec4 values;        // density, temperature, fuel, expansion
+    vec4 velRadial;     // xyz: 目標速度, w: 放射速度
+    vec4 noiseParams;   // velRate, noise, breakup, noiseScale
+    vec4 seedPad;       // x: seed
+} pc;
+
+void main() {
+    if (any(greaterThanEqual(gl_GlobalInvocationID, pc.extent.xyz))) return;
+    ivec3 c = pc.offset.xyz + ivec3(gl_GlobalInvocationID);
+    if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(pc.res.xyz)))) return;
+    float h = pc.centerCell.w;
+    vec3 p = (vec3(c) + 0.5) * h;
+    vec3 d = p - pc.centerCell.xyz;
+    vec3 sz = max(pc.sizeDt.xyz, vec3(1e-4));
+    float seed = pc.seedPad.x;
+    float noise = pc.noiseParams.y, breakup = pc.noiseParams.z, ns = max(pc.noiseParams.w, 1e-3);
+
+    // 正規化距離 dn (1 が表面)
+    float dn;
+    if (pc.shape == 1u) dn = length(d) / sz.x;
+    else if (pc.shape == 0u) dn = max(max(abs(d.x) / sz.x, abs(d.y) / sz.y), abs(d.z) / sz.z);
+    else if (pc.shape == 2u) dn = max(length(d.xy / sz.xy), abs(d.z) / sz.z);
+    else if (pc.shape == 3u) dn = length(vec2((length(d.xy) - sz.x) / sz.y, d.z / sz.z));
+    else dn = length(d / sz);
+    if (noise > 0.0) dn *= 1.0 + noise * 2.0 * (fxFbm(p / ns + seed) - 0.5);
+    float w = 1.0 - smoothstep(0.7, 1.15, dn);
+    if (w <= 0.0) return;
+    float wv = w;
+    if (breakup > 0.0) wv *= mix(1.0, smoothstep(0.3, 0.7, fxFbm(p / (ns * 0.55) + seed * 1.7 + 19.0)) * 1.6, breakup);
+
+    uint id = CELL(c, pc.res.xyz);
+    float dt = pc.sizeDt.w;
+    float dens = readFloat(pc.densIdx, id), temp = readFloat(pc.tempIdx, id), fuel = readFloat(pc.fuelIdx, id);
+    if (pc.setMode != 0u) {
+        dens = max(dens, pc.values.x * wv);
+        temp = max(temp, pc.values.y * w * (0.75 + 0.25 * wv));
+        fuel = max(fuel, pc.values.z * wv);
+    } else {
+        dens += pc.values.x * wv * dt;
+        temp = max(temp, min(temp + pc.values.y * wv * dt * 8.0, pc.values.y * w)); // 温度は目標値へ
+        fuel += pc.values.z * wv * dt;
+    }
+    writeFloat(pc.densIdx, id, dens);
+    writeFloat(pc.tempIdx, id, temp);
+    writeFloat(pc.fuelIdx, id, fuel);
+    if (pc.values.w != 0.0) writeFloat(pc.expIdx, id, readFloat(pc.expIdx, id) + pc.values.w * w);
+
+    if (pc.noiseParams.x > 0.0) {
+        vec3 dir = pc.shape == 3u ? vec3(d.x, d.y, 0.0) : d;
+        float l = length(dir);
+        dir = l > 1e-4 ? dir / l : vec3(0, 0, 1);
+        vec3 target = pc.velRadial.xyz + dir * pc.velRadial.w * (0.6 + 0.8 * fxFbm(p / ns + seed + 41.0));
+        float a = pc.setMode != 0u ? clamp(w, 0.0, 1.0) : 1.0 - exp(-pc.noiseParams.x * w * dt);
+        vec3 v = readVec4(pc.velIdx, id).xyz;
+        writeVec4(pc.velIdx, id, vec4(mix(v, target, a), 0.0));
+    }
+}

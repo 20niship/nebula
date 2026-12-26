@@ -7,8 +7,8 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-
-static constexpr uint32_t MAX_BINDLESS_BUFFERS = 32; // MoltenVK上限31に対し、FluidEngineのfoam有効時最大24スロット
+// MoltenVK上限31に対し、FluidEngineのfoam有効時最大24スロット(issue #87)を確保。
+static constexpr uint32_t MAX_BINDLESS_BUFFERS = 48;
 
 // SoAバッファマネージャ
 class AttributeBuffer {

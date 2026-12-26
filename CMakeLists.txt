@@ -118,6 +118,13 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/pyro_divergence.comp
     ${SHADER_SRC_DIR}/pyro_pressure_gs.comp
     ${SHADER_SRC_DIR}/pyro_project.comp
+    ${SHADER_SRC_DIR}/pyro_fx_source.comp
+    ${SHADER_SRC_DIR}/pyro_fx_combust.comp
+    ${SHADER_SRC_DIR}/pyro_fx_force.comp
+    ${SHADER_SRC_DIR}/pyro_fx_advect.comp
+    ${SHADER_SRC_DIR}/pyro_fx_post.comp
+    ${SHADER_SRC_DIR}/pyro_fx_mg.comp
+    ${SHADER_SRC_DIR}/pyro_fx_upres.comp
 )
 
 set(SHADER_SPV)
@@ -131,7 +138,7 @@ foreach(SHADER ${SHADER_SOURCES})
                          -o ${SPV} ${SHADER}
         DEPENDS ${SHADER} ${SHADER_SRC_DIR}/common.glsl
                 ${SHADER_SRC_DIR}/mpm_common.glsl ${SHADER_SRC_DIR}/collider_common.glsl
-                ${SHADER_SRC_DIR}/pyro_common.glsl ${SHADER_SRC_DIR}/flip_foam_common.glsl
+                ${SHADER_SRC_DIR}/pyro_common.glsl ${SHADER_SRC_DIR}/pyro_fx_common.glsl ${SHADER_SRC_DIR}/flip_foam_common.glsl
         COMMENT "Compiling shader ${FNAME}"
     )
     list(APPEND SHADER_SPV ${SPV})

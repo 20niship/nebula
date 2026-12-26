@@ -135,6 +135,8 @@ void PyroEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool 
   load(kPressureGS_, "pyro_pressure_gs.comp");
   load(kProject_, "pyro_project.comp");
 
+  if(fx.enabled) initFx(shaderDir);
+
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
   descriptorSet       = attrBuf_.descriptorSet;
 }
@@ -144,6 +146,7 @@ void PyroEngine::cleanup() {
 #ifdef NEBULA_GPU_PROFILING
   if(profPool_ != VK_NULL_HANDLE) vkDestroyQueryPool(device_, profPool_, nullptr);
 #endif
+  cleanupFx();
   cleanupEngineBase();
   // 「0 = 未確保」で判定するものは、次の init() のために戻す
   colliderSDFIdx_      = 0;
@@ -160,6 +163,7 @@ void PyroEngine::setColliderSDF(const std::vector<float>& linearSDF) {
     colliderSDFIdx_ = attrBuf_.addAttribute("colliderSDF", sizeof(float), totalCells());
   }
   attrBuf_.upload("colliderSDF", linearSDF.data(), linearSDF.size() * sizeof(float), cmdPool_, queue_);
+  if(fx.enabled) uploadCoarseSolid(linearSDF);
 }
 
 void PyroEngine::clearCollider() {
@@ -194,13 +198,7 @@ void PyroEngine::clearEmitters() {
   emitterStepsDone_.clear();
 }
 
-void PyroEngine::updateEmitters(VkCommandBuffer cmd, float dt) {
-  emittersActiveCount_ = 0;
-  if(emitters_.empty()) return;
-
-  std::vector<EmitterGPU> active;
-  active.reserve(emitters_.size());
-
+void PyroEngine::forEachActiveEmitter(float dt, const std::function<void(const Emitter&)>& f) {
   for(size_t si = 0; si < emitters_.size(); si++) {
     Emitter& emitter = *emitters_[si];
     int& done        = emitterStepsDone_[si];
@@ -214,10 +212,21 @@ void PyroEngine::updateEmitters(VkCommandBuffer cmd, float dt) {
       shouldEmit = (done < emitter.step_count);
 
     if(!shouldEmit) continue;
-    if(active.size() < maxEmitters) active.push_back(emitter.pack());
+    f(emitter);
     done++;
     emitter.center += emitter.center_vel * dt;
   }
+}
+
+void PyroEngine::updateEmitters(VkCommandBuffer cmd, float dt) {
+  emittersActiveCount_ = 0;
+  if(emitters_.empty()) return;
+
+  std::vector<EmitterGPU> active;
+  active.reserve(emitters_.size());
+  forEachActiveEmitter(dt, [&](const Emitter& e) {
+    if(active.size() < maxEmitters) active.push_back(e.pack());
+  });
 
   if(active.empty()) return;
   static_assert(sizeof(EmitterGPU) % 4 == 0);
@@ -317,6 +326,10 @@ PyroSimPC PyroEngine::buildPC(float dt) const {
 void PyroEngine::step(VkCommandBuffer cmd, float dt) {
   ZoneScoped;
   FrameMark;
+  if(fx.enabled) {
+    stepFx(cmd, dt);
+    return;
+  }
   // 浮力の係数は従来どおり pc_ で指定する
   buoyancy_->alpha   = pc_.buoyancyAlpha;
   buoyancy_->beta    = pc_.buoyancyBeta;
@@ -398,11 +411,11 @@ void PyroEngine::step(VkCommandBuffer cmd, float dt) {
 
 // ── バッファ取得 ──────────────────────────────────────────────────────────
 
-VkBuffer PyroEngine::getDensityBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "densA" : "densB"); }
-VkBuffer PyroEngine::getTemperatureBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "tempA" : "tempB"); }
-VkBuffer PyroEngine::getFuelBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "fuelA" : "fuelB"); }
+VkBuffer PyroEngine::getDensityBuffer() const { return attrBuf_.getBuffer(densityName_[cur_]); }
+VkBuffer PyroEngine::getTemperatureBuffer() const { return attrBuf_.getBuffer(temperatureName_[cur_]); }
+VkBuffer PyroEngine::getFuelBuffer() const { return attrBuf_.getBuffer(fuelName_[cur_]); }
 VkBuffer PyroEngine::getFlameBuffer() const { return attrBuf_.getBuffer("flame"); }
-VkBuffer PyroEngine::getVelocityBuffer() const { return attrBuf_.getBuffer(cur_ == 0 ? "velA" : "velB"); }
+VkBuffer PyroEngine::getVelocityBuffer() const { return attrBuf_.getBuffer(velName_[cur_]); }
 
 // ── ボクセルダンプ ────────────────────────────────────────────────────────
 

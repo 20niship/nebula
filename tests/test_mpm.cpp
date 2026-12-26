@@ -1332,3 +1332,211 @@ TEST_CASE("MPM SurfaceTension - 水の立方体の角は表面張力で中心へ
   CHECK(r1 < r0 - 0.02f);
   ctx.cleanup();
 }
+
+// ── シェーダの機能フラグ (MPMFeatures.h): 自動判定・上書き・結果の同一性 ──────────────
+namespace {
+struct FeatScene {
+  uint32_t solidMask = 0;
+  float dissolve = 0.0f, surfaceTension = 0.0f;
+  std::vector<MaterialParams> mats;
+  uint32_t forceOn = 0, forceOff = 0;
+  float softBand = -1.0f; // >= 0 ならメッシュ SDF コライダー (箱) を足す
+};
+// 戻り値: step 後の粒子の位置。activeOut に step 後のコンパイル済み機能を返す
+std::vector<glm::vec4> runFeatScene(HeadlessCtx& ctx, const FeatScene& sc, uint32_t& activeOut, int steps = 30) {
+  const float h = 0.1f, sp = 0.05f;
+  MPMEngine e;
+  e.domainSize       = {1.6f, 1.6f, 1.6f};
+  e.cellSize         = h;
+  e.maxParticles     = 4000;
+  e.solidMask        = sc.solidMask;
+  e.dissolveRate     = sc.dissolve;
+  e.surfaceTension   = sc.surfaceTension;
+  e.featuresForceOn  = sc.forceOn;
+  e.featuresForceOff = sc.forceOff;
+  e.setFixedPointScale(1e6f);
+  e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  if(!sc.mats.empty()) e.setMaterials(sc.mats);
+  e.numSubsteps = 5;
+  e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+  if(sc.softBand >= 0.0f) {
+    // 床の近くに置いた箱 (形はテスト用の小さな立方体メッシュ SDF)
+    LocalMeshSDF grid;
+    grid.res      = 8;
+    grid.cellSize = 0.05f;
+    grid.localMin = glm::vec3(-0.2f);
+    grid.data.assign(8 * 8 * 8, 0.0f);
+    for(uint32_t z = 0; z < 8; z++)
+      for(uint32_t y = 0; y < 8; y++)
+        for(uint32_t x = 0; x < 8; x++) {
+          const glm::vec3 q = grid.localMin + (glm::vec3(x, y, z) + 0.5f) * grid.cellSize;
+          grid.data[x + 8 * (y + 8 * z)] = glm::length(glm::max(glm::abs(q) - 0.1f, 0.0f)) + std::min(std::max(std::abs(q.x) - 0.1f, std::max(std::abs(q.y) - 0.1f, std::abs(q.z) - 0.1f)), 0.0f);
+        }
+    const uint32_t idx = e.uploadColliderMeshSDF(grid);
+    ColliderSet cols;
+    cols.addMeshSDF(idx, grid, {0.8f, 0.25f, 0.8f}, glm::quat(1, 0, 0, 0), {0, 0, 0}, {0, 0, 0}, 0.1f, 0.3f, sc.softBand);
+    e.setColliders(cols);
+  }
+  std::vector<glm::vec4> pos, vel;
+  addBlock(pos, vel, {0.8f, 0.8f, 0.8f}, 8, sp, sp, 0);
+  addBlock(pos, vel, {0.8f, 0.8f, 1.1f}, 4, sp, sp, sc.mats.size() > 1 ? 1u : 0u);
+  e.appendParticles(pos, vel);
+  const auto out = run(e, ctx, steps, 2e-3f);
+  activeOut      = e.activeFeatures();
+  e.cleanup();
+  return out;
+}
+bool sameBits(const std::vector<glm::vec4>& a, const std::vector<glm::vec4>& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(glm::vec4)) == 0; }
+} // namespace
+
+TEST_CASE("MPM Features - 設定・材料・コライダーから使う機能を自動で判定する") {
+  HeadlessCtx ctx;
+  ctx.init();
+  uint32_t f = 0;
+  using namespace MPMFeature; // 材料モデルのビット (kModels) は材料から決まるので、機能の比較では除く
+  runFeatScene(ctx, {}, f, 1);
+  CHECK((f & ~kModels) == kDefaultOn); // 何も使わなければ J 補正 (従来から常時有効) だけ
+  MaterialParams water = presetWater(1000.0f, 1e4f);
+  runFeatScene(ctx, {0, 0, 0, {water}}, f, 1);
+  CHECK((f & ~kModels) == kDefaultOn);
+  MaterialParams nacc = presetJelly(), brk = presetSand();
+  nacc.model = uint32_t(MaterialModel::NACC);
+  nacc.M_friction = 1.0f; nacc.q_cohesion = 0.2f; nacc.q_max = 0.01f; nacc.xi = 3.0f;
+  runFeatScene(ctx, {0, 0, 0, {water, nacc}}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | NACC));
+  nacc.breakMaterial = 1;
+  runFeatScene(ctx, {0, 0, 0, {water, nacc}}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | NACC | BREAK));
+  water.hardening = 1.0f;
+  water.flipOverride = 0.5f;
+  water.settleSpeed = 0.1f;
+  runFeatScene(ctx, {0, 0, 0, {water}}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | FLUID_DENSITY_ONLY | MAT_FLIP | MAT_SETTLE));
+  runFeatScene(ctx, {1u << 1}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | TWO_PHASE));
+  runFeatScene(ctx, {1u << 1, 1.0f}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | TWO_PHASE | CONCENTRATION));
+  runFeatScene(ctx, {0, 0, 200.0f}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | SURFACE_TENSION));
+  runFeatScene(ctx, {0, 0, 0, {}, 0, 0, 0.0f}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | G2P_COLLIDER)); // softBand = 0 は従来どおり
+  runFeatScene(ctx, {0, 0, 0, {}, 0, 0, 0.05f}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | SOFTBAND | G2P_COLLIDER));
+  // 上書き
+  runFeatScene(ctx, {0, 0, 0, {}, NACC | SURFACE_TENSION, 0}, f, 1);
+  CHECK((f & ~kModels) == (kDefaultOn | NACC | SURFACE_TENSION));
+  runFeatScene(ctx, {0, 0, 0, {}, 0, FLUID_J_CLAMP}, f, 1);
+  CHECK((f & ~kModels) == 0u);
+  runFeatScene(ctx, {0, 0, 200.0f, {}, 0, SURFACE_TENSION}, f, 1); // Off が自動判定に勝つ
+  CHECK((f & ~kModels) == kDefaultOn);
+  ctx.cleanup();
+}
+
+TEST_CASE("MPM Features - 使わない機能を全部有効にしても結果はビット一致 (機能 on/off の両方が従来と同じ挙動)") {
+  HeadlessCtx ctx;
+  ctx.init();
+  using namespace MPMFeature;
+  MaterialParams water = presetWater(1000.0f, 1e4f), jelly = presetJelly(1e4f, 0.3f, 1000.0f), sand = presetSand();
+  uint32_t fa = 0, fb = 0;
+  // 流体 + 弾性 + 砂: どの機能も使わないシーン。自動 (最小) と全機能有効で同じ結果になる
+  FeatScene base{0, 0, 0, {water, jelly, sand}};
+  const auto a = runFeatScene(ctx, base, fa);
+  FeatScene all = base;
+  all.forceOn   = kAll;
+  const auto b  = runFeatScene(ctx, all, fb);
+  CHECK((fa & ~kModels) == kDefaultOn);
+  CHECK(fb == kAll);
+  CHECK(sameBits(a, b));
+  // 二相・濃度・表面張力を使うシーンでは、使わない NACC/BREAK/SOFTBAND 等を足しても同一
+  FeatScene tp{1u << 2, 1.0f, 100.0f, {water, jelly, sand}};
+  tp.mats[0].hardening = 1.0f;
+  const auto c = runFeatScene(ctx, tp, fa);
+  FeatScene tp2 = tp;
+  tp2.forceOn   = kAll;
+  const auto d  = runFeatScene(ctx, tp2, fb);
+  CHECK((fa & ~kModels) == (kDefaultOn | TWO_PHASE | CONCENTRATION | SURFACE_TENSION | FLUID_DENSITY_ONLY));
+  CHECK(sameBits(c, d));
+  ctx.cleanup();
+}
+
+TEST_CASE("MPM Features - 機能を外すとその機能の挙動が無くなり、入れると戻る (NACC / J 補正 / 二相)") {
+  HeadlessCtx ctx;
+  ctx.init();
+  using namespace MPMFeature;
+  MaterialParams water = presetWater(1000.0f, 1e4f), nacc = presetJelly(1e4f, 0.3f, 1000.0f);
+  nacc.model      = uint32_t(MaterialModel::NACC);
+  nacc.M_friction = 1.0f; nacc.q_cohesion = 0.2f; nacc.q_max = 0.01f; nacc.xi = 3.0f;
+  uint32_t fa, fb;
+  // NACC: 自動 (有効) と強制 off (弾性として動く) で結果が変わる
+  const auto a = runFeatScene(ctx, {0, 0, 0, {water, nacc}}, fa, 60);
+  const auto b = runFeatScene(ctx, {0, 0, 0, {water, nacc}, 0, NACC}, fb, 60);
+  CHECK((fa & NACC) != 0u);
+  CHECK((fb & NACC) == 0u);
+  CHECK(!sameBits(a, b));
+  // 二相: 固体の材料 (slot 1) が別の格子で動くかどうか
+  MaterialParams sand = presetSand(1e4f, 0.3f, 1500.0f);
+  water.hardening = 1.0f;
+  const auto c = runFeatScene(ctx, {1u << 1, 0, 0, {water, sand}}, fa, 60);
+  const auto d = runFeatScene(ctx, {1u << 1, 0, 0, {water, sand}, 0, TWO_PHASE}, fb, 60);
+  CHECK((fa & TWO_PHASE) != 0u);
+  CHECK((fb & TWO_PHASE) == 0u);
+  CHECK(!sameBits(c, d));
+  // J 補正: off は補正なしの従来の J
+  water.hardening = 0.0f;
+  const auto e1 = runFeatScene(ctx, {0, 0, 0, {water}}, fa, 60);
+  const auto e2 = runFeatScene(ctx, {0, 0, 0, {water}, 0, FLUID_J_CLAMP}, fb, 60);
+  CHECK((fa & FLUID_J_CLAMP) != 0u);
+  CHECK((fb & FLUID_J_CLAMP) == 0u);
+  CHECK(e1.size() == e2.size()); // off でも動く (結果の差は密度が詰まるシーンで出る。ここでは機能の有無とコンパイルを確認)
+  ctx.cleanup();
+}
+
+TEST_CASE("MPM Features - 起動後に必要になった機能は次の step() でパイプラインを作り直して有効になる") {
+  HeadlessCtx ctx;
+  ctx.init();
+  using namespace MPMFeature;
+  MPMEngine e;
+  e.domainSize   = {1.6f, 1.6f, 1.6f};
+  e.cellSize     = 0.1f;
+  e.maxParticles = 4000;
+  e.setFixedPointScale(1e6f);
+  e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  CHECK(e.activeFeatures() == 0u); // パイプラインは最初の step() で作る (init の後の設定を全部見てから 1 回だけコンパイル)
+  std::vector<glm::vec4> pos, vel;
+  addBlock(pos, vel, {0.8f, 0.8f, 0.8f}, 6, 0.05f, 0.05f, 0);
+  e.appendParticles(pos, vel);
+  run(e, ctx, 2, 2e-3f);
+  CHECK((e.activeFeatures() & ~kModels) == kDefaultOn);
+  e.surfaceTension = 100.0f; // 実行中に変更
+  run(e, ctx, 2, 2e-3f);
+  CHECK((e.activeFeatures() & ~kModels) == (kDefaultOn | SURFACE_TENSION));
+  MaterialParams nacc = presetJelly();
+  nacc.model = uint32_t(MaterialModel::NACC);
+  e.setMaterials({nacc});
+  run(e, ctx, 2, 2e-3f);
+  CHECK((e.activeFeatures() & ~kModels) == (kDefaultOn | SURFACE_TENSION | NACC));
+  e.surfaceTension = 0.0f; // 自動判定は増える方向だけ (作り直しを繰り返さない)
+  run(e, ctx, 1, 2e-3f);
+  CHECK((e.activeFeatures() & ~kModels) == (kDefaultOn | SURFACE_TENSION | NACC));
+  e.featuresForceOff = SURFACE_TENSION | NACC; // 明示の Off は外せる
+  run(e, ctx, 1, 2e-3f);
+  CHECK((e.activeFeatures() & ~kModels) == kDefaultOn);
+  e.cleanup();
+  ctx.cleanup();
+}
+
+TEST_CASE("MPM Features - 使う材料モデルだけがコンパイルされる") {
+  HeadlessCtx ctx;
+  ctx.init();
+  using namespace MPMFeature;
+  uint32_t f = 0;
+  runFeatScene(ctx, {0, 0, 0, {presetWater()}}, f, 1);
+  CHECK((f & kModels) == MODEL_FLUID);
+  runFeatScene(ctx, {0, 0, 0, {presetJelly(), presetSand()}}, f, 1);
+  CHECK((f & kModels) == (MODEL_ELASTIC | MODEL_DP));
+  runFeatScene(ctx, {0, 0, 0, {presetMud(), presetPowder()}}, f, 1);
+  CHECK((f & kModels) == (MODEL_MUD | MODEL_DP));
+  runFeatScene(ctx, {0, 0, 0, {presetWater()}, 0, MODEL_FLUID}, f, 1);
+  CHECK((f & kModels) == 0u);
+  ctx.cleanup();
+}

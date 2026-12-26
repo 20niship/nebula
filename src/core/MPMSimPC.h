@@ -12,7 +12,7 @@ struct MPMSimPC {
   uint32_t velIdx;        // 4   vec4×N  (xyz=velocity, w=material id)
   uint32_t F0Idx;         // 8   vec4×N  F 列0 (xyz) + σ_xx (w)
   uint32_t F1Idx;         // 12  vec4×N  F 列1 (xyz) + σ_yy (w)
-  uint32_t typeFlagIdx;   // 16  uint×N  (reserved)
+  uint32_t g2pColliders;  // 16  G2P が見るコライダーの範囲: 0=全部 [0,colliderCount)。非 0 なら bit31=有効, bit16-30=終端 (exclusive), bit0-15=始端。G2P は球/箱/メッシュ SDF だけを処理するので、平面などを飛ばす
   uint32_t particleCount; // 20  (ライブパーティクル数)
   uint32_t hashCells;     // 24  空間ハッシュ/MPMグリッドバッファの実要素数
   uint32_t F2Idx;         // 28  F 列2 (xyz) + σ_zz (w)

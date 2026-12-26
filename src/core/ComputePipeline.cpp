@@ -1,4 +1,6 @@
 #include "ComputePipeline.h"
+#include "ShaderCache.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -43,6 +45,10 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
   if(!file.is_open()) throw std::runtime_error("ComputePipeline: cannot open " + path);
   std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 
+  const std::string cacheKey = shadercache::key(SHADER_SRC_DIR, shaderSourceName, source, defines, isVertexShader ? 1 : 0);
+  std::vector<uint32_t> cached;
+  if(shadercache::load(cacheKey, cached)) return cached;
+
   shaderc::Compiler compiler;
   shaderc::CompileOptions options;
   options.SetIncluder(std::make_unique<GlslIncluder>());
@@ -55,7 +61,9 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
   if(result.GetCompilationStatus() != shaderc_compilation_status_success)
     throw std::runtime_error("ComputePipeline: compile failed (" + shaderSourceName + "): " + result.GetErrorMessage());
 
-  return {result.cbegin(), result.cend()};
+  std::vector<uint32_t> spirv(result.cbegin(), result.cend());
+  shadercache::store(cacheKey, spirv);
+  return spirv;
 }
 
 VkShaderModule ComputePipeline::loadShader(const std::string& path, const ShaderDefines& defines) {

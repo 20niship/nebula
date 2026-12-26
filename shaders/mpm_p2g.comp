@@ -22,7 +22,12 @@ layout(local_size_x = P2G_WG) in;
 // TILE_MAX 以下なら、まず共有メモリのタイルへ集約し、最後にタイル内の非ゼロノードだけをグローバルへ 1 回ずつ加算する。
 // 整数 (固定小数点) の加算なので順序に依存せず、結果は直接加算と同一。AABB が大きい (粒子の並びが空間的にばらけている)
 // ときは従来どおりグローバルへ直接加算する。
-#define TILE_MAX 2040u // 共有メモリ合計を 32768B 以下に収める (Metal/MoltenVK の上限)
+#ifndef P2G_TILE_MAX
+#define P2G_TILE_MAX 2040u
+#endif
+// 共有メモリ合計を 32768B 以下に収める (Metal/MoltenVK の上限)。小さいほどワークグループが多く同時に載る (密な粒子は 1024 で十分で速い)。
+// ただしタイルに収まらないグループはグローバルへ直接加算して遅くなるので、疎な粒子 (地形の上の雪など) は大きいままにする
+#define TILE_MAX P2G_TILE_MAX
 shared uint tMass[TILE_MAX];
 shared uint tMx[TILE_MAX];
 shared uint tMy[TILE_MAX];
@@ -46,8 +51,12 @@ void main() {
     vec3  vp = vec3(0.0);
     float mp = 0.0;
     ivec3 base = ivec3(0);
+#if MPM_FEAT_TWO_PHASE
     bool  solid = false; // 二相の固体 (別の格子へ書く。共有メモリの集約は使わない)
+#endif
+#if MPM_FEAT_CONCENTRATION
     float conc  = 0.0;   // 流体の濃度 × 質量
+#endif
 #ifndef NO_DEFORMATION
     mat3 Bp = mat3(0.0);
     float D_inv = 4.0 / (pc.cellSize * pc.cellSize);
@@ -70,19 +79,22 @@ void main() {
             mat_rho0 = pc.rho0;
         }
         mp = mat_rho0 * Vp;
-#ifndef NO_DEFORMATION
+#if MPM_FEAT_TWO_PHASE
         if (pc.phaseIdx != 0u) {
             solid = (phaseWord(PHASE_MASK) & (1u << min(mat_pid, 31u))) != 0u;
+#if MPM_FEAT_CONCENTRATION
             if (!solid && phaseWord(PHASE_CONC) != 0u) conc = mp * readFloat(pc.alphaIdx, 2u * p);
+#endif
         }
 #endif
 
         // NO_DEFORMATION (FLIP) では F・応力・APIC の粒子バッファが存在しない
 #ifndef NO_DEFORMATION
-        if (pc.flip_ratio < -0.5) {
-            Bp = readMat3(p, pc.B0Idx, pc.B1Idx, pc.B2Idx);
-        }
-        tau = readStressW(p);
+        // F/B の vec4 を 1 回ずつ読む: xyz = B の列 (APIC)、w = 応力の対称 6 成分
+        const vec4 f0 = readVec4(pc.F0Idx, p), f1 = readVec4(pc.F1Idx, p), f2 = readVec4(pc.F2Idx, p);
+        const vec4 b0 = readVec4(pc.B0Idx, p), b1 = readVec4(pc.B1Idx, p), b2 = readVec4(pc.B2Idx, p);
+        if (pc.flip_ratio < -0.5) Bp = mat3(b0.xyz, b1.xyz, b2.xyz);
+        tau = mat3(f0.w, b0.w, b1.w, b0.w, f1.w, b2.w, b1.w, b2.w, f2.w);
 #endif
         base = ivec3(floor(xp / pc.cellSize)) - ivec3(1);
     }
@@ -110,6 +122,21 @@ void main() {
     }
 
     if (alive) {
+        // 軸ごとの重みと勾配 (3 ノード分) を 1 回だけ求める (27 ノードの各々で同じ式を再計算しない)
+        float bwx[3], bwy[3], bwz[3];
+#ifndef NO_DEFORMATION
+        float bgx[3], bgy[3], bgz[3];
+        const bool apic = pc.flip_ratio < -0.5;
+        const float dtVp = pc.dt * Vp;
+#endif
+        for (int a = 0; a < 3; a++) {
+            vec3 xa = (vec3(base + ivec3(a)) + 0.5) * pc.cellSize;
+            vec3 da = (xp - xa) / pc.cellSize;
+            bwx[a] = bspline2(da.x); bwy[a] = bspline2(da.y); bwz[a] = bspline2(da.z);
+#ifndef NO_DEFORMATION
+            bgx[a] = bspline2g(da.x); bgy[a] = bspline2g(da.y); bgz[a] = bspline2g(da.z);
+#endif
+        }
         for (int iz = 0; iz < 3; iz++)
         for (int iy = 0; iy < 3; iy++)
         for (int ix = 0; ix < 3; ix++) {
@@ -117,27 +144,30 @@ void main() {
             if (any(lessThan(nijk, ivec3(0))) ||
                 any(greaterThanEqual(nijk, ivec3(pc.gridRes)))) continue;
 
-            vec3 xi = (vec3(nijk) + 0.5) * pc.cellSize;
-            vec3 d = (xp - xi) / pc.cellSize;
-
-            float wx = bspline2(d.x), wy = bspline2(d.y), wz = bspline2(d.z);
+            float wx = bwx[ix], wy = bwy[iy], wz = bwz[iz];
             float w  = wx * wy * wz;
             if (w < 1e-12) continue;
 
             float massContrib = w * mp;
 #ifndef NO_DEFORMATION
-            vec3 dw = vec3(bspline2g(d.x) * wy * wz,
-                           wx * bspline2g(d.y) * wz,
-                           wx * wy * bspline2g(d.z)) / pc.cellSize;
+            vec3 dw = vec3(bgx[ix] * wy * wz,
+                           wx * bgy[iy] * wz,
+                           wx * wy * bgz[iz]) / pc.cellSize;
 
-            vec3 v_eff = vp + D_inv * (Bp * (xi - xp));
-            vec3  momContrib  = w * mp * v_eff - pc.dt * Vp * (tau * dw);
+            vec3 v_eff = vp;
+            if (apic) {
+                vec3 xi = (vec3(nijk) + 0.5) * pc.cellSize;
+                v_eff = vp + D_inv * (Bp * (xi - xp));
+            }
+            vec3  momContrib  = w * mp * v_eff - dtVp * (tau * dw);
 #else
             vec3  momContrib  = w * mp * vp;
 #endif
 
-#ifndef NO_DEFORMATION
+#if MPM_FEAT_CONCENTRATION
             if (conc > 0.0) atomicAdd(buffers[phaseWord(PHASE_CONC)].data[mortonEncodeI(nijk)], encodeFixed(w * conc));
+#endif
+#if MPM_FEAT_TWO_PHASE
             if (!solid && pc.phaseIdx != 0u) atomicAdd(buffers[phaseWord(PHASE_VOL)].data[mortonEncodeI(nijk)], encodeFixed(w * Vp * 1000.0));
             if (solid) {
                 uint nid  = mortonEncodeI(nijk);

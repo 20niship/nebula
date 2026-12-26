@@ -39,7 +39,20 @@ void EngineBase::clearForces() {
   rebuildForceShader();
 }
 
+void EngineBase::compileForceShaderIfDirty() {
+  if(!forceShaderDirty_) return;
+  forceShaderDirty_ = false;
+  std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, forceShaderName(), extraForceDefines_);
+  ComputePipeline& k          = forceTargetPipeline();
+  k.cleanup();
+  k.initFromSpirv(device_, attrBuf_.descriptorSetLayout, spirv);
+}
+
 void EngineBase::rebuildForceShader() {
+  if(deferForceRebuild_) {
+    forceShaderDirty_ = true;
+    return;
+  }
   std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, forceShaderName(), extraForceDefines_);
   ComputePipeline& k          = forceTargetPipeline();
   k.cleanup(); // 未初期化 (device_==VK_NULL_HANDLE) でも安全

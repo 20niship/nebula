@@ -1,0 +1,30 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "common.glsl"
+
+// sb_particle_collision.comp 用: 64 粒子のタイルごとに predP の AABB を求める。
+// 出力 (pc.foamPosIdx のバッファ): タイル t の最小点が vec4 の 2t 番目、最大点が 2t+1 番目。
+// 1 ワークグループ = 1 タイル (dispatch (particleCount+63)/64)。
+
+layout(local_size_x = 64) in;
+
+shared vec3 redMin[64];
+shared vec3 redMax[64];
+
+void main() {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint i   = gl_GlobalInvocationID.x;
+    const bool inRange = i < pc.particleCount;
+    vec3 p = inRange ? readVec4(pc.predPIdx, i).xyz : vec3(0.0);
+    redMin[lid] = inRange ? p : vec3(3.0e38);
+    redMax[lid] = inRange ? p : vec3(-3.0e38);
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (lid < s) { redMin[lid] = min(redMin[lid], redMin[lid + s]); redMax[lid] = max(redMax[lid], redMax[lid + s]); }
+        barrier();
+    }
+    if (lid == 0u) {
+        writeVec4(pc.foamPosIdx, gl_WorkGroupID.x * 2u, vec4(redMin[0], 0.0));
+        writeVec4(pc.foamPosIdx, gl_WorkGroupID.x * 2u + 1u, vec4(redMax[0], 0.0));
+    }
+}

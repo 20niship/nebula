@@ -121,10 +121,63 @@ mat3 projectNACC(mat3 F, float mu, float lam, float M, float beta, float xi, flo
 }
 #endif // MPM_FEAT_NACC
 
+// ── FLIP: ワークグループが触れる格子ノードを共有メモリへ 1 回だけ読む ────────────────────────
+// 粒子は空間ブロック順に処理されるので、ワークグループ (256 粒子) が触れるノードの AABB は小さい。
+// 27 ノードをグローバルから粒子ごとに読む代わりに、AABB 内のノード (質量・速度・物理前速度) を共有メモリへ 1 回読み、
+// 粒子はそこから読む (読む値も足す順序も同じなのでビット一致)。AABB が G2P_TILE_MAX を超えるときは従来どおり直接読む。
+#if defined(NO_DEFORMATION) && !MPM_FEAT_TWO_PHASE && defined(G2P_TILE_MAX)
+#define G2P_USE_TILE 1
+shared vec4 tVel[G2P_TILE_MAX];  // xyz = 物理後の格子速度, w = 質量
+shared vec4 tOld[G2P_TILE_MAX];  // xyz = 物理前の格子速度
+shared int sBMin[3];
+shared int sBMax[3];
+#endif
+
 void main() {
     uint p = gl_GlobalInvocationID.x;
+#ifdef G2P_USE_TILE
+    const bool alive = p < pc.particleCount;
+    if (alive && pc.sortIdx != 0u) p = readUint(pc.sortIdx, pc.sortBuckets + 2u * pc.sortCap + p);
+    if (gl_LocalInvocationIndex < 3u) {
+        sBMin[gl_LocalInvocationIndex] = 0x7FFFFFFF;
+        sBMax[gl_LocalInvocationIndex] = -0x7FFFFFFF;
+    }
+    barrier();
+    ivec3 tbase = ivec3(0);
+    if (alive) {
+        tbase = ivec3(floor(readVec4(pc.posIdx, p).xyz / pc.cellSize)) - ivec3(1);
+        atomicMin(sBMin[0], tbase.x); atomicMin(sBMin[1], tbase.y); atomicMin(sBMin[2], tbase.z);
+        atomicMax(sBMax[0], tbase.x); atomicMax(sBMax[1], tbase.y); atomicMax(sBMax[2], tbase.z);
+    }
+    barrier();
+    const ivec3 tmn  = ivec3(sBMin[0], sBMin[1], sBMin[2]);
+    const ivec3 text = ivec3(sBMax[0], sBMax[1], sBMax[2]) - tmn + ivec3(3);
+    const uint  tvol = sBMax[0] >= sBMin[0] ? uint(text.x) * uint(text.y) * uint(text.z) : 0u;
+    const bool  useTile = tvol != 0u && tvol <= uint(G2P_TILE_MAX);
+    if (useTile) {
+        for (uint i = gl_LocalInvocationIndex; i < tvol; i += gl_WorkGroupSize.x) {
+            uint ex = uint(text.x);
+            uint t  = i / ex;
+            ivec3 nijk = tmn + ivec3(int(i % ex), int(t % uint(text.y)), int(t / uint(text.y)));
+            vec4 v = vec4(0.0), o = vec4(0.0);
+            if (all(greaterThanEqual(nijk, ivec3(0))) && all(lessThan(nijk, ivec3(pc.gridRes)))) {
+                uint nid = mortonEncodeI(nijk);
+                float m = decodeFixed(readUint(pc.gridMassIdx, nid));
+                if (m >= 1e-10) {
+                    v = vec4(readVec4(pc.gridMomIdx, nid).xyz, m);
+                    if (pc.flip_ratio > 0.01) o = vec4(readVec4(pc.gridMomIdx, nid + pc.hashCells).xyz, 0.0);
+                }
+            }
+            tVel[i] = v;
+            tOld[i] = o;
+        }
+        barrier();
+    }
+    if (!alive) return;
+#else
     if (p >= pc.particleCount) return;
     if (pc.sortIdx != 0u) p = readUint(pc.sortIdx, pc.sortBuckets + 2u * pc.sortCap + p);
+#endif
 
     vec4  pp = readVec4(pc.posIdx, p);
     vec3  xp = pp.xyz;
@@ -173,6 +226,23 @@ void main() {
         else { nex[a] = mortonExpand(uint(c.x)); ney[a] = mortonExpand(uint(c.y)) << 1u; nez[a] = mortonExpand(uint(c.z)) << 2u; }
     }
 
+#ifdef G2P_USE_TILE
+    if (useTile) {
+        const ivec3 lb = base - tmn;
+        for (int iz = 0; iz < 3; iz++)
+        for (int iy = 0; iy < 3; iy++)
+        for (int ix = 0; ix < 3; ix++) {
+            float w = bwx[ix] * bwy[iy] * bwz[iz];
+            if (w < 1e-12) continue;
+            uint li = uint(lb.x + ix) + uint(text.x) * (uint(lb.y + iy) + uint(text.y) * uint(lb.z + iz));
+            vec4 tv = tVel[li];
+            if (tv.w < 1e-10) continue; // 質量の無いノード (範囲外も 0 にしてある)
+            rhoAcc += w * tv.w;
+            vpic   += w * tv.xyz;
+            if (pc.flip_ratio > 0.01) vpic_old += w * tOld[li].xyz;
+        }
+    } else
+#endif
     for (int iz = 0; iz < 3; iz++)
     for (int iy = 0; iy < 3; iy++)
     for (int ix = 0; ix < 3; ix++) {

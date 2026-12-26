@@ -7,7 +7,10 @@
 // pc.bendCompliance = c  (XSPH 粘性係数、FluidEngine から設定)
 // pc.cellSize       = h
 
-layout(local_size_x = 256) in;
+#ifndef NBR_WG
+#define NBR_WG 256
+#endif
+layout(local_size_x = NBR_WG) in;
 
 void main() {
 #ifdef NBR_SORTED_BUFFERS

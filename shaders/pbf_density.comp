@@ -7,7 +7,10 @@
 // pc.cellSize          = h    (SPH 平滑化長)
 // pc.cfmEpsilon        = ε    (CFM 緩和項; Macklin&Müller 式11、エンジンから設定)
 
-layout(local_size_x = 256) in;
+#ifndef NBR_WG
+#define NBR_WG 256
+#endif
+layout(local_size_x = NBR_WG) in;
 
 void main() {
 #ifdef NBR_SORTED_BUFFERS

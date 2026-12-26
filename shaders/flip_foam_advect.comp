@@ -49,6 +49,8 @@ void main() {
     if (wsum > 1e-6) vgrid /= wsum;
 
     float drag = readFloat(pc.flipGridIdx, FP_DRAG);
+    // 間引いて呼ぶとき (pc.pass = 間引き間隔 k > 1) は dt が k 倍なので、1 回あたりの追従率も k 回ぶんにそろえる
+    if (pc.pass > 1u) drag = 1.0 - pow(1.0 - drag, float(pc.pass));
     vec3 g = vec3(readFloat(pc.flipGridIdx, FP_GRAV), readFloat(pc.flipGridIdx, FP_GRAV + 1u), readFloat(pc.flipGridIdx, FP_GRAV + 2u));
     uint kind;
     if (d < readFloat(pc.flipGridIdx, FP_DENLO)) {

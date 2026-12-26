@@ -163,6 +163,7 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     pc_.boxIdx = attrBuf_.addAttribute("activeBox", sizeof(uint32_t), 32);
     uint32_t init[32] = {};
     for(int i = 0; i < 3; ++i) init[i] = 0xFFFFFFFFu;
+    init[6] = activeBoxMargin;
     attrBuf_.upload("activeBox", init, sizeof(init), cmdPool_, queue_);
   }
 
@@ -173,6 +174,10 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     pc_.sortBuckets  = B;
     pc_.sortCap      = maxParticles_;
     pc_.sortIdx      = attrBuf_.addAttribute("pSort", sizeof(uint32_t), B + 3u * maxParticles_);
+    if(reorderParticles && canReorderParticles()) {
+      reorderPosIdx_ = attrBuf_.addAttribute("reorderP", sizeof(glm::vec4), maxParticles_);
+      reorderVelIdx_ = attrBuf_.addAttribute("reorderV", sizeof(glm::vec4), maxParticles_);
+    }
   }
 
   shaderDir_ = shaderDir;
@@ -190,6 +195,10 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
     load(kSortHist_, "mpm_sort_hist.comp");
     load(kSortScan_, "mpm_sort_scan.comp");
     load(kSortScatter_, "mpm_sort_scatter.comp");
+    if(reorderPosIdx_ != 0) {
+      load(kReorderGather_, "mpm_reorder_gather.comp");
+      load(kReorderApply_, "mpm_reorder_apply.comp");
+    }
   }
   if(activeGridBox) {
     load(kBounds_, "mpm_bounds.comp");
@@ -209,6 +218,10 @@ void ParticleGridEngine::cleanup() {
     kSortHist_.cleanup();
     kSortScan_.cleanup();
     kSortScatter_.cleanup();
+    if(reorderPosIdx_ != 0) {
+      kReorderGather_.cleanup();
+      kReorderApply_.cleanup();
+    }
   }
   if(pc_.boxIdx != 0) {
     kBounds_.cleanup();
@@ -340,6 +353,7 @@ void ParticleGridEngine::buildShaderPipelines_(const std::string& shaderDir) {
   extraForceDefines_ = userDefines_;
   extraForceDefines_.emplace_back("P2G_WG", std::to_string(p2gGroupSize));
   extraForceDefines_.emplace_back("P2G_TILE_MAX", std::to_string(p2gTileMax_) + "u");
+  if(g2pTileMax > 0) extraForceDefines_.emplace_back("G2P_TILE_MAX", std::to_string(g2pTileMax)); // 0 なら G2P の共有メモリタイルを使わない
   p2gTileBuilt_ = p2gTileMax_;
   for(auto& d : shaderDefines()) extraForceDefines_.push_back(d);
   for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);
@@ -501,7 +515,7 @@ MPMSimPC ParticleGridEngine::buildPC(float subDt) const {
 // ── GPU タイムスタンプ ────────────────────────────────────────────────────
 
 const char* const* ParticleGridEngine::gpuPassNames() {
-  static const char* n[] = {"sort", "bounds", "zero", "p2g", "grid", "g2p+after"};
+  static const char* n[] = {"sort", "bounds", "zero", "p2g", "grid", "after", "div", "pressure", "project", "g2p", "foam_gen"};
   return n;
 }
 
@@ -512,6 +526,12 @@ std::vector<double> ParticleGridEngine::gpuPassTimesMs() const {
   vkGetQueryPoolResults(device_, tsPool_, 0, tsUsed_, t.size() * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
   for(uint32_t i = 1; i < tsUsed_; i++) ms[tsPass_[i]] += double(t[i] - t[i - 1]) * gpuTimestampPeriodNs * 1e-6;
   return ms;
+}
+
+void ParticleGridEngine::gpuStamp(VkCommandBuffer cmd, int pass) {
+  if(!enableGpuTimestamps || tsUsed_ >= tsCap_) return;
+  tsPass_[tsUsed_] = uint8_t(pass);
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, tsPool_, tsUsed_++);
 }
 
 // ── ステップ ──────────────────────────────────────────────────────────────
@@ -566,7 +586,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
   // パスの境目にタイムスタンプを書く (enableGpuTimestamps のときだけ)
   tsUsed_ = 0;
   if(enableGpuTimestamps) {
-    const uint32_t need = uint32_t(numSubsteps) * 8u + 8u;
+    const uint32_t need = uint32_t(numSubsteps) * 12u + 8u;
     if(tsPool_ == VK_NULL_HANDLE || tsCap_ < need) {
       if(tsPool_ != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(device_);
@@ -580,11 +600,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
     }
     vkCmdResetQueryPool(cmd, tsPool_, 0, tsCap_);
   }
-  auto ts = [&](int pass) {
-    if(!enableGpuTimestamps) return;
-    tsPass_[tsUsed_] = uint8_t(pass);
-    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, tsPool_, tsUsed_++);
-  };
+  auto ts = [&](int pass) { gpuStamp(cmd, pass); };
   ts(0);
 
   const uint32_t N  = nParticles_; // ライブパーティクル数
@@ -620,6 +636,15 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
     computeBarrier(cmd);
     dispatchMPM(cmd, kSortScatter_, spc, N);
     computeBarrier(cmd);
+    if(reorderPosIdx_ != 0 && reorderStep_++ % std::max(1u, reorderInterval) == 0) {
+      // 粒子のバッファを処理順に並べ替える (以後 P2G/G2P は連続アドレスを読み書きする)。処理順は恒等になる
+      spc.F0Idx = reorderPosIdx_;
+      spc.F1Idx = reorderVelIdx_;
+      dispatchMPM(cmd, kReorderGather_, spc, N);
+      computeBarrier(cmd);
+      dispatchMPM(cmd, kReorderApply_, spc, N);
+      computeBarrier(cmd);
+    }
   }
   ts(0);
 
@@ -674,6 +699,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
       computeBarrier(cmd);
       syncGpuForProfiling(cmd);
     }
+    ts(9);
 
     {
       ZoneScopedN("AfterG2P");

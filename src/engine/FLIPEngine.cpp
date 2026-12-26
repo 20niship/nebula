@@ -73,20 +73,27 @@ void FLIPEngine::fillPC(MPMSimPC& pc) const { pc.xi_hard = densityCorrection; }
 
 void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
   const uint32_t NC = pc.hashCells;
-  dispatchMPM(cmd, kClassify_, pc, NC);
-  computeBarrier(cmd);
-  dispatchMPM(cmd, kDivergence_, pc, NC);
-  computeBarrier(cmd);
+  // アクティブ領域があればその 3D indirect dispatch、なければ全セルの 1D dispatch (flip_common.glsl)
+  auto run = [&](ComputePipeline& k, const MPMSimPC& p) {
+    if(p.boxIdx != 0) dispatchMPMIndirect(cmd, k, p);
+    else dispatchMPM(cmd, k, p, NC);
+    computeBarrier(cmd);
+  };
+  run(kClassify_, pc);
+  MPMSimPC pcd = pc;
+  pcd.pass     = pressureWarmStart ? 1u : 0u;
+  run(kDivergence_, pcd);
+  gpuStamp(cmd, 6);
   for(int it = 0; it < pressureIterations; ++it) {
     for(uint32_t color = 0; color < 2; ++color) {
       MPMSimPC pcc = pc;
       pcc.pass     = color;
-      dispatchMPM(cmd, kPressure_, pcc, NC);
-      computeBarrier(cmd);
+      run(kPressure_, pcc);
     }
   }
-  dispatchMPM(cmd, kProject_, pc, NC);
-  computeBarrier(cmd);
+  gpuStamp(cmd, 7);
+  run(kProject_, pc);
+  gpuStamp(cmd, 8);
   syncGpuForProfiling(cmd);
 }
 
@@ -96,10 +103,22 @@ void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
   MPMSimPC pcf = pc;
   pcf.flipGridIdx = foamParamsIdx_;
   pcf.pass        = ++foamSalt_;
-  dispatchMPM(cmd, kFoamGenerate_, pcf, pc.particleCount);
-  computeBarrier(cmd);
-  dispatchMPM(cmd, kFoamAdvect_, pcf, maxDiffuseParticles);
-  computeBarrier(cmd);
+  const uint32_t interval = std::max(1u, foamGenerateInterval);
+  if(foamStep_++ % interval == 0) {
+    MPMSimPC pcg = pcf;
+    pcg.dt       = pc.dt * float(interval); // 間引いた分の生成量をまとめて出す
+    dispatchMPM(cmd, kFoamGenerate_, pcg, pc.particleCount);
+    computeBarrier(cmd);
+  }
+  gpuStamp(cmd, 10);
+  const uint32_t advInterval = std::max(1u, foamAdvectInterval);
+  if(foamAdvStep_++ % advInterval == 0) {
+    MPMSimPC pca = pcf;
+    pca.dt       = pc.dt * float(advInterval);
+    pca.pass     = advInterval;
+    dispatchMPM(cmd, kFoamAdvect_, pca, maxDiffuseParticles);
+    computeBarrier(cmd);
+  }
   syncGpuForProfiling(cmd);
 }
 

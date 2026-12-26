@@ -1,0 +1,16 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "mpm_common.glsl"
+
+// 粒子の並べ替え ② 一時バッファの内容を粒子のバッファへ書き戻し、処理順を恒等 (order[i] = i) にする。
+// 以後の P2G/G2P は粒子を連続したアドレスの順に読み書きする。dispatch: (particleCount + 255) / 256
+
+layout(local_size_x = 256) in;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.particleCount) return;
+    writeVec4(pc.posIdx, i, readVec4(pc.F0Idx, i));
+    writeVec4(pc.velIdx, i, readVec4(pc.F1Idx, i));
+    writeUint(pc.sortIdx, pc.sortBuckets + 2u * pc.sortCap + i, i);
+}

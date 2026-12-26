@@ -1,0 +1,16 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "mpm_common.glsl"
+
+// 粒子の並べ替え ① 処理順 (空間ブロック順) に粒子の位置と速度を一時バッファへ集める: tmp[i] = 粒子[order[i]]。
+// 読みはばらばら、書きは連続。F0Idx = 位置の一時バッファ、F1Idx = 速度の一時バッファ。dispatch: (particleCount + 255) / 256
+
+layout(local_size_x = 256) in;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.particleCount) return;
+    uint src = readUint(pc.sortIdx, pc.sortBuckets + 2u * pc.sortCap + i);
+    writeVec4(pc.F0Idx, i, readVec4(pc.posIdx, src));
+    writeVec4(pc.F1Idx, i, readVec4(pc.velIdx, src));
+}

@@ -278,8 +278,8 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
     glm::vec3 half;
     switch(s.shape) {
       case PyroSource::Sphere: half = glm::vec3(s.size.x); break;
-      case PyroSource::Cylinder: half = {s.size.x, s.size.y, s.size.x}; break;
-      case PyroSource::Ring: half = {s.size.x + s.size.z, s.size.y, s.size.x + s.size.z}; break;
+      case PyroSource::Cylinder: half = {s.size.x, s.size.x, s.size.z}; break;
+      case PyroSource::Ring: half = {s.size.x + s.size.y, s.size.x + s.size.y, s.size.z}; break;
       default: half = s.size; break;
     }
     half *= 1.2f * (1.0f + s.noise); // 凹凸とフォールオフの分の余白

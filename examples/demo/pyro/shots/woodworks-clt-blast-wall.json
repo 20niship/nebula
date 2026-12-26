@@ -2,8 +2,8 @@
  "category": "D",
  "domain": [
   40,
-  32,
-  36
+  36,
+  32
  ],
  "res": 160,
  "parcel_res": 128,
@@ -15,13 +15,13 @@
  "camera": {
   "position": [
    18,
-   3,
-   58
+   -22,
+   3
   ],
   "target": [
    18,
-   9.8,
-   18
+   18,
+   9.8
   ],
   "vfov": 30,
   "resolution": [
@@ -56,10 +56,10 @@
    "shape": "ellipsoid",
    "center": [
     15,
-    2.2,
-    18
+    18,
+    2.2
    ],
-   "size": [6.8, 3.0, 5.0],
+   "size": [6.8, 5.0, 3.0],
    "set": 1,
    "t0": 0.0,
    "t1": 0.01,
@@ -69,24 +69,24 @@
    "radial": 17,
    "velocity": [
     0,
-    9,
-    0
+    0,
+    9
    ],
    "noise": 0.45,
    "breakup": 0.55,
    "noise_scale": 2.0,
    "seed": 171
   },
-  {"shape": "ellipsoid", "center": [15, 5.2, 18], "size": [3.4, 3.0, 2.8], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 1.6, "temperature": 1900, "density": 0.08, "radial": 6, "velocity": [0, 11, 0], "noise": 0.5, "breakup": 0.6, "noise_scale": 1.6, "seed": 177},
-  {"shape": "box", "center": [15, 1.0, 19], "size": [3.2, 0.7, 1.6], "t0": 0.35, "t1": 0.95, "fade_out": 0.3, "fuel": 0.7, "temperature": 1400, "density": 0.0, "noise": 0.5, "breakup": 0.85, "noise_scale": 1.0, "churn": 3, "seed": 178},
+  {"shape": "ellipsoid", "center": [15, 18, 5.2], "size": [3.4, 2.8, 3.0], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 1.6, "temperature": 1900, "density": 0.08, "radial": 6, "velocity": [0, 0, 11], "noise": 0.5, "breakup": 0.6, "noise_scale": 1.6, "seed": 177},
+  {"shape": "box", "center": [15, 17, 1.0], "size": [3.2, 1.6, 0.7], "t0": 0.35, "t1": 0.95, "fade_out": 0.3, "fuel": 0.7, "temperature": 1400, "density": 0.0, "noise": 0.5, "breakup": 0.85, "noise_scale": 1.0, "churn": 3, "seed": 178},
   {
    "shape": "ellipsoid",
    "center": [
     15,
-    2.0,
-    18
+    18,
+    2.0
    ],
-   "size": [4.4, 2.6, 3.8],
+   "size": [4.4, 3.8, 2.6],
    "t0": 0,
    "t1": 0.35,
    "fuel": 3.0,
@@ -94,7 +94,7 @@
    "density": 0.5,
    "expansion": 1.8,
    "radial": 7,
-   "velocity": [0, 22, 0],
+   "velocity": [0, 0, 22],
    "noise": 0.6,
    "breakup": 0.7,
    "noise_scale": 1.8,
@@ -105,13 +105,13 @@
    "shape": "ring",
    "center": [
     15,
-    0.9,
-    18
+    18,
+    0.9
    ],
    "size": [
     4.5,
-    1.2,
-    2.0
+    2.0,
+    1.2
    ],
    "t0": 0.02,
    "t1": 0.3,
@@ -128,8 +128,8 @@
    "shape": "sphere",
    "center": [
     15,
-    4.0,
-    18
+    18,
+    4.0
    ],
    "size": [
     2.0,
@@ -143,8 +143,8 @@
    "temperature": 700,
    "velocity": [
     0,
-    14,
-    0
+    0,
+    14
    ],
    "vel_rate": 3,
    "noise": 0.5,
@@ -159,13 +159,13 @@
    "shape": "box",
    "center": [
     23.3,
-    2.6,
-    13
+    23,
+    2.6
    ],
    "size": [
     2.8,
-    5.2,
-    4.5
+    4.5,
+    5.2
    ],
    "look": "none"
   },
@@ -173,13 +173,13 @@
    "shape": "box",
    "center": [
     26.6,
-    2.6,
-    13
+    23,
+    2.6
    ],
    "size": [
     2.8,
-    5.2,
-    4.5
+    4.5,
+    5.2
    ],
    "look": "none"
   },
@@ -187,13 +187,13 @@
    "shape": "box",
    "center": [
     30.0,
-    1.2,
-    15
+    21,
+    1.2
    ],
    "size": [
     2.2,
-    2.4,
-    3
+    3,
+    2.4
    ],
    "look": "none"
   },
@@ -201,13 +201,13 @@
    "shape": "box",
    "center": [
     34.0,
-    1.9,
-    20
+    16,
+    1.9
    ],
    "size": [
     5.0,
-    3.8,
-    4
+    4,
+    3.8
    ],
    "look": "none"
   }
@@ -226,18 +226,18 @@
      "jets": 300,
      "origin": [
       15,
-      0.3,
-      18
+      18,
+      0.3
      ],
      "origin_size": [
       2.0,
-      0.3,
-      2.0
+      2.0,
+      0.3
      ],
      "dir": [
       0,
-      1,
-      0
+      0,
+      1
      ],
      "spread": 0.3,
      "speed": [
@@ -263,14 +263,14 @@
      "jets": 1200,
      "origin": [
       15,
-      0.3,
-      18
+      18,
+      0.3
      ],
-     "origin_size": [1.7, 0.4, 1.7],
+     "origin_size": [1.7, 1.7, 0.4],
      "dir": [
       0,
-      1,
-      0
+      0,
+      1
      ],
      "spread": 0.09,
      "speed": [
@@ -300,13 +300,13 @@
      "jets": 1500,
      "origin": [
       15,
-      0.1,
-      18
+      18,
+      0.1
      ],
      "origin_size": [
       3.5,
-      0.8,
-      3.5
+      3.5,
+      0.8
      ],
      "speed": [
       6,
@@ -331,13 +331,13 @@
      "jets": 900,
      "origin": [
       15,
-      0.1,
-      18
+      18,
+      0.1
      ],
      "origin_size": [
       2.0,
-      0.6,
-      2.0
+      2.0,
+      0.6
      ],
      "speed": [
       2,
@@ -361,8 +361,8 @@
    "t": 0.02,
    "center": [
     15,
-    1.5,
-    18
+    18,
+    1.5
    ],
    "radius": 1.5,
    "speed_min": 6,

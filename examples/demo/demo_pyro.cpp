@@ -127,7 +127,7 @@ struct Obstacle {
   std::string shape;
   glm::vec3 center{0.0f}, size{1.0f}; // center は底面ではなく中心。size は全寸
   float thickness = 0.2f;
-  float rotY      = 0.0f; // box の鉛直軸まわりの回転 [deg] (描画の rot_y と同じ向き)
+  glm::mat3 R{1.0f};       // ローカル → ワールドの回転。shot の "rotation": [roll, pitch, yaw] [deg]、R = Rz(yaw) Ry(pitch) Rx(roll)
   float collapseStart = -1.0f, collapseDuration = 1.0f, sink = 0.0f; // 沈下崩壊: 高さが (1-sink) まで縮む
 };
 
@@ -137,39 +137,36 @@ static float boxSdf(glm::vec3 p, glm::vec3 c, glm::vec3 h) {
 }
 
 static float obstacleSdf(const Obstacle& o, glm::vec3 p, float t, float cell) {
+  // 回転は o.center まわり。以下 p はローカル座標
+  p           = o.center + glm::transpose(o.R) * (p - o.center);
   glm::vec3 c = o.center, h = o.size * 0.5f;
   if(o.collapseStart >= 0.0f && t > o.collapseStart) {
     float u = std::clamp((t - o.collapseStart) / o.collapseDuration, 0.0f, 1.0f);
     u *= u; // 重力落下に近い加速
-    const float bottom = c.y - h.y;
-    h.y *= 1.0f - o.sink * u;
-    c.y = bottom + h.y;
+    const float bottom = c.z - h.z;
+    h.z *= 1.0f - o.sink * u;
+    c.z = bottom + h.z;
   }
   if(o.shape == "cylinder" || o.shape == "tower") {
-    const glm::vec2 d(p.x - c.x, p.z - c.z);
+    const glm::vec2 d(p.x - c.x, p.y - c.y);
     float radius = h.x;
     if(o.shape == "tower") { // 冷却塔: 腰がくびれた回転面
-      const float u = std::clamp((p.y - (c.y - h.y)) / (2.0f * h.y), 0.0f, 1.0f);
+      const float u = std::clamp((p.z - (c.z - h.z)) / (2.0f * h.z), 0.0f, 1.0f);
       radius        = h.x * (0.60f + 0.40f * std::pow(std::abs(u - 0.75f) / 0.75f, 2.0f));
     }
-    const glm::vec2 q(glm::length(d) - radius, std::abs(p.y - c.y) - h.y);
+    const glm::vec2 q(glm::length(d) - radius, std::abs(p.z - c.z) - h.z);
     return glm::length(glm::max(q, glm::vec2(0.0f))) + std::min(std::max(q.x, q.y), 0.0f);
   }
   if(o.shape == "sphere") return glm::length(p - c) - h.x;
   if(o.shape == "walls") { // 4 枚の壁 (角に隙間)。火災旋風の吸い込み口
     const float th = std::max(o.thickness, cell * 1.2f) * 0.5f, gap = o.size.x * 0.12f;
-    float s = boxSdf(p, c + glm::vec3(h.x, 0, -gap), {th, h.y, h.z - gap});
-    s       = std::min(s, boxSdf(p, c + glm::vec3(-h.x, 0, gap), {th, h.y, h.z - gap}));
-    s       = std::min(s, boxSdf(p, c + glm::vec3(gap, 0, h.z), {h.x - gap, h.y, th}));
-    s       = std::min(s, boxSdf(p, c + glm::vec3(-gap, 0, -h.z), {h.x - gap, h.y, th}));
+    float s = boxSdf(p, c + glm::vec3(h.x, gap, 0), {th, h.y - gap, h.z});
+    s       = std::min(s, boxSdf(p, c + glm::vec3(-h.x, -gap, 0), {th, h.y - gap, h.z}));
+    s       = std::min(s, boxSdf(p, c + glm::vec3(gap, -h.y, 0), {h.x - gap, th, h.z}));
+    s       = std::min(s, boxSdf(p, c + glm::vec3(-gap, h.y, 0), {h.x - gap, th, h.z}));
     return s;
   }
   // box: 薄い板でも少なくとも 1 セルは固体になるようにする
-  if(o.rotY != 0.0f) {
-    const float a     = glm::radians(o.rotY);
-    const glm::vec3 d = p - c;
-    p                 = c + glm::vec3(d.x * std::cos(a) - d.z * std::sin(a), d.y, d.x * std::sin(a) + d.z * std::cos(a));
-  }
   return boxSdf(p, c, glm::max(h, glm::vec3(cell * 0.6f)));
 }
 
@@ -387,14 +384,14 @@ int main(int argc, char* argv[]) {
     fx.mgCycles    = int(ph.number("mg_cycles", fx.mgCycles));
     fx.wind        = vec3Of(ph["wind"]);
     if(fx.wind != glm::vec3(0.0f) && !ph.has("wind_rate")) fx.windRate = 0.5f;
-    fx.swirlCenter          = vec3Of(ph["swirl_center"], domain * glm::vec3(0.5f, 0.0f, 0.5f));
+    fx.swirlCenter          = vec3Of(ph["swirl_center"], domain * glm::vec3(0.5f, 0.5f, 0.0f));
     fx.macCormack           = !args.no_maccormack && ph.number("maccormack", 1) != 0;
     fx.multigrid            = !args.no_multigrid && ph.number("multigrid", 1) != 0;
     engine.numPressureIters = args.pressure_iters;
     engine.pc_.vorticityEps = args.no_vorticity ? 0.0f : float(ph.number("vorticity", 4.0));
     if(args.no_turbulence) fx.turbulence = 0.0f;
     // 側面と上面は開放、地面は閉じる
-    engine.pc_.openBoundaryMask = uint32_t(ph.number("open_mask", 1 | 2 | 8 | 16 | 32));
+    engine.pc_.openBoundaryMask = uint32_t(ph.number("open_mask", 1 | 2 | 4 | 8 | 32));
 
     std::vector<TimedSource> sources;
     for(const Json& j : shot["sources"].arr) sources.push_back(parseSource(j));
@@ -406,7 +403,7 @@ int main(int argc, char* argv[]) {
       o.center           = vec3Of(j["center"]);
       o.size             = vec3Of(j["size"], glm::vec3(1.0f));
       o.thickness        = float(j.number("thickness", 0.2));
-      o.rotY             = float(j.number("rot_y", 0));
+      o.R                = glm::mat3_cast(glm::quat(glm::radians(vec3Of(j["rotation"])))); // Z-up の roll, pitch, yaw
       o.collapseStart    = float(j.number("collapse_start", -1));
       o.collapseDuration = float(j.number("collapse_duration", 1));
       o.sink             = float(j.number("sink", 0));
@@ -427,8 +424,9 @@ int main(int argc, char* argv[]) {
       const auto t0 = Clock::now();
       std::vector<float> sdf(NC, 1e6f);
       for(const Obstacle& o : obstacles) {
-        glm::vec3 half = o.size * 0.5f + glm::vec3(3.0f * cell);
-        if(o.rotY != 0.0f) half.x = half.z = glm::length(glm::vec2(half.x, half.z)); // 回転した分を含む範囲
+        const glm::vec3 hs   = o.shape == "cylinder" || o.shape == "tower" ? glm::vec3(o.size.x, o.size.x, o.size.z) * 0.5f : o.size * 0.5f;
+        const glm::mat3 A    = glm::mat3(glm::abs(o.R[0]), glm::abs(o.R[1]), glm::abs(o.R[2]));
+        const glm::vec3 half = A * hs + glm::vec3(3.0f * cell); // 回転した分を含む範囲
         const glm::ivec3 lo  = glm::max(glm::ivec3(glm::floor((o.center - half) / cell)), glm::ivec3(0));
         const glm::ivec3 hi  = glm::min(glm::ivec3(glm::ceil((o.center + half) / cell)), glm::ivec3(n));
         if(hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) continue;
@@ -575,14 +573,14 @@ int main(int argc, char* argv[]) {
         do d = glm::vec3(U(rng), U(rng), U(rng)) * 2.0f - 1.0f;
         while(glm::dot(d, d) > 1.0f || glm::dot(d, d) < 1e-3f);
         d = glm::normalize(d);
-        d.y = std::abs(d.y) * (1.0f - e.upBias) + e.upBias;
+        d.z = std::abs(d.z) * (1.0f - e.upBias) + e.upBias;
         if(e.dir != glm::vec3(0.0f)) d = glm::normalize(e.dir) + d * e.spread;
         d                    = glm::normalize(d);
         const float speed    = glm::mix(e.speedMin, e.speedMax, std::pow(U(rng), 1.5f));
         const glm::vec3 off  = glm::vec3(U(rng), U(rng), U(rng)) * 2.0f - 1.0f;
         Particle p;
         p.pos   = e.center + off * e.radius;
-        p.pos.y = std::max(p.pos.y, 0.05f);
+        p.pos.z = std::max(p.pos.z, 0.05f);
         p.vel   = d * speed;
         p.size  = glm::mix(e.sizeMin, e.sizeMax, std::pow(U(rng), 3.0f));
         p.age = 0.0f, p.life = glm::mix(e.lifeMin, e.lifeMax, U(rng)), p.drag = e.drag, p.spin = U(rng) * 6.283f;
@@ -606,11 +604,11 @@ int main(int argc, char* argv[]) {
           }
           const float k = p.drag / (1.0f + p.size * 4.0f);
           p.vel += (air - p.vel) * (1.0f - std::exp(-k * h));
-          p.vel.y -= 9.81f * h;
+          p.vel.z -= 9.81f * h;
           p.pos += p.vel * h;
-          if(p.pos.y < p.size * 0.5f) {
-            p.pos.y = p.size * 0.5f;
-            p.vel   = glm::vec3(p.vel.x * 0.5f, -p.vel.y * 0.25f, p.vel.z * 0.5f);
+          if(p.pos.z < p.size * 0.5f) {
+            p.pos.z = p.size * 0.5f;
+            p.vel   = glm::vec3(p.vel.x * 0.5f, p.vel.y * 0.5f, -p.vel.z * 0.25f);
           } else
             p.spin += h * glm::length(p.vel) * 0.8f;
           for(const Obstacle& o : obstacles)
@@ -686,7 +684,7 @@ int main(int argc, char* argv[]) {
           if(ts.at(t, dt, src)) engine.fxSources.push_back(src);
         for(const Trail& tr : trails) {
           const Particle& p = parts[tr.part];
-          if(p.age >= tr.e->trailTime || p.pos.y <= p.size) continue;
+          if(p.age >= tr.e->trailTime || p.pos.z <= p.size) continue;
           const float k = 1.0f - p.age / tr.e->trailTime;
           PyroSource q;
           q.center = p.pos, q.size = glm::vec3(std::max(tr.e->trailRadius * (0.5f + k), cell * 1.2f));

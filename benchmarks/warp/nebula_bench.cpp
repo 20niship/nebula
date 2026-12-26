@@ -31,7 +31,7 @@ struct BenchArgs : public argparse::Args {
   int& frames              = kwarg("frames", "timed frames").set_default(100);
   float& domain            = kwarg("domain", "cubic domain size [m]").set_default(10.0f);
   float& cell_size         = kwarg("cell-size", "grid cell size [m]").set_default(10.0f / 64.0f);
-  float& gravity           = kwarg("gravity", "gravity magnitude (-Y) [m/s^2]").set_default(9.8f);
+  float& gravity           = kwarg("gravity", "gravity magnitude (-Z) [m/s^2]").set_default(9.8f);
   std::string& block_min   = kwarg("block-min", "MPM particle lattice min corner 'x,y,z'").set_default(std::string("0.5,0.5,0.5"));
   std::string& block_n     = kwarg("block-n", "MPM particle lattice counts 'nx,ny,nz'").set_default(std::string("10,10,10"));
   float& spacing           = kwarg("spacing", "MPM particle lattice spacing [m]").set_default(0.078125f);
@@ -100,7 +100,7 @@ static Result runMPM(HeadlessCtx& ctx, const BenchArgs& a, const MaterialParams&
   e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
   e.numSubsteps = a.substeps;
   e.flip_ratio  = a.flip_ratio;
-  e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, a.gravity));
+  e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, a.gravity));
   e.setMaterials({mat});
   e.appendParticles(pos, vel);
 
@@ -119,7 +119,7 @@ static Result runSoftBody(HeadlessCtx& ctx, const BenchArgs& a) {
   e.numSubsteps            = a.substeps;
   e.solverIterations       = a.iters;
   e.particleCollisionRadius = 0.0f; // ボディ内の粒子間衝突は無効化 (Warp 側も同じ O(N^2) ループを回す)
-  e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, a.gravity));
+  e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, a.gravity));
 
   Result r;
   r.n          = e.totalParticleCount();

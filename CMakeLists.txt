@@ -36,6 +36,10 @@ find_library(SHADERC_LIB
     REQUIRED
 )
 
+# シェーダーキャッシュのキーに shaderc 本体の版を含める (実行時には取れないので、ライブラリ内容のハッシュを使う)
+file(SHA1 "${SHADERC_LIB}" SHADERC_LIB_SHA1)
+add_compile_definitions(NEBULA_SHADERC_ID="${SHADERC_LIB_SHA1}")
+
 # ── Homebrew packages ──────────────────────────────────────────────────────
 list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew")
 find_package(glfw3   REQUIRED)

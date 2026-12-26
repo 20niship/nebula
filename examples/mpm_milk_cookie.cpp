@@ -102,7 +102,7 @@ private:
       const glm::quat q = glm::angleAxis(bladeAngle_ + float(k) * glm::half_pi<float>(), glm::vec3(0, 0, 1));
       cols.addBox({c.x, c.y, bladeZ}, {0.22f, 0.035f, 0.012f}, 0.0f, 0.4f, {0, 0, 0}, q, angVel);
     }
-    cols.addCylinder({c.x, c.y, 0.4f}, 0.03f, 0.35f, 0.0f, 0.4f, {0, 0, 0}, glm::angleAxis(glm::half_pi<float>(), glm::vec3(1, 0, 0)), angVel); // ローカルY(軸)→ワールドZ
+    cols.addCylinder({c.x, c.y, 0.4f}, 0.03f, 0.35f, 0.0f, 0.4f, {0, 0, 0}, glm::quat(1, 0, 0, 0), angVel);
     engine_.setColliders(cols);
   }
 

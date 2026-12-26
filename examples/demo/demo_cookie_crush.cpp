@@ -51,28 +51,28 @@ struct Args : public argparse::Args {
 };
 
 // 器: 半径 kR の球を底で平らに切り、赤道から上は円筒。内側が自由空間
-static constexpr float kDom = 0.16f, kC = 0.08f, kFloor = 0.02f, kR = 0.062f, kCy = kFloor + 0.7f * kR, kRim = kFloor + 0.075f;
+static constexpr float kDom = 0.16f, kC = 0.08f, kFloor = 0.02f, kR = 0.062f, kCz = kFloor + 0.7f * kR, kRim = kFloor + 0.075f;
 static constexpr float kHeadR = 0.015f, kShaftR = 0.009f, kShaftLen = 0.09f;
 
 static float bowlSdf(const glm::vec3& p) {
-  float d = p.y - kFloor;
-  if(p.y < kRim) d = std::min(d, kR - glm::length(glm::vec3(p.x - kC, std::min(p.y - kCy, 0.0f), p.z - kC)));
+  float d = p.z - kFloor;
+  if(p.z < kRim) d = std::min(d, kR - glm::length(glm::vec3(p.x - kC, p.y - kC, std::min(p.z - kCz, 0.0f))));
   return d;
 }
 
-struct Key { float t, x, y, z; };
+struct Key { float t, x, y, up; }; // 水平位置と、上げる (1) / 突く (0)
 // 乳棒を器に入れ始める時刻 [s]。参照映像 (0 s = 1:00) は 1:02 は置いてあるだけで、1:04 には乳棒が器の底まで入っている
 static constexpr float kPestleStart = 2.1f;
 // 乳棒の先端の軌道: 器の上で待つ → 降りる → 場所を変えて 5 回突く → 壁際から中央へ寄せて塊を割る
 static glm::vec3 pestleAt(float time) {
   const float lo = kFloor + kHeadR + 0.004f, hi = kFloor + 0.062f, away = kFloor + 0.13f; // away は積んだクッキーに触れない高さ
   float t = time - kPestleStart - 0.2f;
-  if(t < 0.0f) return {kC + 0.028f * glm::smoothstep(-0.2f, 0.0f, t), glm::mix(away, hi, glm::smoothstep(-0.2f, 0.0f, t)), kC};
+  if(t < 0.0f) return {kC + 0.028f * glm::smoothstep(-0.2f, 0.0f, t), kC, glm::mix(away, hi, glm::smoothstep(-0.2f, 0.0f, t))};
   static const Key keys[] = {
-    {0.0f, 0.028f, 1, 0.000f},   {0.75f, 0.028f, 0, 0.000f},  {1.0f, 0.028f, 1, 0.000f},
-    {1.25f, -0.028f, 1, 0.004f}, {1.7f, -0.028f, 0, 0.004f},  {1.95f, -0.028f, 1, 0.004f}, {2.2f, 0.000f, 1, -0.028f},
-    {2.65f, 0.000f, 0, -0.028f}, {2.9f, 0.000f, 1, -0.028f},  {3.15f, 0.000f, 1, 0.028f},  {3.6f, 0.000f, 0, 0.028f},
-    {3.85f, 0.000f, 1, 0.000f},  {4.3f, 0.000f, 0, 0.000f},
+    {0.0f, 0.028f, 0.000f, 1},   {0.75f, 0.028f, 0.000f, 0},  {1.0f, 0.028f, 0.000f, 1},
+    {1.25f, -0.028f, -0.004f, 1}, {1.7f, -0.028f, -0.004f, 0},  {1.95f, -0.028f, -0.004f, 1}, {2.2f, 0.000f, 0.028f, 1},
+    {2.65f, 0.000f, 0.028f, 0}, {2.9f, 0.000f, 0.028f, 1},  {3.15f, 0.000f, -0.028f, 1},  {3.6f, 0.000f, -0.028f, 0},
+    {3.85f, 0.000f, 0.000f, 1},  {4.3f, 0.000f, 0.000f, 0},
   };
   constexpr int n = int(sizeof(keys) / sizeof(keys[0]));
   t *= 1.25f; // 突きと仕上げを少し速めて、終わりまでに寄せる回数を確保する
@@ -81,30 +81,30 @@ static glm::vec3 pestleAt(float time) {
     const float u = t - keys[n - 1].t;
     const int k   = int(u / period);
     const float s = u / period - float(k), a = 2.399963f * float(k) + 3.14f;
-    const glm::vec2 dir(std::cos(a), std::sin(a));
+    const glm::vec2 dir(std::cos(a), -std::sin(a));
     const float outer = 0.047f, inner = 0.017f;
     const float top = kFloor + 0.066f, low = lo + 0.002f;
-    float r, y;
+    float r, z;
     if(s < 0.35f) { // 上で壁際へ移る (前の位置は中央寄り)
       const float m = glm::smoothstep(0.0f, 0.35f, s);
-      r = glm::mix(inner, outer, m), y = top;
+      r = glm::mix(inner, outer, m), z = top;
     } else if(s < 0.55f) { // 差し込む
-      r = outer, y = glm::mix(top, low, glm::smoothstep(0.35f, 0.55f, s));
+      r = outer, z = glm::mix(top, low, glm::smoothstep(0.35f, 0.55f, s));
     } else if(s < 0.85f) { // 中央へ寄せる
-      r = glm::mix(outer, inner, glm::smoothstep(0.55f, 0.85f, s)), y = low;
+      r = glm::mix(outer, inner, glm::smoothstep(0.55f, 0.85f, s)), z = low;
     } else {
-      r = inner, y = glm::mix(low, top, glm::smoothstep(0.85f, 1.0f, s));
+      r = inner, z = glm::mix(low, top, glm::smoothstep(0.85f, 1.0f, s));
     }
-    return {kC + r * dir.x, y, kC + r * dir.y};
+    return {kC + r * dir.x, kC + r * dir.y, z};
   }
   int i = 0;
   while(t > keys[i + 1].t) i++;
   const Key &a = keys[i], &b = keys[i + 1];
   const float s = glm::smoothstep(0.0f, 1.0f, (t - a.t) / (b.t - a.t));
-  return {kC + glm::mix(a.x, b.x, s), glm::mix(a.y > 0.5f ? hi : lo, b.y > 0.5f ? hi : lo, s), kC + glm::mix(a.z, b.z, s)};
+  return {kC + glm::mix(a.x, b.x, s), kC + glm::mix(a.y, b.y, s), glm::mix(a.up > 0.5f ? hi : lo, b.up > 0.5f ? hi : lo, s)};
 }
 // 軸は手で握るように傾け、先端の位置に合わせて少し振れる
-static glm::vec3 pestleAxis(const glm::vec3& head) { return glm::normalize(glm::vec3(0.45f + 4.0f * (head.x - kC), 1.0f, 0.15f + 4.0f * (head.z - kC))); }
+static glm::vec3 pestleAxis(const glm::vec3& head) { return glm::normalize(glm::vec3(0.45f + 4.0f * (head.x - kC), -0.15f + 4.0f * (head.y - kC), 1.0f)); }
 
 static float asFloat(uint32_t u) {
   float f;
@@ -114,10 +114,10 @@ static float asFloat(uint32_t u) {
 
 struct Cookie { glm::vec3 c, normal; }; // 中心 (器の底の中央から) と面の向き
 static const Cookie kCookies[] = {      // 参照と同じく、器の中で斜めに立てかかった並び
-  {{-0.027f, 0.025f, -0.004f}, {0.80f, 0.50f, 0.30f}},
-  {{-0.009f, 0.025f, -0.006f}, {0.78f, 0.55f, 0.30f}},
-  {{0.0095f, 0.025f, 0.002f}, {0.72f, 0.58f, 0.40f}},
-  {{0.039f, 0.036f, 0.004f}, {-0.66f, 0.52f, 0.54f}},
+  {{-0.027f, 0.004f, 0.025f}, {0.80f, -0.30f, 0.50f}},
+  {{-0.009f, 0.006f, 0.025f}, {0.78f, -0.30f, 0.55f}},
+  {{0.0095f, -0.002f, 0.025f}, {0.72f, -0.40f, 0.58f}},
+  {{0.039f, -0.004f, 0.036f}, {-0.66f, -0.54f, 0.52f}},
 };
 static constexpr float kRc = 0.0225f, kTB = 0.0045f, kTC = 0.003f, kH = 2.0f * kTB + kTC;
 
@@ -140,16 +140,16 @@ static void runRigid(const Args& a) {
   struct CookieData { glm::quat q; glm::vec3 o; std::vector<Sample> samples; std::vector<glm::vec3> chips; };
   std::vector<CookieData> data;
   uint32_t cells = 0, grains = 0;
-  auto rimAt = [](const glm::vec3& l, bool cream) { return cream ? kRc * 0.9f : kRc * (1.0f + 0.025f * std::cos(28.0f * std::atan2(l.z, l.x))); };
+  auto rimAt = [](const glm::vec3& l, bool cream) { return cream ? kRc * 0.9f : kRc * (1.0f + 0.025f * std::cos(28.0f * std::atan2(l.y, l.x))); };
 
   for(size_t ci = 0; ci < std::size(kCookies); ci++) {
     CookieData c;
-    c.q = glm::rotation(glm::vec3(0, 1, 0), glm::normalize(kCookies[ci].normal));
-    c.o = glm::vec3(kC, kFloor, kC) + kCookies[ci].c;
+    c.q = glm::rotation(glm::vec3(0, 0, 1), glm::normalize(kCookies[ci].normal));
+    c.o = glm::vec3(kC, kC, kFloor) + kCookies[ci].c;
     std::fprintf(def, "cookie %zu %f %f %f %f %f %f %f\n", ci, c.q.w, c.q.x, c.q.y, c.q.z, c.o.x, c.o.y, c.o.z);
     while(c.chips.size() < 26) {
-      const glm::vec3 p((2 * U(rng) - 1) * kRc, (U(rng) - 0.5f) * kH, (2 * U(rng) - 1) * kRc);
-      if(std::hypot(p.x, p.z) < kRc) c.chips.push_back(p), std::fprintf(def, "chip %zu %f %f %f\n", ci, p.x, p.y, p.z);
+      const glm::vec3 p((2 * U(rng) - 1) * kRc, (2 * U(rng) - 1) * kRc, (U(rng) - 0.5f) * kH);
+      if(std::hypot(p.x, p.y) < kRc) c.chips.push_back(p), std::fprintf(def, "chip %zu %f %f %f\n", ci, p.x, p.y, p.z);
     }
     // ビスケット 2 枚のボロノイ分割。母点の高さもずらすので、割れ面は少し傾く
     std::vector<glm::vec3> seeds[2];
@@ -160,28 +160,28 @@ static void runRigid(const Args& a) {
       std::normal_distribution<float> N(0.0f, 0.7f);
       std::vector<float> gap;
       for(int tries = 0; int(seeds[layer].size()) < nSeeds && tries < 20000; tries++) {
-        const glm::vec3 p((2 * U(rng) - 1) * kRc, mid + (U(rng) - 0.5f) * kTB, (2 * U(rng) - 1) * kRc);
+        const glm::vec3 p((2 * U(rng) - 1) * kRc, (2 * U(rng) - 1) * kRc, mid + (U(rng) - 0.5f) * kTB);
         const float g = a.sizevar > 0.0f ? a.chunk * std::clamp(std::exp(a.sizevar / 0.7f * N(rng)), 0.35f, 2.2f) : 0.0f;
-        bool ok = std::hypot(p.x, p.z) < kRc;
-        for(size_t i = 0; i < seeds[layer].size(); i++) ok = ok && std::hypot(p.x - seeds[layer][i].x, p.z - seeds[layer][i].z) > (a.sizevar > 0.0f ? 0.45f * (g + gap[i]) : 0.6f * a.chunk);
+        bool ok = std::hypot(p.x, p.y) < kRc;
+        for(size_t i = 0; i < seeds[layer].size(); i++) ok = ok && std::hypot(p.x - seeds[layer][i].x, p.y - seeds[layer][i].y) > (a.sizevar > 0.0f ? 0.45f * (g + gap[i]) : 0.6f * a.chunk);
         if(ok) seeds[layer].push_back(p), gap.push_back(g);
       }
     }
     // 接触用の球 (間隔 dem)。クリームは下のビスケットの欠片に付いたままにする
     struct Ball { glm::vec3 l; int layer, cell; bool edge; };
     std::vector<Ball> balls;
-    const int ny = int(std::round(kH / hs)), nx = int(std::ceil(kRc * 1.03f / hs));
-    for(int iy = 0; iy < ny; iy++)
-      for(int iz = -nx; iz < nx; iz++)
+    const int nz = int(std::round(kH / hs)), nx = int(std::ceil(kRc * 1.03f / hs));
+    for(int iz = 0; iz < nz; iz++)
+      for(int iy = -nx; iy < nx; iy++)
         for(int ix = -nx; ix < nx; ix++) {
-          const glm::vec3 l((ix + 0.5f) * hs, -0.5f * kH + (iy + 0.5f) * kH / ny, (iz + 0.5f) * hs);
-          const bool cream = std::fabs(l.y) < 0.5f * kTC;
-          if(std::hypot(l.x, l.z) > rimAt(l, cream) - 0.3f * hs) continue;
-          const int layer = l.y > 0.5f * kTC ? 1 : 0;
+          const glm::vec3 l((ix + 0.5f) * hs, (iy + 0.5f) * hs, -0.5f * kH + (iz + 0.5f) * kH / nz);
+          const bool cream = std::fabs(l.z) < 0.5f * kTC;
+          if(std::hypot(l.x, l.y) > rimAt(l, cream) - 0.3f * hs) continue;
+          const int layer = l.z > 0.5f * kTC ? 1 : 0;
           float d1 = 1e9f, d2 = 1e9f;
           int i1 = 0;
           for(size_t i = 0; i < seeds[layer].size(); i++) {
-            const glm::vec3 p = cream ? glm::vec3(seeds[layer][i].x, l.y, seeds[layer][i].z) : seeds[layer][i];
+            const glm::vec3 p = cream ? glm::vec3(seeds[layer][i].x, seeds[layer][i].y, l.z) : seeds[layer][i];
             const float d     = glm::distance(l, p);
             if(d < d1) { d2 = d1; d1 = d; i1 = int(i); }
             else if(d < d2) d2 = d;
@@ -306,12 +306,12 @@ static void runRigid(const Args& a) {
   std::vector<glm::vec3> out;
   std::vector<uint32_t> mat, piece, body;
   for(const auto& c : data) {
-    for(float ly = -0.5f * kH + 0.5f * sp; ly < 0.5f * kH; ly += sp)
-      for(float lz = -kRc * 1.03f; lz < kRc * 1.03f; lz += sp)
+    for(float lz = -0.5f * kH + 0.5f * sp; lz < 0.5f * kH; lz += sp)
+      for(float ly = -kRc * 1.03f; ly < kRc * 1.03f; ly += sp)
         for(float lx = -kRc * 1.03f; lx < kRc * 1.03f; lx += sp) {
           const glm::vec3 l(lx, ly, lz);
-          const bool cream = std::fabs(ly) < 0.5f * kTC;
-          if(std::hypot(lx, lz) > rimAt(l, cream)) continue;
+          const bool cream = std::fabs(lz) < 0.5f * kTC;
+          if(std::hypot(lx, ly) > rimAt(l, cream)) continue;
           const Sample* best = nullptr;
           float bd           = 1e9f;
           for(const auto& sm : c.samples) {
@@ -389,27 +389,27 @@ int main(int argc, char* argv[]) {
     const float Rc = kRc, tC = kTC, H = kH;
     float minSdf = 1.0f;
     for(const auto& ck : kCookies) {
-      const glm::quat q = glm::rotation(glm::vec3(0, 1, 0), glm::normalize(ck.normal));
-      const glm::vec3 o = glm::vec3(kC, kFloor, kC) + ck.c;
+      const glm::quat q = glm::rotation(glm::vec3(0, 0, 1), glm::normalize(ck.normal));
+      const glm::vec3 o = glm::vec3(kC, kC, kFloor) + ck.c;
       std::vector<glm::vec3> seeds; // ボロノイの粒
       const int nSeeds = int(3.1416f * Rc * Rc * H / (a.grain * a.grain * a.grain)) + 1;
       while(int(seeds.size()) < nSeeds) {
-        const glm::vec3 s((2 * U(rng) - 1) * Rc, (U(rng) - 0.5f) * H, (2 * U(rng) - 1) * Rc);
-        if(std::hypot(s.x, s.z) < Rc) seeds.push_back(s);
+        const glm::vec3 s((2 * U(rng) - 1) * Rc, (2 * U(rng) - 1) * Rc, (U(rng) - 0.5f) * H);
+        if(std::hypot(s.x, s.y) < Rc) seeds.push_back(s);
       }
       std::vector<glm::vec3> chips; // チョコ片 (色だけ)
       while(chips.size() < 26) {
-        const glm::vec3 s((2 * U(rng) - 1) * Rc, (U(rng) - 0.5f) * H, (2 * U(rng) - 1) * Rc);
-        if(std::hypot(s.x, s.z) < Rc) chips.push_back(s);
+        const glm::vec3 s((2 * U(rng) - 1) * Rc, (2 * U(rng) - 1) * Rc, (U(rng) - 0.5f) * H);
+        if(std::hypot(s.x, s.y) < Rc) chips.push_back(s);
       }
-      for(float ly = -0.5f * H + 0.5f * sp; ly < 0.5f * H; ly += sp)
-        for(float lz = -Rc * 1.05f; lz < Rc * 1.05f; lz += sp)
+      for(float lz = -0.5f * H + 0.5f * sp; lz < 0.5f * H; lz += sp)
+        for(float ly = -Rc * 1.05f; ly < Rc * 1.05f; ly += sp)
           for(float lx = -Rc * 1.05f; lx < Rc * 1.05f; lx += sp) {
-            const bool isCream = std::fabs(ly) < 0.5f * tC;
-            const float th = std::atan2(lz, lx);
+            const bool isCream = std::fabs(lz) < 0.5f * tC;
+            const float th = std::atan2(ly, lx);
             const float rim = isCream ? Rc * 0.9f : Rc * (1.0f + 0.025f * std::cos(28.0f * th)); // ビスケットは波形の縁
-            if(std::hypot(lx, lz) > rim) continue;
-            const glm::vec3 l(lx + (U(rng) - 0.5f) * 0.5f * sp, ly, lz + (U(rng) - 0.5f) * 0.5f * sp);
+            if(std::hypot(lx, ly) > rim) continue;
+            const glm::vec3 l(lx + (U(rng) - 0.5f) * 0.5f * sp, ly + (U(rng) - 0.5f) * 0.5f * sp, lz);
             float d1 = 1e9f, d2 = 1e9f;
             size_t i1 = 0;
             for(size_t i = 0; i < seeds.size(); i++) {
@@ -423,7 +423,7 @@ int main(int argc, char* argv[]) {
             pos.emplace_back(w, Vp);
             vel.emplace_back(0.0f, 0.0f, 0.0f, asFloat(id));
             // 焼きむら: なめらかな波の重ね合わせ (0..160) と粒ごとのざらつき。チョコ片は 255
-            const float wave = std::sin(310.0f * l.x + 1.7f) * std::sin(270.0f * l.z) + std::sin(590.0f * (l.x + l.z)) * std::sin(430.0f * (l.x - l.z) + 700.0f * l.y);
+            const float wave = std::sin(310.0f * l.x + 1.7f) * std::sin(270.0f * l.y) + std::sin(590.0f * (l.x + l.y)) * std::sin(430.0f * (l.x - l.y) + 700.0f * l.z);
             bool chip = false;
             for(const auto& s : chips) chip = chip || glm::distance(l, s) < 0.0021f;
             shade.push_back(chip ? 255 : uint8_t(std::clamp(70.0f + 35.0f * wave + 50.0f * (U(rng) - 0.5f), 0.0f, 160.0f)));
@@ -446,7 +446,7 @@ int main(int argc, char* argv[]) {
     e.setFixedPointScale(2e7f * 0.13f / (rho * Vp)); // 固定小数点の丸めを避けるため粒子質量から決める
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
     e.numSubsteps = sub;
-    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
     e.setMaterials(mats);
 
     LocalMeshSDF grid;

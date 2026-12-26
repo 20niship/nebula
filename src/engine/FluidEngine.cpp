@@ -1,3 +1,4 @@
+#include <glm/gtc/packing.hpp>
 #include "FluidEngine.h"
 #include "BoundaryParticles.h"
 #include "../core/Profiling.h"
@@ -36,11 +37,11 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   pc_.scorrK           = 0.001f;  // 人工圧力 k (式13; 0=無効)
   pc_.vorticityEpsilon = 0.1f;    // 渦度閉じ込め ε (式16)
   pc_.linearDamping    = 0.02f;   // 速度減衰 [1/s]。元のハードコード値
-  pc_.smokeRiseAccel   = 8.0f;    // 煙の浮力加速度 [m/s²] (typeFlag==4)
   pc_.smokeDamping     = 0.5f;    // 煙の速度減衰係数 [1/s] (typeFlag==4)
   pc_.restitution      = 0.1f;    // ※PBF流体では未使用（衝突は位置投影のみ）
   pc_.friction         = 0.05f;   // ※PBF流体では未使用
 
+  if(cfg_.maxNeighbors == 0 || cfg_.maxNeighbors > 255) throw std::invalid_argument("FluidConfig::maxNeighbors must be in 1..255");
   initEngineBase(device, allocator, descriptorPool, cmdPool, queue);
 
   const uint32_t N_GROUPS = (cfg_.totalCells() + 255u) / 256u;
@@ -73,7 +74,7 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   pc_.absorberBufIdx = attrBuf_.addAttribute("absorbers", sizeof(float), MAX_ABSORBERS * 8u);
 
   // foamParams は maxDiffuseParticles==0 でも常に確保し setFoamParams() を常時安全に呼べるようにする
-  pc_.foamParamsIdx = attrBuf_.addAttribute("foamParams", sizeof(float), 16u);
+  pc_.foamParamsIdx = attrBuf_.addAttribute("foamParams", sizeof(float), sizeof(FoamParams) / sizeof(float));
   if(cfg_.maxDiffuseParticles > 0) {
     pc_.foamPosIdx  = attrBuf_.addAttribute("foamPos", vec4ElemSize, cfg_.maxDiffuseParticles);    // foamPos.w=残り寿命(既存)
     pc_.foamVelIdx  = attrBuf_.addAttribute("foamVel", vec4ElemSize, cfg_.maxDiffuseParticles);    // foamVel.w=初期寿命(既存)
@@ -109,7 +110,6 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   extraForceDefines_.emplace_back("LIMIT_VEL", cfg_.limitVel ? "1" : "0");
   extraForceDefines_.emplace_back("LIMIT_VEL_CFL", std::to_string(cfg_.limitVelCfl));
 
-  if(cfg_.maxNeighbors == 0 || cfg_.maxNeighbors > 255) throw std::invalid_argument("FluidConfig::maxNeighbors must be in 1..255");
   initForces();
 
   // Morton 定数はドメインごとに異なるため静的 SPV に焼けず、実行時コンパイルで #define 注入する。
@@ -187,6 +187,7 @@ void FluidEngine::loadBoundary(const std::string& objPath, float spacing, float 
   std::vector<uint32_t> flags(n, 3u);
   attrBuf_.upload("typeFlag", flags.data(), sizeof(uint32_t) * n, cmdPool_, queue_);
 
+  releaseBoundarySlots_(n, nBoundary);
   nBoundary         = n;
   boundaryTriVerts_ = std::move(mesh.triVerts);
 }
@@ -207,12 +208,20 @@ void FluidEngine::loadBoundaryParticles(const std::vector<glm::vec4>& pts) {
   std::vector<uint32_t> flags(n, 3u);
   attrBuf_.upload("typeFlag", flags.data(), sizeof(uint32_t) * n, cmdPool_, queue_);
 
+  releaseBoundarySlots_(n, nBoundary);
   nBoundary = n;
 }
 
 void FluidEngine::clearBoundary() {
+  releaseBoundarySlots_(0, nBoundary);
   nBoundary = 0;
   boundaryTriVerts_.clear();
+}
+
+void FluidEngine::releaseBoundarySlots_(uint32_t first, uint32_t last) {
+  if(last <= first || device_ == VK_NULL_HANDLE) return;
+  const std::vector<uint32_t> unused(last - first, 6u); // TYPE_FLAG_UNUSED
+  attrBuf_.uploadAt("typeFlag", unused.data(), unused.size() * sizeof(uint32_t), VkDeviceSize(first) * sizeof(uint32_t), cmdPool_, queue_);
 }
 
 // ── 吸収ポート登録 ────────────────────────────────────────────────────────────
@@ -228,7 +237,7 @@ void FluidEngine::setAbsorbers(const std::vector<AbsorberDesc>& absorbers) {
 // ── 泡パラメータ登録 (issue #47) ───────────────────────────────────────────────
 
 void FluidEngine::setFoamParams(const FoamParams& params) {
-  static_assert(sizeof(FoamParams) == 16 * sizeof(float), "FoamParams must be 16 floats");
+  static_assert(sizeof(FoamParams) == 18 * sizeof(float), "FoamParams must be 18 floats");
   attrBuf_.upload("foamParams", &params, sizeof(FoamParams), cmdPool_, queue_);
 }
 
@@ -309,11 +318,13 @@ void FluidEngine::emitFromEmitters(float dt) {
       absIdx[j]          = cfg_.max_boundary + dst[j];
     }
 
+    attrBuf_.beginBatch(); // 5 本の転送を 1 回の submit・1 回の待機にまとめる
     attrBuf_.uploadVec4Scattered("P", pos, absIdx, cmdPool_, queue_, cfg_.halfVec4);
     attrBuf_.uploadVec4Scattered("predP", pos, absIdx, cmdPool_, queue_, cfg_.halfVec4);
     attrBuf_.uploadVec4Scattered("v", vel, absIdx, cmdPool_, queue_, cfg_.halfVec4 || cfg_.halfVec4Vel);
     attrBuf_.uploadScattered("typeFlag", flags.data(), sizeof(uint32_t), absIdx, cmdPool_, queue_);
     attrBuf_.uploadScattered("emitterIdx", eidx.data(), sizeof(uint32_t), absIdx, cmdPool_, queue_);
+    attrBuf_.endBatch(cmdPool_, queue_);
 
     for(int j = 0; j < nNew; ++j) {
       const uint32_t s = dst[j];
@@ -404,6 +415,13 @@ void FluidEngine::cleanup() {
   kFoamAdvect_.cleanup();
   kLifetime_.cleanup();
   cleanupEngineBase();
+  nBoundary = nFluid_ = 0;
+  boundaryTriVerts_.clear();
+  freeSlots_.clear();
+  slotAlive_.clear();
+  slotDeath_.clear();
+  simTime_ = 0.0f;
+  device_  = VK_NULL_HANDLE;
 }
 
 // ── TC8: kinematic 境界粒子 staging ────────────────────────────────────────────
@@ -432,18 +450,32 @@ void FluidEngine::recordKinematicBoundaryUpdate(VkCommandBuffer cmd, uint32_t fr
   if(kinStagingMaxCount_ == 0 || count == 0) return;
   uint32_t fi = frameIndex % MAX_CONCURRENT_FRAMES;
 
-  // positions → staging 前半, velocities → staging 後半
-  VkDeviceSize posBytes = count * sizeof(glm::vec4);
-  memcpy(kinStagingMapped_[fi], positions, posBytes);
-  memcpy(static_cast<char*>(kinStagingMapped_[fi]) + posBytes, velocities, posBytes);
-  vmaFlushAllocation(allocator_, kinStagingAlloc_[fi], 0, posBytes * 2);
-
-  VkDeviceSize dstByteOff = boundaryOffset * sizeof(glm::vec4);
+  // positions → staging 前半, velocities → staging 後半。halfVec4 / halfVec4Vel のバッファへは packHalf2x16 の 8 byte で詰める
+  const bool halfPos       = cfg_.halfVec4;
+  const bool halfVel       = cfg_.halfVec4 || cfg_.halfVec4Vel;
+  const VkDeviceSize posEl = halfPos ? sizeof(uint32_t) * 2 : sizeof(glm::vec4);
+  const VkDeviceSize velEl = halfVel ? sizeof(uint32_t) * 2 : sizeof(glm::vec4);
+  char* staging            = static_cast<char*>(kinStagingMapped_[fi]);
+  auto pack                = [](char* dst, const glm::vec4* src, uint32_t n, bool half) {
+    if(!half) {
+      memcpy(dst, src, n * sizeof(glm::vec4));
+      return;
+    }
+    for(uint32_t i = 0; i < n; i++) {
+      const uint32_t w[2] = {glm::packHalf2x16(glm::vec2(src[i].x, src[i].y)), glm::packHalf2x16(glm::vec2(src[i].z, src[i].w))};
+      memcpy(dst + i * sizeof(w), w, sizeof(w));
+    }
+  };
+  const VkDeviceSize posBytes = count * posEl;
+  const VkDeviceSize velBytes = count * velEl;
+  pack(staging, positions, count, halfPos);
+  pack(staging + posBytes, velocities, count, halfVel);
+  vmaFlushAllocation(allocator_, kinStagingAlloc_[fi], 0, posBytes + velBytes);
 
   // P バッファへコピー
   VkBufferCopy cpPos{};
   cpPos.srcOffset = 0;
-  cpPos.dstOffset = dstByteOff;
+  cpPos.dstOffset = boundaryOffset * posEl;
   cpPos.size      = posBytes;
   vkCmdCopyBuffer(cmd, kinStagingBuf_[fi], attrBuf_.getBuffer("P"), 1, &cpPos);
 
@@ -453,8 +485,8 @@ void FluidEngine::recordKinematicBoundaryUpdate(VkCommandBuffer cmd, uint32_t fr
   // v バッファへコピー（XSPH が velIdx を読む）
   VkBufferCopy cpVel{};
   cpVel.srcOffset = posBytes;
-  cpVel.dstOffset = dstByteOff;
-  cpVel.size      = posBytes;
+  cpVel.dstOffset = boundaryOffset * velEl;
+  cpVel.size      = velBytes;
   vkCmdCopyBuffer(cmd, kinStagingBuf_[fi], attrBuf_.getBuffer("v"), 1, &cpVel);
 
   // compute シェーダーが読む前に TRANSFER_WRITE → SHADER_READ バリア
@@ -520,7 +552,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
 
   auto ds = attrBuf_.descriptorSet;
 
-  uploadForces(dt);
+  uploadForces(cmd, dt);
   beginStamps(cmd);
 
   float subDt     = dt / float(std::max(1, numSubsteps));
@@ -598,16 +630,20 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     computeBarrier(cmd);
 
     // ④ PBF 不圧縮ソルバー × pbfIterations
+    // 近傍走査の dispatch 数。1 次元の上限 (Vulkan の保証値 65535) を超えるぶんは y 方向に積む
+    const uint32_t scanGroups = (nBoundary + nFluid_ + kScanWG - 1) / kScanWG;
+    const uint32_t scanY      = (scanGroups + 65534u) / 65535u;
+    const uint32_t scanX      = scanY == 0u ? 0u : (scanGroups + scanY - 1u) / scanY;
     for(int iter = 0; iter < pbfIterations; ++iter) {
       {
         ZoneScopedN("PbfDensity");
         // 初回のみ27セル走査してnbrListを作り、2回目以降はそのリストを再利用する。dispatchはソート済みスロット順(有効スロット総数)
-        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (nBoundary + nFluid_ + kScanWG - 1) / kScanWG); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
+        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
       }
       computeBarrier(cmd);
       {
         ZoneScopedN("PbfDeltaP");
-        kPbfDeltaP_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (nBoundary + nFluid_ + kScanWG - 1) / kScanWG); stamp(cmd, "PbfDeltaP");
+        kPbfDeltaP_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY); stamp(cmd, "PbfDeltaP");
       }
       computeBarrier(cmd);
     }
@@ -636,7 +672,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     // ⑧ XSPH 粘性 (1 回のみ; 境界粒子は typeFlag チェックで除外)
     {
       ZoneScopedN("PbfViscosity");
-      if(viscosityC > 0.0f) kPbfViscosity_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (nBoundary + nFluid_ + kScanWG - 1) / kScanWG), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
+      if(viscosityC > 0.0f) kPbfViscosity_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
     }
 
     // ⑨ 吸収パス（pc.absorberCount==0 のとき完全スキップ）

@@ -1,6 +1,7 @@
 #pragma once
 #include <glm/glm.hpp>
 
+// 座標系は Z-up (z が高さ、z=0 が地面)。
 // PyroEngine の拡張機能 (爆発・火災・粉塵向け)。enabled=false (既定) なら PyroEngine の挙動・速度は一切変わらない。
 // 温度は「環境温度からの超過分 [K]」、密度は煤/粉塵の濃度、燃料は化学量論比 1 を基準にした質量分率。
 
@@ -54,8 +55,8 @@ struct PyroFx {
   float windShear = 0.0f; // この高さで全風速になる (0 で高さ依存なし)
 
   // ── 旋回 (火災旋風) ──
-  glm::vec3 swirlCenter{0.0f};
-  float swirl       = 0.0f; // 接線速度 [m/s] (0 で無効)
+  glm::vec3 swirlCenter{0.0f}; // 鉛直軸 (+Z) の位置 (z は未使用)
+  float swirl       = 0.0f; // 接線速度 [m/s] (0 で無効)。正 = +Z まわりの右ねじ (上から見て反時計回り)
   float swirlRadius = 1.0f; // コア半径 [m]
   float swirlHeight = 10.0f;
   float swirlInflow = 0.0f; // 流入速度 [m/s]
@@ -70,7 +71,7 @@ struct PyroFx {
   float spongeRate = 3.0f; // [1/s]
 
   // ── 安定成層 (キノコ雲の傘が圏界面で水平に広がる)。stratLapse=0 (既定) で無効 ──
-  // 温度は環境の温位からの偏差とみなし、stratHeight より上では上昇 1m あたり stratLapse [K] だけ冷たくなる (dT'/dt = -w dθ/dy)。
+  // 温度は環境の温位からの偏差とみなし、stratHeight より上では上昇 1m あたり stratLapse [K] だけ冷たくなる (dT'/dt = -w dθ/dz)。
   // ── 細部の強化 (どれも既定は無効) ──
   int upres        = 1;    // 2: 密度・温度・炎を 2 倍解像度で移流する (描画・出力用。init() の前に設定する)
   int upresEvery   = 1;    // step() 何回 (サブステップ込み) ごとに高解像度場を進めるか。出力の間隔に合わせると速い
@@ -91,7 +92,7 @@ struct PyroSource {
   int shape    = Sphere;
   bool set     = false; // true: 値を max で上書き (瞬間バースト)。false: 毎秒の供給量
   glm::vec3 center{0.0f};
-  glm::vec3 size{1.0f}; // Sphere: x=半径 / Box: 半寸法 / Cylinder: x=半径,y=半高 / Ring: x=大半径,y=半高,z=管の半径 / Ellipsoid: 各半径
+  glm::vec3 size{1.0f}; // Sphere: x=半径 / Box: 半寸法 / Cylinder: x=半径,z=半高 (y は未使用) / Ring: x=大半径,y=管の半径,z=半高 / Ellipsoid: 各半径
   float density = 0.0f, temperature = 0.0f, fuel = 0.0f;
   float expansion = 0.0f; // 発散源 [1/s] (爆風の膨張。set でも供給でも毎ステップそのまま加算)
   glm::vec3 velocity{0.0f};

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <doctest/doctest.h>
 #include <glm/glm.hpp>
+#include <glm/gtc/packing.hpp>
 #include <string>
 #include <vector>
 
@@ -733,4 +734,90 @@ TEST_CASE("PBF Fluid - LIMIT_VEL prevents fast particles from tunneling through 
   const uint32_t leaked = runWallImpact(false, 12.0f, maxX);
   MESSAGE("limitVel=0 speed=12 leaked=", leaked, " maxX=", maxX);
   CHECK(leaked > 0u);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// GravityForce は vec3 の加速度で任意の向きを指定できる
+// ═══════════════════════════════════════════════════════════════════════════
+TEST_CASE("Force - GravityForce accepts an acceleration vector") {
+  const glm::vec3 a(1.5f, -2.0f, -9.8f);
+  auto g = GravityForce::FromAcceleration(a);
+  CHECK(g->acceleration() == a);
+  const ForceGPU p = g->pack();
+  CHECK(p.data[0] * p.data[3] == a.x);
+  CHECK(p.data[1] * p.data[3] == a.y);
+  CHECK(p.data[2] * p.data[3] == a.z);
+}
+
+// clearBoundary / 少ない境界への読み直しで、使わなくなったスロットが境界 (typeFlag=3) のまま残らないこと
+TEST_CASE("TC: unused boundary slots are released") {
+  HeadlessCtx ctx;
+  ctx.init();
+
+  FluidConfig cfg;
+  cfg.particleRadius = (10.0f / 4.0f) / 2.0f;
+  cfg.domainSize     = glm::vec3(10.0f);
+  cfg.cellSize       = 10.0f / 4.0f;
+  cfg.max_boundary   = 8;
+
+  FluidEngine engine;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS, cfg);
+  auto flags = [&] {
+    std::vector<uint32_t> f(cfg.max_boundary);
+    ctx.readBuffer(engine.getTypeFlagBuffer(), 0, f.data(), f.size() * sizeof(uint32_t));
+    return f;
+  };
+  engine.loadBoundaryParticles(std::vector<glm::vec4>(8, glm::vec4(1.0f)));
+  engine.loadBoundaryParticles(std::vector<glm::vec4>(3, glm::vec4(1.0f)));
+  CHECK(flags() == std::vector<uint32_t>{3, 3, 3, 6, 6, 6, 6, 6});
+  engine.clearBoundary();
+  CHECK(flags() == std::vector<uint32_t>(8, 6u));
+
+  engine.cleanup();
+  ctx.cleanup();
+}
+
+// halfVec4Vel のとき速度バッファは 8 byte/粒子。kinematic 更新も half で詰めること
+TEST_CASE("TC: kinematic boundary update respects half precision buffers") {
+  for(const bool halfPos : {false, true}) {
+    HeadlessCtx ctx;
+    ctx.init();
+
+    FluidConfig cfg;
+    cfg.particleRadius = (10.0f / 4.0f) / 2.0f;
+    cfg.domainSize     = glm::vec3(10.0f);
+    cfg.cellSize       = 10.0f / 4.0f;
+    cfg.max_boundary   = 4;
+    cfg.halfVec4       = halfPos;
+    cfg.halfVec4Vel    = true;
+
+    FluidEngine engine;
+    engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS, cfg);
+    engine.loadBoundaryParticles(std::vector<glm::vec4>(4, glm::vec4(1.0f)));
+    engine.initKinematicBoundaryStaging(4);
+
+    const std::vector<glm::vec4> pos{{2.0f, 3.0f, 4.0f, 0.0f}, {5.0f, 6.0f, 7.0f, 0.0f}};
+    const std::vector<glm::vec4> vel{{0.5f, 1.5f, -2.5f, -1.0f}, {4.0f, -8.0f, 0.25f, -1.0f}};
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.recordKinematicBoundaryUpdate(cmd, 0, 1, 2, pos.data(), vel.data());
+    ctx.submitCmd(cmd);
+
+    const VkDeviceSize stride = 2 * sizeof(uint32_t);
+    for(uint32_t i = 0; i < 2; i++) {
+      uint32_t w[2];
+      ctx.readBuffer(engine.getLifeBuffer(), (i + 1) * stride, w, sizeof(w));
+      const glm::vec2 xy = glm::unpackHalf2x16(w[0]), zw = glm::unpackHalf2x16(w[1]);
+      CHECK(glm::vec4(xy, zw) == vel[i]);
+      if(halfPos) {
+        ctx.readBuffer(engine.getPositionBuffer(), (i + 1) * stride, w, sizeof(w));
+        CHECK(glm::unpackHalf2x16(w[0]) == glm::vec2(pos[i]));
+      } else {
+        glm::vec4 p{};
+        ctx.readBuffer(engine.getPositionBuffer(), (i + 1) * sizeof(glm::vec4), &p, sizeof(p));
+        CHECK(p == pos[i]);
+      }
+    }
+    engine.cleanup();
+    ctx.cleanup();
+  }
 }

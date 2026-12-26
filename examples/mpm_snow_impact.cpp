@@ -88,14 +88,14 @@ private:
   void rebuildColliders() {
     const glm::vec3 ws = engine_.domainSize;
     ColliderSet cols;
-    cols.addPlane({0.0f, 0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}, 0.1f, 0.5f);
+    cols.addPlane({0.0f, 0.0f, 0.5f}, {0.0f, 0.0f, 1.0f}, 0.1f, 0.5f);
     glm::vec3 vel = boxMoving_ ? glm::vec3(-boxSpeed_, 0.0f, 0.0f) : glm::vec3(0.0f);
-    glm::vec3 pos(boxPosX_, 1.5f * boxScale_, ws.z * 0.5f);
+    glm::vec3 pos(boxPosX_, ws.y * 0.5f, 1.5f * boxScale_);
     if(meshSdfIdx_ != 0) {
-      glm::vec3 angVel = boxMoving_ ? glm::vec3(0.0f, 0.0f, spinRate_) : glm::vec3(0.0f);
+      glm::vec3 angVel = boxMoving_ ? glm::vec3(0.0f, -spinRate_, 0.0f) : glm::vec3(0.0f);
       cols.addMeshSDF(meshSdfIdx_, meshSdfGrid_, pos, meshRot_, vel, angVel, 0.1f, 0.6f);
     } else {
-      cols.addBox(pos, {0.5f * boxScale_, 1.5f * boxScale_, ws.z * 0.3f * boxScale_}, 0.1f, 0.6f, vel);
+      cols.addBox(pos, {0.5f * boxScale_, ws.y * 0.3f * boxScale_, 1.5f * boxScale_}, 0.1f, 0.6f, vel);
     }
     engine_.setColliders(cols);
   }
@@ -107,7 +107,7 @@ private:
     const float minDomain = std::min({d.x, d.y, d.z});
     const float sp        = minDomain * 0.40f / side;
     auto seed                = std::make_shared<AABBEmitter>();
-    seed->center             = glm::vec3(d.x * 0.5f, d.y * 0.70f, d.z * 0.5f);
+    seed->center             = glm::vec3(d.x * 0.5f, d.y * 0.5f, d.z * 0.70f);
     seed->size               = glm::vec3(sp * (side - 1.0f));
     seed->particleType       = materialId;
     seed->particles_per_step = int(count);
@@ -121,7 +121,7 @@ private:
 
     engine_.init(base_.ctx.device, base_.ctx.allocator, base_.descriptorPool, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue, SHADER_DIR_STR);
     engine_.numSubsteps = substeps;
-    gravity_            = GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f); // Y-up
+    gravity_            = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f); // Z-up
     engine_.addForce(gravity_);
     engine_.flip_ratio = -1.0f; // APIC
 
@@ -230,7 +230,7 @@ private:
     // 箱の位置を更新してからコライダーを再アップロード (compute より前)
     if(boxMoving_) {
       boxPosX_ -= boxSpeed_ * dt_;
-      if(spinRate_ != 0.0f) meshRot_ = glm::angleAxis(spinRate_ * dt_, glm::vec3(0.0f, 0.0f, 1.0f)) * meshRot_;
+      if(spinRate_ != 0.0f) meshRot_ = glm::angleAxis(-spinRate_ * dt_, glm::vec3(0.0f, 1.0f, 0.0f)) * meshRot_;
       if(boxPosX_ - 0.5f * boxScale_ < 0.5f) boxMoving_ = false;
       rebuildColliders();
     }

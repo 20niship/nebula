@@ -68,7 +68,11 @@ inline glm::vec3 closestPtOnTriangle(glm::vec3 p, glm::vec3 a, glm::vec3 b, glm:
     return a + (d2 / (d2 - d6)) * ac;
   }
 
-  float va  = d3 * d6 - d5 * d4;
+  float va = d3 * d6 - d5 * d4;
+  if(va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+    return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
+  }
+
   float sum = va + vb + vc;
   return a + (vb / sum) * ab + (vc / sum) * ac;
 }

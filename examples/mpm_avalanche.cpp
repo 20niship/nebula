@@ -22,19 +22,19 @@ static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // SDF 構築用 (平滑版): rough/texture 高周波項を除外
 // 高周波項の勾配は最大 ≈1.0 rad/m → セル幅 cs 以上のSDF誤差を生じ粒子が固体内に入る原因
-static float terrainHeightSmooth(float x, float z, float W) {
-  float slope   = W * 0.55f * (1.0f - z / W);
+static float terrainHeightSmooth(float x, float y, float W) {
+  float slope   = W * 0.55f * (1.0f - y / W);
   float ridgeL  = W * 0.10f * std::exp(-std::pow((x - W * 0.28f) / (W * 0.06f), 2.0f));
   float ridgeR  = W * 0.10f * std::exp(-std::pow((x - W * 0.72f) / (W * 0.06f), 2.0f));
-  float couloir = -W * 0.12f * std::exp(-std::pow((x - W * 0.50f) / (W * 0.10f + z * 0.006f), 2.0f));
+  float couloir = -W * 0.12f * std::exp(-std::pow((x - W * 0.50f) / (W * 0.10f + y * 0.006f), 2.0f));
   return std::max(0.2f, slope + ridgeL + ridgeR + couloir);
 }
 
 // 粒子初期配置用 (詳細版): rough/texture を加えて自然な凹凸に配置
-static float terrainHeight(float x, float z, float W) {
-  float base    = terrainHeightSmooth(x, z, W);
-  float rough   = W * 0.020f * std::sin(x * 4.0f) * std::cos(z * 3.0f);
-  float texture = W * 0.010f * std::sin(x * 9.0f + z * 7.0f);
+static float terrainHeight(float x, float y, float W) {
+  float base    = terrainHeightSmooth(x, y, W);
+  float rough   = W * 0.020f * std::sin(x * 4.0f) * std::cos(y * 3.0f);
+  float texture = W * 0.010f * std::sin(x * 9.0f + y * 7.0f);
   return base + rough + texture;
 }
 
@@ -159,7 +159,7 @@ private:
     LocalMeshSDF grid;
     grid.res      = res;
     grid.cellSize = cs;
-    grid.localMin = glm::vec3(0.0f);
+    grid.localMin = glm::vec3(0.5f * cs); // 値はセル中心で持つ
     grid.data.assign(size_t(res) * res * res, 1e9f);
     for(uint32_t iz = 0; iz < G.z; ++iz)
       for(uint32_t iy = 0; iy < G.y; ++iy)
@@ -167,8 +167,8 @@ private:
           float cx                                      = (ix + 0.5f) * cs;
           float cy                                      = (iy + 0.5f) * cs;
           float cz                                      = (iz + 0.5f) * cs;
-          float h                                       = terrainHeightSmooth(cx, cz, W) + cs * 0.5f; // 安全マージン
-          grid.data[(size_t(iz) * res + iy) * res + ix] = cy - h;
+          float h                                       = terrainHeightSmooth(cx, cy, W) + cs * 0.5f; // 安全マージン
+          grid.data[(size_t(iz) * res + iy) * res + ix] = cz - h;
         }
     return grid;
   }
@@ -182,29 +182,29 @@ private:
     const float cs = engine_.cellSize;
 
     const float x0 = engine_.domainSize.x * 0.05f, x1 = engine_.domainSize.x * 0.95f;
-    const float z0 = engine_.domainSize.z * 0.05f, z1 = engine_.domainSize.z * 0.45f;
+    const float y0 = engine_.domainSize.y * 0.05f, y1 = engine_.domainSize.y * 0.45f;
     const int nx_p   = 160;
-    const int nz_p   = 160;
+    const int ny_p   = 160;
     const int nlay   = 3;
     const float dx   = (x1 - x0) / float(nx_p);
-    const float dz_p = (z1 - z0) / float(nz_p);
-    const float dy   = cs;
-    const float Vp   = dx * dz_p * dy;
+    const float dy_p = (y1 - y0) / float(ny_p);
+    const float dz   = cs;
+    const float Vp   = dx * dy_p * dz;
 
     const int maxN = int(engine_.maxParticles);
     std::vector<glm::vec4> pos, vel;
-    pos.reserve(std::min(nx_p * nz_p * nlay, maxN));
-    vel.reserve(std::min(nx_p * nz_p * nlay, maxN));
+    pos.reserve(std::min(nx_p * ny_p * nlay, maxN));
+    vel.reserve(std::min(nx_p * ny_p * nlay, maxN));
 
-    for(int iz = 0; iz < nz_p && int(pos.size()) < maxN; ++iz)
+    for(int iy = 0; iy < ny_p && int(pos.size()) < maxN; ++iy)
       for(int ix = 0; ix < nx_p && int(pos.size()) < maxN; ++ix) {
         float px = x0 + (ix + 0.5f) * dx;
-        float pz = z0 + (iz + 0.5f) * dz_p;
-        float h  = terrainHeight(px, pz, W);
-        for(int iy = 0; iy < nlay && int(pos.size()) < maxN; ++iy) {
+        float py = y0 + (iy + 0.5f) * dy_p;
+        float h  = terrainHeight(px, py, W);
+        for(int iz = 0; iz < nlay && int(pos.size()) < maxN; ++iz) {
           // 2*cs マージンで確実に SDF の外側に配置
-          float py = h + 2.0f * cs + (iy + 0.5f) * dy;
-          if(py >= engine_.domainSize.y - cs) continue;
+          float pz = h + 2.0f * cs + (iz + 0.5f) * dz;
+          if(pz >= engine_.domainSize.z - cs) continue;
           pos.push_back({px, py, pz, Vp});
           vel.push_back({0.0f, 0.0f, 0.0f, 0.0f});
         }
@@ -219,7 +219,7 @@ private:
 
     engine_.init(base_.ctx.device, base_.ctx.allocator, base_.descriptorPool, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue, SHADER_DIR_STR);
     engine_.numSubsteps = substeps;
-    gravity_            = GravityForce::FromDirection({0.0f, 1.0f, 0.0f}, 9.8f); // Y-up
+    gravity_            = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f); // Z-up
     engine_.addForce(gravity_);
     engine_.flip_ratio = flipRatio;
 
@@ -243,11 +243,11 @@ private:
       ColliderSet cols;
       cols.addMeshSDF(sdfIdx, terrainGrid, glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), {0, 0, 0}, {0, 0, 0}, 0.0f, 0.6f);
       glm::vec3 D = engine_.domainSize;
-      cols.addPlane({D.x * 0.5f, 0.0f, D.z * 0.5f}, {0, 1, 0}, 0.0f, 0.3f);
+      cols.addPlane({D.x * 0.5f, D.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.3f);
       cols.addPlane({0.0f, D.y * 0.5f, D.z * 0.5f}, {1, 0, 0}, 0.0f, 0.1f);
       cols.addPlane({D.x, D.y * 0.5f, D.z * 0.5f}, {-1, 0, 0}, 0.0f, 0.1f);
-      cols.addPlane({D.x * 0.5f, D.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.1f);
-      cols.addPlane({D.x * 0.5f, D.y * 0.5f, D.z}, {0, 0, -1}, 0.0f, 0.1f);
+      cols.addPlane({D.x * 0.5f, 0.0f, D.z * 0.5f}, {0, 1, 0}, 0.0f, 0.1f);
+      cols.addPlane({D.x * 0.5f, D.y, D.z * 0.5f}, {0, -1, 0}, 0.0f, 0.1f);
       engine_.setColliders(cols);
     }
 

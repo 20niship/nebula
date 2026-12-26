@@ -20,7 +20,10 @@ void FLIPEngine::onInitParticles(const std::string& shaderDir) {
   load(kPressure_, "flip_pressure_rb.comp");
   load(kProject_, "flip_project.comp");
 
-  if(maxDiffuseParticles == 0) return;
+  if(maxDiffuseParticles == 0) {
+    resetParticlesGrid_();
+    return;
+  }
   const uint32_t M = maxDiffuseParticles;
   foamPosIdx_      = attrBuf_.addAttribute("foamPos", sizeof(glm::vec4), M);
   foamVelIdx_      = attrBuf_.addAttribute("foamVel", sizeof(glm::vec4), M);
@@ -28,12 +31,21 @@ void FLIPEngine::onInitParticles(const std::string& shaderDir) {
   foamParamsIdx_   = attrBuf_.addAttribute("foamParams", sizeof(uint32_t), 32);
   load(kFoamGenerate_, "flip_foam_generate.comp");
   load(kFoamAdvect_, "flip_foam_advect.comp");
-  resetParticles();
+  resetParticlesGrid_();
   setFoamParams(foamParams_);
 }
 
 void FLIPEngine::resetParticles() {
   ParticleGridEngine::resetParticles();
+  resetParticlesGrid_();
+}
+
+void FLIPEngine::resetParticlesGrid_() {
+  // pressureWarmStart は前の値から反復を始めるので、圧力を 0 に戻す (init() からも呼ぶ)
+  if(pc_.flipGridIdx != 0) {
+    const std::vector<float> zeroGrid(size_t(pc_.hashCells) * 3, 0.0f);
+    attrBuf_.upload("flipGrid", zeroGrid.data(), zeroGrid.size() * sizeof(float), cmdPool_, queue_);
+  }
   if(maxDiffuseParticles == 0 || foamKindIdx_ == 0) return;
   const std::vector<uint32_t> zero(maxDiffuseParticles + 1, 0u);
   attrBuf_.upload("foamKind", zero.data(), zero.size() * sizeof(uint32_t), cmdPool_, queue_);
@@ -107,6 +119,7 @@ void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
   if(foamStep_++ % interval == 0) {
     MPMSimPC pcg = pcf;
     pcg.dt       = pc.dt * float(interval); // 間引いた分の生成量をまとめて出す
+    pcg.xi_hard  = float(interval);         // 1 回の放出数の上限も同じ倍率にする (flip_foam_generate.comp)
     dispatchMPM(cmd, kFoamGenerate_, pcg, pc.particleCount);
     computeBarrier(cmd);
   }
@@ -124,4 +137,6 @@ void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
 
 void FLIPEngine::cleanupDerived() {
   for(auto* k : {&kClassify_, &kDivergence_, &kPressure_, &kProject_, &kFoamGenerate_, &kFoamAdvect_}) k->cleanup();
+  foamPosIdx_ = foamVelIdx_ = foamKindIdx_ = foamParamsIdx_ = 0;
+  foamStep_ = foamAdvStep_ = foamSalt_ = 0;
 }

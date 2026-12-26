@@ -167,7 +167,7 @@ layout(push_constant) uniform PC {
 #define PHASE_DISSOLVE  7u // 固体に触れた流体の濃度が増える速さ [1/s]
 #define PHASE_DIFFUSE   8u // 濃度が拡散する速さ (格子平均へ寄せる率) [1/s]
 #define PHASE_SETTLE    9u // 濃度が 1 セル下へ沈む速さ [1/s]
-#define PHASE_FLOOR    10u // 沈んだ濃度が溜まる床の高さ [m]
+#define PHASE_FLOOR    10u // 沈んだ濃度が溜まる床の高さ z [m]
 #define PHASE_VOL     11u // 流体側の格子体積バッファ (値は体積 × 1000)。密度の違う液体が隣り合っても体積分率で圧力を決める
 #define phaseWord(k)    buffers[pc.phaseIdx].data[(k)]
 #define phaseFloat(k)   uintBitsToFloat(buffers[pc.phaseIdx].data[(k)])
@@ -295,6 +295,12 @@ uint mortonEncodeI(ivec3 c) {
     return mortonExpand(uint(c.x)) | (mortonExpand(uint(c.y)) << 1u)
                                    | (mortonExpand(uint(c.z)) << 2u);
 }
+
+// 節点がアクティブ領域の中か。ゼロクリアはこの中だけなので、外の gridMass/gridMom には古い値 (または未初期化の値) が残る。
+// 粒子が触れない節点を読むパスは、false なら質量 0 とみなすこと。buffers[] を関数で読めないので (MoltenVK) マクロ。
+#define GRID_NODE_ACTIVE(n) (pc.boxIdx == 0u || ( \
+    all(greaterThanEqual((n), ivec3(int(readUint(pc.boxIdx, 8u)), int(readUint(pc.boxIdx, 9u)), int(readUint(pc.boxIdx, 10u))))) && \
+    all(lessThan((n), ivec3(int(readUint(pc.boxIdx, 8u) + readUint(pc.boxIdx, 11u)), int(readUint(pc.boxIdx, 9u) + readUint(pc.boxIdx, 12u)), int(readUint(pc.boxIdx, 10u) + readUint(pc.boxIdx, 13u)))))))
 
 ivec3 mortonDecodeI(uint code) {
     if (pc.gridLinear != 0u) {

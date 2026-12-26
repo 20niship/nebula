@@ -88,6 +88,8 @@ uv run python run_sweep.py       # particle/grid sweeps -> out/sweep_log.csv, ou
 
 `benchmarks/warp/nebula_bench.cpp` steps `MPMEngine` without a window and times each frame:
 
+Coordinates are right-handed **Z-up** (height is `z`); see [CLAUDE.md](CLAUDE.md).
+
 ```cpp
 HeadlessCtx ctx;
 ctx.init();
@@ -99,7 +101,7 @@ e.maxParticles = pos.size();            // non-zero disables the automatic seed 
 e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
 e.numSubsteps = 20;
 e.flip_ratio  = 0.95f;                  // FLIP; -1 = APIC, 0 = PIC
-e.addForce(GravityForce::FromDirection({0, -1, 0}, 9.8f));
+e.addForce(GravityForce::FromAcceleration({0, 0, -9.8f})); // Z-up
 e.setMaterials({presetWater(1000.0f, 2e5f)});
 e.appendParticles(pos, vel);            // pos.w = particle volume
 

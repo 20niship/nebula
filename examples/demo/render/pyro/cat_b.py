@@ -20,7 +20,7 @@ class Cam:
         c = shot["camera"]
         self.c = Vector(c["position"])
         self.f = (Vector(c["target"]) - self.c).normalized()
-        self.r = self.f.cross(Vector((0, 1, 0))).normalized()
+        self.r = self.f.cross(Vector((0, 0, 1))).normalized()
         self.u = self.r.cross(self.f)
         self.k = height / 2 / math.tan(math.radians(c["vfov"]) / 2)
         self.cx, self.cy = width / 2, height / 2
@@ -31,16 +31,16 @@ class Cam:
     def at(self, px, py, depth):
         return tuple(self.c + self.ray(px, py) * depth)
 
-    def ground(self, px, py, y=0.0):
+    def ground(self, px, py, z=0.0):
         d = self.ray(px, py)
-        return tuple(self.c + d * ((y - self.c.y) / min(d.y, -1e-4)))
+        return tuple(self.c + d * ((z - self.c.z) / min(d.z, -1e-4)))
 
 
 def broadleaf(pos, height, width, color=(0.05, 0.10, 0.025), seed=0, trunk=True, bark=(0.07, 0.055, 0.045)):
     """枝分かれした幹と、隙間のある葉の塊を多数持つ広葉樹。"""
     rng = random.Random(seed)
     x, y, z = pos
-    top = (x + rng.uniform(-0.05, 0.05) * height, y + height * 0.5, z)
+    top = (x + rng.uniform(-0.05, 0.05) * height, y, z + height * 0.5)
     bm = mat(bark, 0.95, noise=0.7, noise_scale=0.25, bump=0.8)
     if trunk:
         cylinder((x, y, z), top, height * 0.022, bm, r1=height * 0.013, seg=8)
@@ -50,9 +50,9 @@ def broadleaf(pos, height, width, color=(0.05, 0.10, 0.025), seed=0, trunk=True,
         rr = rng.uniform(0.0, 0.5) ** 0.7 * width
         h = rng.uniform(0.42, 0.98)
         rr *= 1.15 - 0.6 * abs(h - 0.65) * 2
-        p = (x + rr * math.cos(a), y + height * h, z + rr * math.sin(a))
+        p = (x + rr * math.cos(a), y - rr * math.sin(a), z + height * h)
         if trunk and i < 7:
-            cylinder((x, y + height * rng.uniform(0.28, 0.5), z), p, height * 0.008, bm, r1=height * 0.002, seg=5)
+            cylinder((x, y, z + height * rng.uniform(0.28, 0.5)), p, height * 0.008, bm, r1=height * 0.002, seg=5)
         r = width * rng.uniform(0.17, 0.30)
         o = link(bpy.data.objects.new("leaves", mesh))
         o.location = B(p)
@@ -138,7 +138,7 @@ def prism(points, depth, material):
     """カメラに正対する多角形 (points はワールド座標) を奥へ depth だけ押し出す。"""
     bm = bmesh.new()
     front = [bm.verts.new(B(p)) for p in points]
-    back = [bm.verts.new(B((p[0], p[1], p[2] - depth))) for p in points]
+    back = [bm.verts.new(B((p[0], p[1] + depth, p[2]))) for p in points]
     n = len(points)
     bm.faces.new(front)
     bm.faces.new(back[::-1])
@@ -151,33 +151,33 @@ def prism(points, depth, material):
 def engine(center, r, material, dark):
     """ファンの羽根が見えるエンジンナセル (前向き)。"""
     x, y, z = center
-    cylinder((x, y, z - r * 2.2), (x, y, z), r * 0.85, material, r1=r, seg=40, caps=False)
-    torus_pts = [(x + r * 0.95 * math.cos(a), y + r * 0.95 * math.sin(a), z) for a in (i / 32 * 6.2832 for i in range(33))]
+    cylinder((x, y + r * 2.2, z), (x, y, z), r * 0.85, material, r1=r, seg=40, caps=False)
+    torus_pts = [(x + r * 0.95 * math.cos(a), y, z + r * 0.95 * math.sin(a)) for a in (i / 32 * 6.2832 for i in range(33))]
     for a, b in zip(torus_pts, torus_pts[1:]):
         cylinder(a, b, r * 0.09, material, seg=6)
-    cylinder((x, y, z - r * 0.9), (x, y, z - r * 0.8), r * 0.92, dark, seg=40)
+    cylinder((x, y + r * 0.9, z), (x, y + r * 0.8, z), r * 0.92, dark, seg=40)
     for i in range(14):
         a = i / 14 * 6.2832
-        cylinder((x, y, z - r * 0.45), (x + r * 0.86 * math.cos(a), y + r * 0.86 * math.sin(a), z - r * 0.5), r * 0.035, material, seg=5)
-    sphere((x, y, z - r * 0.45), r * 0.2, material, sub=2)
+        cylinder((x, y + r * 0.45, z), (x + r * 0.86 * math.cos(a), y + r * 0.5, z + r * 0.86 * math.sin(a)), r * 0.035, material, seg=5)
+    sphere((x, y + r * 0.45, z), r * 0.2, material, sub=2)
 
 
 def arff(shot):
     """MCAS 岩国の航空機火災訓練装置 (黒く焼けた輸送機の模型) と濡れたエプロン。"""
     world((0.32, 0.50, 0.90), (0.75, 0.88, 1.08), clouds=0.0)
-    sun((-0.55, 0.55, 0.6), 2.6)
+    sun((-0.55, -0.6, 0.55), 2.6)
     cam = Cam(shot)
     wet_apron()
     hull = mat((0.022, 0.018, 0.016), 0.55, metal=0.55, noise=0.75, noise_scale=0.7, bump=0.25)
     steel = mat((0.05, 0.04, 0.035), 0.6, metal=0.7, noise=0.7, noise_scale=0.3, bump=0.3)
     dark = mat((0.004, 0.004, 0.004), 0.9, noise=0)
     nose_d = 17.0
-    cx, cy, zn = cam.at(645, 312, nose_d)
+    cx, yn, cz = cam.at(645, 312, nose_d)
     R = 2.0
-    cylinder((cx, cy, zn - 0.6), (cx, cy, zn - 10.0), R, hull, seg=64)
-    sphere((cx, cy, zn - 0.6), R, hull, scale=(1, 1, 0.55), sub=5)
-    sphere((cx, cy - 0.45, zn + 0.1), 0.95, hull, scale=(1, 1, 0.5), sub=4)
-    sphere((cx, cy - 0.5, zn + 0.42), 0.36, mat((0.008, 0.008, 0.008), 0.5), scale=(1, 1, 0.5), sub=3)
+    cylinder((cx, yn + 0.6, cz), (cx, yn + 10.0, cz), R, hull, seg=64)
+    sphere((cx, yn + 0.6, cz), R, hull, scale=(1, 0.55, 1), sub=5)
+    sphere((cx, yn - 0.1, cz - 0.45), 0.95, hull, scale=(1, 0.5, 1), sub=4)
+    sphere((cx, yn - 0.42, cz - 0.5), 0.36, mat((0.008, 0.008, 0.008), 0.5), scale=(1, 0.5, 1), sub=3)
     for quad in (((513, 247), (548, 199), (586, 198), (556, 245)), ((572, 243), (598, 196), (622, 196), (611, 243)),
                  ((620, 243), (628, 195), (658, 195), (659, 243)), ((672, 196), (733, 198), (760, 246), (674, 244))):
         prism([cam.at(px, py, nose_d - 0.62) for px, py in quad], 0.3, dark)
@@ -222,23 +222,23 @@ def arff(shot):
         bar((px0 + 20, 461), (px0 + 20, 472), 11.0, 0.03)
     rng = random.Random(7)
     for _ in range(2200):
-        x, _, z = cam.at(rng.uniform(-80, 1360), 400, 11.0 + rng.uniform(0.05, 0.9))
-        sphere((x, 0.02, z), rng.uniform(0.02, 0.05), mat(rng.choice([(0.05, 0.045, 0.04), (0.14, 0.13, 0.12), (0.3, 0.28, 0.25)]), 0.9, noise=0), sub=1)
-    tufts(*[cam.at(1140, 400, 10.9)[i] for i in (0, 2)], 0.8, 0.2, 40, 0.16, color=(0.12, 0.16, 0.04))
+        x, y, _ = cam.at(rng.uniform(-80, 1360), 400, 11.0 + rng.uniform(0.05, 0.9))
+        sphere((x, y, 0.02), rng.uniform(0.02, 0.05), mat(rng.choice([(0.05, 0.045, 0.04), (0.14, 0.13, 0.12), (0.3, 0.28, 0.25)]), 0.9, noise=0), sub=1)
+    tufts(*[cam.at(1140, 400, 10.9)[i] for i in (0, 1)], 0.8, 0.2, 40, 0.16, color=(0.12, 0.16, 0.04))
     # 遠景: 草地・柵・電柱・コーン・白い訓練用車両・霞んだ山
-    box((cx, 0.01, -180), (900, 0.02, 260), mat((0.13, 0.15, 0.06), 0.95, noise=0.5, noise_scale=8))
+    box((cx, 192, 0.01), (900, 260, 0.02), mat((0.13, 0.15, 0.06), 0.95, noise=0.5, noise_scale=8))
     for i in range(160):
         x = cx - 160 + i * 2.0
-        cylinder((x, 0, -70), (x, 1.3, -70), 0.05, steel, seg=5)
-    box((cx, 1.25, -70), (320, 0.07, 0.05), steel)
+        cylinder((x, 82, 0), (x, 82, 1.3), 0.05, steel, seg=5)
+    box((cx, 82, 1.25), (320, 0.05, 0.07), steel)
     for i in range(18):
         x, w = cx + rng.uniform(-150, 150), rng.uniform(4, 16)
-        box((x, 1.2, -150 - rng.uniform(0, 60)), (w, rng.uniform(1.5, 3.5), 5), mat(rng.choice([(0.55, 0.57, 0.6), (0.25, 0.27, 0.3), (0.4, 0.2, 0.15)]), 0.7))
-    ridge(-900, 34, mat((0.20, 0.29, 0.43), 1.0, noise=0.1, noise_scale=60), x0=-900, x1=900, seed=5, step=12, depth=40)
+        box((x, 162 + rng.uniform(0, 60), 1.2), (w, 5, rng.uniform(1.5, 3.5)), mat(rng.choice([(0.55, 0.57, 0.6), (0.25, 0.27, 0.3), (0.4, 0.2, 0.15)]), 0.7))
+    ridge(912, 34, mat((0.20, 0.29, 0.43), 1.0, noise=0.1, noise_scale=60), x0=-900, x1=900, seed=5, step=12, depth=40)
     bar((305, 362), (305, 445), 45, 0.07)
     sphere(cam.at(305, 362, 45), 0.22, mat((0.7, 0.7, 0.7), 0.5))
     g = cam.at(268, 440, 40)
-    cylinder((g[0], 0, g[2]), (g[0], 0.75, g[2]), 0.22, mat((0.8, 0.18, 0.02), 0.6), r1=0.04)
+    cylinder((g[0], g[1], 0), (g[0], g[1], 0.75), 0.22, mat((0.8, 0.18, 0.02), 0.6), r1=0.04)
     white = mat((0.75, 0.77, 0.8), 0.35, metal=0.2, noise=0.15, noise_scale=0.5)
     prism([cam.at(px, py, 30) for px, py in ((1150, 365), (1180, 322), (1330, 318), (1330, 385), (1175, 388))], 3.0, white)
     prism([cam.at(px, py, 29.8) for px, py in ((1135, 388), (1330, 385), (1330, 405), (1150, 404))], 2.5, mat((0.08, 0.09, 0.1), 0.6))
@@ -247,9 +247,9 @@ def arff(shot):
     static_merge(shot)
 
 
-def cushion(center, size, material, rot_y=0.0, puff=0.3):
+def cushion(center, size, material, rot_z=0.0, puff=0.3):
     """角を丸めた布張りのかたまり (ソファの座面・背もたれ)。"""
-    o = box(center, size, material, rot_y=rot_y)
+    o = box(center, size, material, rot_z=rot_z)
     b = o.modifiers.new("bevel", "BEVEL")
     b.width, b.segments = min(size) * puff, 4
     for p in o.data.polygons:
@@ -258,78 +258,78 @@ def cushion(center, size, material, rot_y=0.0, puff=0.3):
 
 
 def room(shot):
-    """UL FSRI の区画火災実験室: 開口のある居室と家具。部屋は x=0.75..5.25、奥壁 z=0.5、開口 z=4.0。"""
+    """UL FSRI の区画火災実験室: 開口のある居室と家具。部屋は x=0.75..5.25、奥壁 y=4.5、開口 y=1.0。"""
     world((0.012, 0.012, 0.013), (0.03, 0.03, 0.032))
     wall = mat((0.55, 0.45, 0.33), 0.9, noise=0.12, noise_scale=0.8, bump=0.08)
     ceil = mat((0.35, 0.28, 0.2), 0.9, noise=0.3, noise_scale=0.6, bump=0.08)
     ground("floor")
-    box((3.0, 0.006, 2.25), (4.5, 0.012, 3.5), mat((0.30, 0.17, 0.085), 1.0, noise=0.45, noise_scale=0.03, bump=1.0))
-    box((3.0, 1.5, 0.375), (5.0, 3.0, 0.25), wall)
+    box((3.0, 2.75, 0.006), (4.5, 3.5, 0.012), mat((0.30, 0.17, 0.085), 1.0, noise=0.45, noise_scale=0.03, bump=1.0))
+    box((3.0, 4.625, 1.5), (5.0, 0.25, 3.0), wall)
     for x in (0.625, 5.375):
-        box((x, 1.5, 2.25), (0.25, 3.0, 3.5), wall)
-    box((3.0, 3.125, 2.25), (5.0, 0.25, 3.5), ceil)
+        box((x, 2.75, 1.5), (0.25, 3.5, 3.0), wall)
+    box((3.0, 2.75, 3.125), (5.0, 3.5, 0.25), ceil)
     # 開口の外側の壁 (実験室側) と赤い枠
     outer = mat((0.06, 0.065, 0.068), 0.8, noise=0.25, noise_scale=0.6)
     for x, w in ((-0.05, 1.6), (6.05, 1.6)):
-        box((x, 2.0, 4.08), (w, 4.2, 0.12), outer)
-    box((3.0, 3.6, 4.08), (4.5, 1.2, 0.12), outer)
+        box((x, 0.92, 2.0), (w, 0.12, 4.2), outer)
+    box((3.0, 0.92, 3.6), (4.5, 0.12, 1.2), outer)
     red = mat((0.35, 0.008, 0.006), 0.5, noise=0)
     cam = Cam(shot, 570, 420)
     for a, b in (((4, 34), (566, 34)), ((4, 34), (4, 440)), ((566, 34), (566, 440))):
         cylinder(cam.at(*a, 8.7), cam.at(*b, 8.7), 0.012, red, seg=6)
-    area_light((2.2, 2.3, 7.5), 260, 2.5, (0.9, 0.93, 1.0), target=(3, 0.8, 2))
-    point_light((4.75, 0.9, 1.9), 25, (1.0, 0.5, 0.18), 0.25)
+    area_light((2.2, -2.5, 2.3), 260, 2.5, (0.9, 0.93, 1.0), target=(3, 3, 0.8))
+    point_light((4.75, 3.1, 0.9), 25, (1.0, 0.5, 0.18), 0.25)
 
     fabric = mat((0.33, 0.14, 0.055), 1.0, noise=0.2, noise_scale=0.04, bump=0.6)
     white = mat((0.66, 0.60, 0.52), 0.95, noise=0.12, noise_scale=0.05, bump=0.5)
     wood = mat((0.045, 0.02, 0.008), 0.35, noise=0.5, noise_scale=0.08, bump=0.2)
     # 3 人掛けソファ (奥)
-    cushion((1.95, 0.22, 1.05), (2.4, 0.34, 0.95), fabric, puff=0.2)
-    cushion((1.95, 0.72, 0.68), (2.4, 0.72, 0.28), fabric, puff=0.45)
+    cushion((1.95, 3.95, 0.22), (2.4, 0.95, 0.34), fabric, puff=0.2)
+    cushion((1.95, 4.32, 0.72), (2.4, 0.28, 0.72), fabric, puff=0.45)
     for k in range(3):
-        cushion((1.22 + k * 0.73, 0.46, 1.14), (0.72, 0.2, 0.76), fabric)
-        cushion((1.22 + k * 0.73, 0.85, 0.86), (0.72, 0.62, 0.24), fabric, puff=0.5, rot_y=(k - 1) * 0.06)
+        cushion((1.22 + k * 0.73, 3.86, 0.46), (0.72, 0.76, 0.2), fabric)
+        cushion((1.22 + k * 0.73, 4.14, 0.85), (0.72, 0.24, 0.62), fabric, puff=0.5, rot_z=(k - 1) * 0.06)
     for x in (0.86, 3.05):
-        cushion((x, 0.45, 1.1), (0.24, 0.58, 0.95), fabric, puff=0.45)
+        cushion((x, 3.9, 0.45), (0.24, 0.95, 0.58), fabric, puff=0.45)
     # 右の燃える一人掛け
-    cushion((4.7, 0.28, 1.75), (0.9, 0.42, 0.85), white, rot_y=-0.35, puff=0.25)
-    cushion((4.82, 0.75, 1.45), (0.85, 0.75, 0.24), white, rot_y=-0.35, puff=0.45)
-    for dx, dz in ((-0.45, -0.1), (0.4, 0.22)):
-        cushion((4.7 + dx, 0.52, 1.8 + dz), (0.2, 0.42, 0.78), white, rot_y=-0.35, puff=0.45)
+    cushion((4.7, 3.25, 0.28), (0.9, 0.85, 0.42), white, rot_z=-0.35, puff=0.25)
+    cushion((4.82, 3.55, 0.75), (0.85, 0.24, 0.75), white, rot_z=-0.35, puff=0.45)
+    for dx, dy in ((-0.45, 0.1), (0.4, -0.22)):
+        cushion((4.7 + dx, 3.2 + dy, 0.52), (0.2, 0.78, 0.42), white, rot_z=-0.35, puff=0.45)
     # 左手前の白い肘掛け椅子
-    cushion((1.22, 0.28, 3.55), (0.9, 0.48, 0.85), white, rot_y=0.25, puff=0.25)
-    cushion((0.92, 0.72, 3.5), (0.25, 0.75, 0.85), white, rot_y=0.25, puff=0.45)
-    cushion((1.3, 0.58, 3.95), (0.8, 0.28, 0.2), white, rot_y=0.25, puff=0.5)
-    cushion((1.35, 0.58, 3.18), (0.8, 0.28, 0.2), white, rot_y=0.25, puff=0.5)
+    cushion((1.22, 1.45, 0.28), (0.9, 0.85, 0.48), white, rot_z=0.25, puff=0.25)
+    cushion((0.92, 1.5, 0.72), (0.25, 0.85, 0.75), white, rot_z=0.25, puff=0.45)
+    cushion((1.3, 1.05, 0.58), (0.8, 0.2, 0.28), white, rot_z=0.25, puff=0.5)
+    cushion((1.35, 1.82, 0.58), (0.8, 0.2, 0.28), white, rot_z=0.25, puff=0.5)
     # ローテーブルと果物の鉢
-    cushion((3.27, 0.57, 3.35), (1.0, 0.06, 0.55), wood, puff=0.15)
-    box((3.27, 0.27, 3.35), (0.88, 0.035, 0.45), wood)
+    cushion((3.27, 1.65, 0.57), (1.0, 0.55, 0.06), wood, puff=0.15)
+    box((3.27, 1.65, 0.27), (0.88, 0.45, 0.035), wood)
     for x in (2.82, 3.72):
-        for z in (3.13, 3.57):
-            box((x, 0.28, z), (0.07, 0.56, 0.07), wood)
-    cylinder((3.22, 0.6, 3.35), (3.22, 0.71, 3.35), 0.1, mat((0.12, 0.07, 0.03), 0.5), r1=0.18)
+        for y in (1.87, 1.43):
+            box((x, y, 0.28), (0.07, 0.07, 0.56), wood)
+    cylinder((3.22, 1.65, 0.6), (3.22, 1.65, 0.71), 0.1, mat((0.12, 0.07, 0.03), 0.5), r1=0.18)
     rng = random.Random(2)
     for i in range(9):
-        sphere((3.22 + rng.uniform(-0.12, 0.12), 0.73 + rng.uniform(0, 0.04), 3.35 + rng.uniform(-0.09, 0.09)), 0.045,
+        sphere((3.22 + rng.uniform(-0.12, 0.12), 1.65 - rng.uniform(-0.09, 0.09), 0.73 + rng.uniform(0, 0.04)), 0.045,
                mat(rng.choice([(0.45, 0.05, 0.02), (0.55, 0.28, 0.02), (0.2, 0.25, 0.03)]), 0.4, noise=0), sub=2)
-    box((3.55, 0.615, 3.38), (0.26, 0.015, 0.2), mat((0.4, 0.38, 0.33), 0.7, noise=0.3, noise_scale=0.05), rot_y=0.3)
+    box((3.55, 1.62, 0.615), (0.26, 0.2, 0.015), mat((0.4, 0.38, 0.33), 0.7, noise=0.3, noise_scale=0.05), rot_z=0.3)
     # 籠と中の布玉
     basket = mat((0.32, 0.18, 0.06), 0.8, noise=0.8, noise_scale=0.02, bump=1.0)
-    cylinder((1.55, 0.0, 4.02), (1.55, 0.3, 4.02), 0.17, basket, r1=0.21)
+    cylinder((1.55, 0.98, 0.0), (1.55, 0.98, 0.3), 0.17, basket, r1=0.21)
     for k in range(12):
-        cylinder((1.55, 0.02 + k * 0.025, 4.02), (1.55, 0.032 + k * 0.025, 4.02), 0.18 + k * 0.0028, basket, seg=20)
-    for dx, dz in ((-0.08, 0.02), (0.08, -0.03), (0.0, 0.06)):
-        sphere((1.55 + dx, 0.34, 4.02 + dz), 0.085, white, sub=3)
+        cylinder((1.55, 0.98, 0.02 + k * 0.025), (1.55, 0.98, 0.032 + k * 0.025), 0.18 + k * 0.0028, basket, seg=20)
+    for dx, dy in ((-0.08, -0.02), (0.08, 0.03), (0.0, -0.06)):
+        sphere((1.55 + dx, 0.98 + dy, 0.34), 0.085, white, sub=3)
     # サイドテーブルと電気スタンド、右のフロアランプ
-    box((0.98, 0.55, 0.85), (0.42, 0.05, 0.42), wood)
-    cylinder((0.98, 0, 0.85), (0.98, 0.55, 0.85), 0.03, wood, seg=8)
-    cylinder((0.98, 0.58, 0.85), (0.98, 1.2, 0.85), 0.09, mat((0.2, 0.12, 0.06), 0.3), r1=0.025)
-    cylinder((0.98, 1.2, 0.85), (0.98, 1.48, 0.85), 0.2, mat((0.75, 0.55, 0.35), 0.9), r1=0.12, caps=False)
+    box((0.98, 4.15, 0.55), (0.42, 0.42, 0.05), wood)
+    cylinder((0.98, 4.15, 0), (0.98, 4.15, 0.55), 0.03, wood, seg=8)
+    cylinder((0.98, 4.15, 0.58), (0.98, 4.15, 1.2), 0.09, mat((0.2, 0.12, 0.06), 0.3), r1=0.025)
+    cylinder((0.98, 4.15, 1.2), (0.98, 4.15, 1.48), 0.2, mat((0.75, 0.55, 0.35), 0.9), r1=0.12, caps=False)
     pole = mat((0.02, 0.02, 0.022), 0.4, metal=0.8, noise=0)
-    cylinder((5.05, 0, 1.05), (5.05, 1.85, 1.05), 0.018, pole, seg=8)
-    cylinder((5.05, 1.6, 1.05), (5.05, 1.85, 1.05), 0.13, mat((0.45, 0.35, 0.22), 0.8), r1=0.07, caps=False)
+    cylinder((5.05, 3.95, 0), (5.05, 3.95, 1.85), 0.018, pole, seg=8)
+    cylinder((5.05, 3.95, 1.6), (5.05, 3.95, 1.85), 0.13, mat((0.45, 0.35, 0.22), 0.8), r1=0.07, caps=False)
     for _ in range(90):  # 床に落ちた燃えかす
-        sphere((rng.uniform(3.6, 5.2), 0.02, rng.uniform(1.4, 3.6)), rng.uniform(0.008, 0.03), mat((0.02, 0.012, 0.008), 1.0, noise=0), sub=1)
+        sphere((rng.uniform(3.6, 5.2), rng.uniform(3.6, 1.4), 0.02), rng.uniform(0.008, 0.03), mat((0.02, 0.012, 0.008), 1.0, noise=0), sub=1)
     static_merge(shot)
 
 
@@ -388,28 +388,28 @@ def firefighter(pos, k=1.0):
         parts.append(cylinder(a, b, r0, m, r1=r1, seg=12))
         parts.append(sphere(b, r1, m, sub=2))
 
-    limb((-0.05, 0.9, 0), (-0.2, 0.48, 0.06), 0.11, 0.085, pants)
-    limb((-0.2, 0.48, 0.06), (-0.25, 0.05, 0), 0.085, 0.06, pants)
-    limb((0.1, 0.9, 0), (0.16, 0.5, 0.14), 0.11, 0.085, pants)
-    limb((0.16, 0.5, 0.14), (0.2, 0.05, 0.08), 0.085, 0.06, pants)
-    limb((0.02, 0.9, 0), (-0.1, 1.45, 0.08), 0.16, 0.19, jacket)
-    parts.append(box((0.1, 1.27, -0.14), (0.34, 0.48, 0.2), black, bevel=0.08))  # 背嚢
+    limb((-0.05, 0, 0.9), (-0.2, -0.06, 0.48), 0.11, 0.085, pants)
+    limb((-0.2, -0.06, 0.48), (-0.25, 0, 0.05), 0.085, 0.06, pants)
+    limb((0.1, 0, 0.9), (0.16, -0.14, 0.5), 0.11, 0.085, pants)
+    limb((0.16, -0.14, 0.5), (0.2, -0.08, 0.05), 0.085, 0.06, pants)
+    limb((0.02, 0, 0.9), (-0.1, -0.08, 1.45), 0.16, 0.19, jacket)
+    parts.append(box((0.1, 0.14, 1.27), (0.34, 0.2, 0.48), black, bevel=0.08))  # 背嚢
     for x in (-0.2, 0.06):
-        parts.append(cylinder((x, 1.42, 0.2), (x + 0.08, 1.0, 0.18), 0.022, black, seg=6))
-    sphere_c = (-0.17, 1.68, 0.16)
+        parts.append(cylinder((x, -0.2, 1.42), (x + 0.08, -0.18, 1.0), 0.022, black, seg=6))
+    sphere_c = (-0.17, -0.16, 1.68)
     parts.append(sphere(sphere_c, 0.1, skin, sub=3))
-    parts.append(sphere((-0.17, 1.76, 0.15), 0.135, red, scale=(1, 0.72, 1.08), sub=3))
-    parts.append(cylinder((-0.17, 1.74, 0.15), (-0.17, 1.765, 0.15), 0.142, yellow, seg=24, caps=False))
+    parts.append(sphere((-0.17, -0.15, 1.76), 0.135, red, scale=(1, 1.08, 0.72), sub=3))
+    parts.append(cylinder((-0.17, -0.15, 1.74), (-0.17, -0.15, 1.765), 0.142, yellow, seg=24, caps=False))
     for sx in (-1, 1):
-        sh = (-0.1 + sx * 0.2, 1.42, 0.1)
-        el = (-0.14 + sx * 0.25, 1.13, 0.2)
-        ha = (-0.22 + sx * 0.1, 0.96, 0.4)
+        sh = (-0.1 + sx * 0.2, -0.1, 1.42)
+        el = (-0.14 + sx * 0.25, -0.2, 1.13)
+        ha = (-0.22 + sx * 0.1, -0.4, 0.96)
         limb(sh, el, 0.085, 0.065, jacket)
         limb(el, ha, 0.062, 0.045, jacket)
         parts.append(sphere(ha, 0.052, glove, sub=2))
-    can = (-0.24, 0.8, 0.42)
-    parts.append(cylinder((can[0], can[1] - 0.14, can[2]), (can[0], can[1] + 0.14, can[2]), 0.085, mat((0.45, 0.47, 0.5), 0.35, metal=0.8, noise=0.3, noise_scale=0.05), seg=16))
-    parts.append(cylinder((can[0], can[1] - 0.12, can[2]), (-0.52, 0.42, 0.55), 0.012, red, seg=6))
+    can = (-0.24, -0.42, 0.8)
+    parts.append(cylinder((can[0], can[1], can[2] - 0.14), (can[0], can[1], can[2] + 0.14), 0.085, mat((0.45, 0.47, 0.5), 0.35, metal=0.8, noise=0.3, noise_scale=0.05), seg=16))
+    parts.append(cylinder((can[0], can[1], can[2] - 0.12), (-0.52, -0.55, 0.42), 0.012, red, seg=6))
     for o in parts:
         o.scale *= k
         o.location *= k
@@ -427,13 +427,13 @@ def oak(pos, height, seed, detail=True):
     p, pts = Vector((x, y, z)), []
     for i in range(6):
         pts.append(tuple(p))
-        p += Vector((rng.uniform(-0.04, 0.04), 0.14, rng.uniform(-0.04, 0.04))) * height
+        p += Vector((rng.uniform(-0.04, 0.04), -rng.uniform(-0.04, 0.04), 0.14)) * height
     for i in range(5):
         cylinder(pts[i], pts[i + 1], r * (1 - 0.13 * i), bark, r1=r * (1 - 0.13 * (i + 1)), seg=8, caps=False)
     mesh = _leaves((0.15, 0.17, 0.09) if seed % 2 else (0.30, 0.31, 0.21), seed % 6)
     for i in range(9 if detail else 6):
         base = Vector(pts[rng.randint(2, 5)])
-        q = base + Vector((rng.uniform(-1, 1), rng.uniform(-0.15, 0.6), rng.uniform(-1, 1))) * height * 0.22
+        q = base + Vector((rng.uniform(-1, 1), -rng.uniform(-1, 1), rng.uniform(-0.15, 0.6))) * height * 0.22
         if detail:
             cylinder(tuple(base), tuple(q), r * 0.3, bark, r1=r * 0.08, seg=5, caps=False)
         o = link(bpy.data.objects.new("leaves", mesh))
@@ -480,18 +480,18 @@ def lichen_bark(dark, light, scale, amount):
     return m
 
 
-def hill(z):
-    """usfs の奥の緩い上り斜面の高さ (sim 座標の z が小さいほど奥)。"""
-    return max(0.0, 1.0 - z) * 0.085
+def hill(y):
+    """usfs の奥の緩い上り斜面の高さ (y が大きいほど奥)。"""
+    return max(0.0, y - 7.0) * 0.085
 
 
-def seg_dist(x, z, line):
+def seg_dist(x, y, line):
     best = (1e9, 0.0)
     for i in range(len(line) - 1):
-        ax, az = line[i]
-        dx, dz = line[i + 1][0] - ax, line[i + 1][1] - az
-        t = max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz + 1e-9)))
-        d = math.hypot(x - ax - dx * t, z - az - dz * t)
+        ax, ay = line[i]
+        dx, dy = line[i + 1][0] - ax, line[i + 1][1] - ay
+        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy + 1e-9)))
+        d = math.hypot(x - ax - dx * t, y - ay - dy * t)
         if d < best[0]:
             best = (d, (i + t) / (len(line) - 1))
     return best
@@ -500,27 +500,27 @@ def seg_dist(x, z, line):
 def usfs(shot):
     """米国森林局の計画焼却: 枯れ草の線火とナラの疎林、ドリップトーチを持つ隊員。"""
     world((0.45, 0.58, 0.75), (0.75, 0.78, 0.74), clouds=0.0, strength=1.1)
-    sun((0.55, 0.7, 0.45), 4.2, color=(1.0, 0.93, 0.8))
+    sun((0.55, -0.45, 0.7), 4.2, color=(1.0, 0.93, 0.8))
     cam = Cam(shot)
     rng = random.Random(12)
     line = shot["fireline"]
     ground("drygrass")
     soil = mat((0.23, 0.17, 0.08), 0.95, noise=0.8, noise_scale=0.35, bump=0.8)
-    for z0, z1 in ((1.0, -12.0), (-12.0, -40.0), (-40.0, -90.0)):  # 奥の緩い斜面
+    for y0, y1 in ((7.0, 20.0), (20.0, 48.0), (48.0, 98.0)):  # 奥の緩い斜面
         bm = bmesh.new()
-        bm.faces.new([bm.verts.new(B(p)) for p in ((-80, hill(z0) + 0.004, z0), (90, hill(z0) + 0.004, z0), (90, hill(z1) + 0.004, z1), (-80, hill(z1) + 0.004, z1))])
+        bm.faces.new([bm.verts.new(B(p)) for p in ((-80, y0, hill(y0) + 0.004), (90, y0, hill(y0) + 0.004), (90, y1, hill(y1) + 0.004), (-80, y1, hill(y1) + 0.004))])
         mesh_obj("hill", bm, soil)
     pale = [straw_clump(i, (0.52, 0.42, 0.30), 70, 0.06, 0.6) for i in range(4)]
     tan = [straw_clump(10 + i, (0.17, 0.12, 0.065), 90, 0.08, 0.8) for i in range(3)]
     green = [straw_clump(20 + i, (0.055, 0.085, 0.028), 60, 0.07, 0.9) for i in range(2)]
     cx = shot["camera"]["position"][0]
-    camz = shot["camera"]["position"][2]
+    camy = shot["camera"]["position"][1]
     burnt = []
     for n in range(5200):
         near = n < 2600
         x = cx + (rng.uniform(-4.5, 4.5) if near else rng.uniform(-14, 14))
-        z = rng.uniform(2.0, camz - 1.6) if near else rng.uniform(-14, 3.0)
-        d, u = seg_dist(x, z, line)
+        y = rng.uniform(6.0, camy + 1.6) if near else rng.uniform(22, 5.0)
+        d, u = seg_dist(x, y, line)
         kind = rng.random()
         mesh = rng.choice(pale if kind < 0.45 else tan if kind < 0.75 else green)
         h = rng.uniform(0.25, 0.75) if kind < 0.85 else rng.uniform(0.15, 0.35)
@@ -528,19 +528,19 @@ def usfs(shot):
             if rng.random() < 0.65:
                 continue
             h *= 0.45
-        elif d < 0.7 and z > 5.0:
+        elif d < 0.7 and y < 3.0:
             h *= 0.6
         k = min(int(u * (len(line) - 1)), len(line) - 2)
         a = u * (len(line) - 1) - k
-        if d < 1.8 and z > line[k][1] * (1 - a) + line[k + 1][1] * a:  # 火線の手前は低い青草で、炎が見える
+        if d < 1.8 and y < line[k][1] * (1 - a) + line[k + 1][1] * a:  # 火線の手前は低い青草で、炎が見える
             h *= 0.45
             if rng.random() < 0.55:
                 mesh = rng.choice(green)
-        o = scatter(mesh, (x, hill(z), z), h, rng)
+        o = scatter(mesh, (x, y, hill(y)), h, rng)
         if d < 0.5:
             burnt.append((o, u, h))
     for _ in range(16):  # 手前の長い穂
-        scatter(rng.choice(pale), (cx + rng.uniform(-2.5, 3.0), 0, camz - rng.uniform(1.7, 3.0)), rng.uniform(0.65, 1.0), rng, tilt=0.5)
+        scatter(rng.choice(pale), (cx + rng.uniform(-2.5, 3.0), camy + rng.uniform(1.7, 3.0), 0), rng.uniform(0.65, 1.0), rng, tilt=0.5)
     # 燃え跡の黒化と熾 (火線に沿って時刻とともに広がる。流体計算とは独立の塗り分け)
     char = mat((0.008, 0.007, 0.006), 1.0, noise=0.8, noise_scale=0.05)
     ember = mat((0.01, 0.004, 0.002), 0.9, emit=(1.0, 0.18, 0.02), emit_strength=6.0, noise=0)
@@ -550,50 +550,50 @@ def usfs(shot):
         j = min(int(u * (len(line) - 1)), len(line) - 2)
         a = u * (len(line) - 1) - j
         x = line[j][0] * (1 - a) + line[j + 1][0] * a + rng.gauss(0, 0.07) + abs(rng.gauss(0, 0.14))
-        z = line[j][1] * (1 - a) + line[j + 1][1] * a + abs(rng.gauss(0, 0.12))
+        y = line[j][1] * (1 - a) + line[j + 1][1] * a - abs(rng.gauss(0, 0.12))
         m = ember if i % 9 == 0 else char
-        o = sphere((x, 0.006, z), rng.uniform(0.008, 0.016) if m is ember else rng.uniform(0.04, 0.13), m, scale=(1, 0.12, 1), rough=0.3, seed=i % 7, sub=1)
+        o = sphere((x, y, 0.006), rng.uniform(0.008, 0.016) if m is ember else rng.uniform(0.04, 0.13), m, scale=(1, 1, 0.12), rough=0.3, seed=i % 7, sub=1)
         marks.append((o, u))
     for _ in range(140):  # 手前と隊員の前に立つ高い枯れ茎 (炎や脚を部分的に隠す)
-        x, z = cx + rng.uniform(-3.0, 3.2), rng.uniform(3.5, camz - 2.2)
-        if seg_dist(x, z, line)[0] > 0.3 and (z < 5.0 or rng.random() < 0.25):
-            scatter(rng.choice(pale), (x, 0, z), rng.uniform(0.6, 0.95), rng, tilt=0.35)
+        x, y = cx + rng.uniform(-3.0, 3.2), rng.uniform(4.5, camy + 2.2)
+        if seg_dist(x, y, line)[0] > 0.3 and (y > 3.0 or rng.random() < 0.25):
+            scatter(rng.choice(pale), (x, y, 0), rng.uniform(0.6, 0.95), rng, tilt=0.35)
     for _ in range(18):  # 画面手前を横切る白っぽい長い茎
-        scatter(rng.choice(pale), (cx + rng.uniform(-2.2, 2.4), 0, camz - rng.uniform(1.5, 2.4)), rng.uniform(0.8, 1.15), rng, tilt=0.7)
+        scatter(rng.choice(pale), (cx + rng.uniform(-2.2, 2.4), camy + rng.uniform(1.5, 2.4), 0), rng.uniform(0.8, 1.15), rng, tilt=0.7)
     stalk = mat((0.55, 0.52, 0.46), 0.8, noise=0.3, noise_scale=0.05, bump=0)
     for _ in range(35):  # 手前で弧を描く灰白の長い茎
-        x, z = cx + rng.uniform(-2.4, 2.6), camz - rng.uniform(1.6, 3.6)
+        x, y = cx + rng.uniform(-2.4, 2.6), camy + rng.uniform(1.6, 3.6)
         lean, h = rng.uniform(-0.7, 0.7), rng.uniform(0.45, 1.0)
-        p1 = (x + lean * 0.35, h * 0.75, z + rng.uniform(-0.15, 0.15))
-        cylinder((x, 0, z), p1, 0.004, stalk, r1=0.003, seg=4, caps=False)
-        cylinder(p1, (x + lean, h * rng.uniform(0.65, 0.95), p1[2]), 0.003, stalk, r1=0.0012, seg=4, caps=False)
+        p1 = (x + lean * 0.35, y - rng.uniform(-0.15, 0.15), h * 0.75)
+        cylinder((x, y, 0), p1, 0.004, stalk, r1=0.003, seg=4, caps=False)
+        cylinder(p1, (x + lean, p1[1], h * rng.uniform(0.65, 0.95)), 0.003, stalk, r1=0.0012, seg=4, caps=False)
     worker = firefighter(cam.ground(690, 470), 0.98)
     # 樹木: 手前左の太い幹、中景の疎林、奥の林
     big = lichen_bark((0.05, 0.04, 0.032), (0.4, 0.4, 0.36), 6.0, 0.44)
     g = cam.at(10, 300, 4.6)
-    cylinder((g[0] - 0.1, 0, g[2]), (g[0] + 0.05, 1.7, g[2]), 0.2, big, r1=0.16, seg=16)
-    cylinder((g[0] + 0.05, 1.7, g[2]), (g[0] - 0.15, 3.6, g[2]), 0.16, big, r1=0.11, seg=16)
+    cylinder((g[0] - 0.1, g[1], 0), (g[0] + 0.05, g[1], 1.7), 0.2, big, r1=0.16, seg=16)
+    cylinder((g[0] + 0.05, g[1], 1.7), (g[0] - 0.15, g[1], 3.6), 0.16, big, r1=0.11, seg=16)
     for i, px in enumerate((150, 265, 335, 440, 520, 575, 750, 800, 905, 1005, 1140, 1240)):
         d = rng.uniform(7.0, 13.0)
-        x, _, z = cam.at(px + rng.uniform(-30, 30), 250, d)
-        oak((x, hill(z), z), rng.uniform(4.0, 6.0), i + 3)
+        x, y, _ = cam.at(px + rng.uniform(-30, 30), 250, d)
+        oak((x, y, hill(y)), rng.uniform(4.0, 6.0), i + 3)
     trunk_bark = lichen_bark((0.028, 0.023, 0.019), (0.45, 0.45, 0.4), 11.0, 0.44)
     for _ in range(38):  # 中景の細く曲がった幹
-        x, _, z = cam.at(rng.uniform(-100, 1380), 250, rng.uniform(8, 24))
+        x, y, _ = cam.at(rng.uniform(-100, 1380), 250, rng.uniform(8, 24))
         r = rng.uniform(0.035, 0.085)
-        mid = (x + rng.uniform(-0.25, 0.25), hill(z) + rng.uniform(1.2, 2.0), z)
-        cylinder((x, hill(z), z), mid, r, trunk_bark, r1=r * 0.8, seg=8, caps=False)
-        cylinder(mid, (mid[0] + rng.uniform(-0.5, 0.5), mid[1] + rng.uniform(1.2, 2.2), z), r * 0.8, trunk_bark, r1=r * 0.35, seg=8, caps=False)
+        mid = (x + rng.uniform(-0.25, 0.25), y, hill(y) + rng.uniform(1.2, 2.0))
+        cylinder((x, y, hill(y)), mid, r, trunk_bark, r1=r * 0.8, seg=8, caps=False)
+        cylinder(mid, (mid[0] + rng.uniform(-0.5, 0.5), y, mid[2] + rng.uniform(1.2, 2.2)), r * 0.8, trunk_bark, r1=r * 0.35, seg=8, caps=False)
     for i in range(75):
-        x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(14, 45))
-        oak((x, hill(z), z), rng.uniform(4.0, 7.0), i + 40, detail=False)
+        x, y, _ = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(14, 45))
+        oak((x, y, hill(y)), rng.uniform(4.0, 7.0), i + 40, detail=False)
     for i in range(80):
-        x, _, z = cam.at(-250 + i * 22 + rng.uniform(-10, 10), 250, rng.uniform(55, 90))
-        broadleaf((x, hill(z) + rng.uniform(-0.5, 0.5), z), rng.uniform(4, 7.5), 5.0, color=(0.20, 0.22, 0.14), seed=i, trunk=False)
+        x, y, _ = cam.at(-250 + i * 22 + rng.uniform(-10, 10), 250, rng.uniform(55, 90))
+        broadleaf((x, y, hill(y) + rng.uniform(-0.5, 0.5)), rng.uniform(4, 7.5), 5.0, color=(0.20, 0.22, 0.14), seed=i, trunk=False)
     for _ in range(160):  # 低木と下枝の葉
-        x, _, z = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(9, 36))
+        x, y, _ = cam.at(rng.uniform(-200, 1480), 250, rng.uniform(9, 36))
         o = link(bpy.data.objects.new("bush", _leaves((0.21, 0.21, 0.12), rng.randrange(6))))
-        o.location = B((x, hill(z) + rng.uniform(0.1, 0.5), z))
+        o.location = B((x, y, hill(y) + rng.uniform(0.1, 0.5)))
         r = rng.uniform(0.25, 0.7)
         o.scale = (r, r, r * 0.7)
     cam_ob = bpy.context.scene.camera
@@ -621,79 +621,80 @@ def usfs(shot):
 def whirl(shot):
     """Texas A&M の火災旋風装置: 三角形に立てた鋼製スタッドの壁 3 枚と斜め支柱。"""
     world((0.07, 0.16, 0.45), (0.38, 0.48, 0.66), clouds=1.0, cloud_color=(0.8, 0.8, 0.82), cloud_scale=3.2)
-    sun((0.15, 0.6, 0.8), 4.0)
+    sun((0.15, -0.8, 0.6), 4.0)
     cam = Cam(shot)
     ground("asphalt")
-    box((3.5, -0.04, 6.5), (60, 0.09, 22), mat((0.30, 0.22, 0.17), 0.95, noise=0.75, noise_scale=0.035, bump=1.0))
+    box((3.5, 0.5, -0.04), (60, 22, 0.09), mat((0.30, 0.22, 0.17), 0.95, noise=0.75, noise_scale=0.035, bump=1.0))
     rng = random.Random(4)
     for _ in range(2500):  # 砂利
-        px, pz = 3.5 + rng.uniform(-7, 7), rng.uniform(4.5, 11.0)
-        sphere((px, 0.0, pz), rng.uniform(0.008, 0.022), mat(rng.choice([(0.32, 0.28, 0.25), (0.16, 0.13, 0.11), (0.45, 0.4, 0.36)]), 0.9, noise=0), sub=1)
+        px, py = 3.5 + rng.uniform(-7, 7), rng.uniform(2.5, -4.0)
+        sphere((px, py, 0.0), rng.uniform(0.008, 0.022), mat(rng.choice([(0.32, 0.28, 0.25), (0.16, 0.13, 0.11), (0.45, 0.4, 0.36)]), 0.9, noise=0), sub=1)
     galv = mat((0.27, 0.28, 0.285), 0.45, metal=0.8, noise=0.3, noise_scale=0.25, bump=0.15)
     sheet = mat((0.11, 0.115, 0.12), 0.5, metal=0.8, noise=0.4, noise_scale=0.5, bump=0.2)
     hole = mat((0.015, 0.015, 0.015), 0.8, noise=0)
     silver = mat((0.45, 0.46, 0.47), 0.35, metal=0.9, noise=0.25, noise_scale=0.2, bump=0)
     for o in shot["obstacles"]:
-        (cx, cy, cz), (L, H, th), ry = o["center"], o["size"], math.radians(o["rot_y"])
-        ax, az = (math.cos(ry), -math.sin(ry)), (math.sin(ry), math.cos(ry))
+        (cx, cy, _), (L, _, H), yaw = o["center"], o["size"], math.radians(o["rotation"][2])
+        ca, sa = math.cos(yaw), math.sin(yaw)
 
-        def w(u, y, v=0.0):
-            return (cx + ax[0] * u + az[0] * v, y, cz + ax[1] * u + az[1] * v)
+        def w(u, z, v=0.0):
+            """壁に沿って u、壁の手前 (-y 側) へ v だけ離れた点。"""
+            return (cx + ca * u + sa * v, cy + sa * u - ca * v, z)
 
-        box(w(0, H / 2), (L, H, 0.03), sheet, rot_y=ry)
+        box(w(0, H / 2), (L, 0.03, H), sheet, rot_z=yaw)
         n = int(L / 0.2) + 1
         for i in range(n):
             u = -L / 2 + i * L / (n - 1)
             end = i in (0, n - 1)
             for v in (0.045, -0.045):
-                box(w(u, H / 2, v), (0.09 if end else 0.04, H, 0.06), galv, rot_y=ry)
+                box(w(u, H / 2, v), (0.09 if end else 0.04, 0.06, H), galv, rot_z=yaw)
             for j in range(14):
-                box(w(u, 0.3 + j * 0.33, 0.077), (0.018, 0.04, 0.004), hole, rot_y=ry)
-        for y in (0.05, H * 0.83, H):
-            box(w(0, y, 0.085), (L, 0.09, 0.04), galv, rot_y=ry)
+                box(w(u, 0.3 + j * 0.33, 0.077), (0.018, 0.004, 0.04), hole, rot_z=yaw)
+        for z in (0.05, H * 0.83, H):
+            box(w(0, z, 0.085), (L, 0.04, 0.09), galv, rot_z=yaw)
     # 前面の斜め支柱と地面の枠 (参考映像の画素位置に合わせる)
     beam(cam.ground(205, 668), cam.at(590, 5, 6.85), 0.11, silver)
     beam(cam.ground(1235, 676), cam.at(815, 20, 6.85), 0.11, silver)
     beam(cam.ground(150, 582), cam.at(442, 135, 8.9), 0.08, silver)
     beam(cam.ground(1285, 560), cam.at(1008, 128, 8.9), 0.08, silver)
     for a, b in (((-40, 672), (668, 656)), ((770, 622), (1250, 660)), ((-20, 590), (440, 588)), ((1040, 566), (1300, 574))):
-        beam(cam.ground(*a, y=0.06), cam.ground(*b, y=0.06), 0.09, silver)
+        beam(cam.ground(*a, z=0.06), cam.ground(*b, z=0.06), 0.09, silver)
     for px in (422, 490, 582):
         g = cam.ground(px, 640)
-        cylinder(g, (g[0], 1.0, g[2]), 0.025, hole, seg=6)
+        cylinder(g, (g[0], g[1], 1.0), 0.025, hole, seg=6)
     for px, py in ((848, 615), (1085, 612), (1192, 590)):
         g = cam.ground(px, py)
-        cylinder(g, (g[0], 1.1, g[2]), 0.03, hole, seg=6)
+        cylinder(g, (g[0], g[1], 1.1), 0.03, hole, seg=6)
     # 黄色の区画線・コンクリートの重し・青いバケツ
-    beam(cam.ground(60, 718, y=0.012), cam.ground(238, 505, y=0.012), 0.11, mat((0.55, 0.36, 0.02), 0.7, noise=0.3, noise_scale=0.1))
+    beam(cam.ground(60, 718, z=0.012), cam.ground(238, 505, z=0.012), 0.11, mat((0.55, 0.36, 0.02), 0.7, noise=0.3, noise_scale=0.1))
     g = cam.ground(70, 660)
-    cylinder(g, (g[0], 0.42, g[2]), 0.28, mat((0.28, 0.27, 0.25), 0.9, noise=0.4, noise_scale=0.15))
+    cylinder(g, (g[0], g[1], 0.42), 0.28, mat((0.28, 0.27, 0.25), 0.9, noise=0.4, noise_scale=0.15))
     g = cam.ground(1220, 610)
-    cylinder(g, (g[0], 0.38, g[2]), 0.13, mat((0.02, 0.05, 0.25), 0.4))
+    cylinder(g, (g[0], g[1], 0.38), 0.13, mat((0.02, 0.05, 0.25), 0.4))
     # 壁の裏の建屋、遠景の車両・人・樹木
-    box(cam.at(410, 345, 13.0), (0.85, 6.6, 1.5), mat((0.42, 0.34, 0.24), 0.9, noise=0.2, noise_scale=0.6), bevel=0.03)
-    box(cam.at(1150, 462, 20), (6.0, 0.75, 1.0), mat((0.36, 0.31, 0.25), 0.9, noise=0.2, noise_scale=0.6))
+    box(cam.at(410, 345, 13.0), (0.85, 1.5, 6.6), mat((0.42, 0.34, 0.24), 0.9, noise=0.2, noise_scale=0.6), bevel=0.03)
+    box(cam.at(1150, 462, 20), (6.0, 1.0, 0.75), mat((0.36, 0.31, 0.25), 0.9, noise=0.2, noise_scale=0.6))
     white = mat((0.75, 0.76, 0.78), 0.3, metal=0.2)
     dark = mat((0.01, 0.01, 0.012), 0.6)
-    for px, py, d, sz in ((215, 462, 30, (2.8, 1.6, 2.0)), (360, 466, 36, (1.6, 1.7, 2.0)), (300, 462, 42, (1.4, 1.6, 2.0))):
+    for px, py, d, sz in ((215, 462, 30, (2.8, 2.0, 1.6)), (360, 466, 36, (1.6, 2.0, 1.7)), (300, 462, 42, (1.4, 2.0, 1.6))):
         p = cam.at(px, py, d)
         box(p, sz, white, bevel=0.3)
         for dx in (-sz[0] * 0.32, sz[0] * 0.32):
-            cylinder((p[0] + dx, 0.38, p[2] + 1.0), (p[0] + dx, 0.38, p[2] + 1.15), 0.38, dark, seg=16)
+            cylinder((p[0] + dx, p[1] - 1.0, 0.38), (p[0] + dx, p[1] - 1.15, 0.38), 0.38, dark, seg=16)
     sphere(cam.at(262, 440, 34), 0.75, white)
     for px, col in ((148, (0.12, 0.2, 0.35)), (163, (0.03, 0.03, 0.04))):
         g = cam.at(px, 472, 27)
-        person((g[0], 0, g[2]), color=col)
+        person((g[0], g[1], 0), color=col)
     for i in range(46):
         px = -120 + i * 34 + rng.uniform(-18, 18)
         d = rng.uniform(46, 70)
         top = rng.uniform(268, 360) if (px < 390 or px > 1000) else rng.uniform(330, 400)
-        h = cam.at(px, top, d)[1]
-        x, _, z = cam.at(px, 450, d)
-        broadleaf((x, 0, z), h, h * rng.uniform(0.6, 0.85), color=(0.045, 0.085, 0.022), seed=i, trunk=i % 3 == 0)
+        h = cam.at(px, top, d)[2]
+        x, y, _ = cam.at(px, 450, d)
+        broadleaf((x, y, 0), h, h * rng.uniform(0.6, 0.85), color=(0.045, 0.085, 0.022), seed=i, trunk=i % 3 == 0)
     for i in range(60):
-        x, _, z = cam.at(-150 + i * 27, 450, 80)
-        broadleaf((x, 0, z), rng.uniform(4, 6.5), 5.0, color=(0.03, 0.06, 0.02), seed=i + 100, trunk=False)
+        x, y, _ = cam.at(-150 + i * 27, 450, 80)
+        broadleaf((x, y, 0), rng.uniform(4, 6.5), 5.0, color=(0.03, 0.06, 0.02), seed=i + 100, trunk=False)
     static_merge(shot)
 
 

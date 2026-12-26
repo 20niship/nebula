@@ -34,7 +34,7 @@ void main() {
 
     float rho0 = pc.stretchCompliance; // pbf_density.comp と同じ規約
     float rho_i = readFloat(pc.densityIdx, idx);
-    float surfaceDensityRatio = readFloat(pc.foamParamsIdx, 15u);
+    float surfaceDensityRatio = readFloat(pc.foamParamsIdx, 17u);
     if (rho_i > rho0 * surfaceDensityRatio) return; // 表面近傍(低密度)の粒子のみ対象
 
     vec3 pi = readVec4(pc.posIdx, idx).xyz;

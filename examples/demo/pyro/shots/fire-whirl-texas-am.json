@@ -2,8 +2,8 @@
  "category": "B",
  "domain": [
   7,
-  12,
-  7
+  7,
+  12
  ],
  "res": 192,
  "fps": 30,
@@ -13,13 +13,13 @@
  "camera": {
   "position": [
    2.97,
-   1.5,
-   12.25
+   -5.25,
+   1.5
   ],
   "target": [
    2.97,
-   2.09,
-   5.35
+   1.65,
+   2.09
   ],
   "vfov": 42,
   "resolution": [
@@ -43,15 +43,15 @@
   "turb_scale": 0.25,
   "vorticity": 14,
   "buoyancy": 0.016,
-  "swirl": 8,
+  "swirl": -8,
   "swirl_radius": 0.55,
   "swirl_height": 7,
   "swirl_inflow": 1.6,
   "swirl_updraft": 4,
   "swirl_center": [
    3.5,
-   0,
-   3.5
+   3.5,
+   0
   ],
   "wind": [
    -1.6,
@@ -74,13 +74,13 @@
    "shape": "cylinder",
    "center": [
     3.5,
-    0.25,
-    3.5
+    3.5,
+    0.25
    ],
    "size": [
     0.52,
-    0.25,
-    0.52
+    0.52,
+    0.25
    ],
    "t0": 0,
    "fade_in": 0.0,
@@ -88,8 +88,8 @@
    "temperature": 1200,
    "velocity": [
     0,
-    1.5,
-    0
+    0,
+    1.5
    ],
    "vel_rate": 2,
    "noise": 0.45,
@@ -103,8 +103,8 @@
    "shape": "sphere",
    "center": [
     3.85,
-    0.3,
-    3.7
+    3.3,
+    0.3
    ],
    "size": [
     0.3,
@@ -128,45 +128,45 @@
    "shape": "box",
    "center": [
     2.01,
-    2.45,
-    3.67
+    3.33,
+    2.45
    ],
    "size": [
     3.55,
-    4.9,
-    0.12
+    0.12,
+    4.9
    ],
-   "rot_y": -53.6,
+   "rotation": [0, 0, -53.6],
    "look": "none"
   },
   {
    "shape": "box",
    "center": [
     4.99,
-    2.45,
-    3.67
+    3.33,
+    2.45
    ],
    "size": [
     3.55,
-    4.9,
-    0.12
+    0.12,
+    4.9
    ],
-   "rot_y": 53.6,
+   "rotation": [0, 0, 53.6],
    "look": "none"
   },
   {
    "shape": "box",
    "center": [
     3.5,
-    2.45,
-    1.9
+    5.1,
+    2.45
    ],
    "size": [
     4.7,
-    4.9,
-    0.12
+    0.12,
+    4.9
    ],
-   "rot_y": 0,
+   "rotation": [0, 0, 0],
    "look": "none"
   }
  ],

@@ -47,8 +47,8 @@ void main() {
         if (shape == EMITTER_SHAPE_SPHERE) {
             inside = dot(d, d) <= sz.x * sz.x;
         } else if (shape == EMITTER_SHAPE_ELLIPSE) {
-            float e = (d.x * d.x) / (sz.x * sz.x) + (d.z * d.z) / (sz.z * sz.z);
-            inside = (e <= 1.0) && (abs(d.y) <= sz.y);
+            float e = (d.x * d.x) / (sz.x * sz.x) + (d.y * d.y) / (sz.y * sz.y); // XY 平面の楕円 × Z 半高さ
+            inside = (e <= 1.0) && (abs(d.z) <= sz.z);
         } else {
             // EMITTER_SHAPE_AABB
             inside = abs(d.x) <= sz.x && abs(d.y) <= sz.y && abs(d.z) <= sz.z;

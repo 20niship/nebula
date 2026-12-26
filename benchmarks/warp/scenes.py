@@ -14,7 +14,7 @@ from pathlib import Path
 DOMAIN = 10.0  # 立方体ドメイン [m] (原点固定)
 CELL = DOMAIN / 64.0  # グリッドセル [m]
 DT = 1.0 / 60.0  # フレーム dt [s]
-GRAVITY = 9.8  # -Y 方向 [m/s^2]
+GRAVITY = 9.8  # -Z 方向 [m/s^2]
 WARMUP = 30  # 計測しないウォームアップフレーム数 (GPU クロック上昇待ちも兼ねる)
 FRAMES = 100  # 計測フレーム数
 
@@ -54,8 +54,8 @@ SCENES = {
         substeps=20,
         flip_ratio=-1.0,
         material=dict(model="dp", rho0=1600.0, E=1e5, nu=0.3, M=0.577, qc=0.0),
-        block_min=(3.8, 0.5, 3.8),
-        block_n=(30, 50, 30),
+        block_min=(3.8, 3.8, 0.5),
+        block_n=(30, 30, 50),
         # 砂は Newton の granular example 既定 (剛に近い弾性 + Drucker-Prager 降伏) に摩擦係数 tan(30°) だけ合わせる
         newton=dict(substeps=2, density=1600.0, friction=0.577, max_iterations=250, tolerance=1e-4),
     ),
@@ -66,7 +66,7 @@ SCENES = {
         title_en="Soft body (XPBD, tet cube)",
         substeps=15,
         iters=5,
-        offset=(3.5, 5.0, 3.5),
+        offset=(3.5, 3.5, 5.0),
         stretch_compliance=1e-5,
         vol_compliance=5e-4,
         linear_damping=0.03,

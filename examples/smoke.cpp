@@ -107,7 +107,9 @@ private:
     // 煙パラメータ
     gravity_ = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 2.0f); // 弱い重力（浮力が上回る）; Z-up
     engine_.addForce(gravity_);
-    engine_.pc_.smokeRiseAccel   = args.rise_accel;
+    auto rise        = GravityForce::FromAcceleration({0.0f, 0.0f, args.rise_accel}); // 煙だけに効く上向きの加速度
+    rise->affectMask = ForceAffectTypeFlag(4u);
+    engine_.addForce(rise);
     engine_.pc_.smokeDamping     = args.smoke_damping;
     engine_.pc_.linearDamping    = 0.02f;
     engine_.pbfIterations        = 0; // 密度拘束なし（煙は圧縮可能）

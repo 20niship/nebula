@@ -62,7 +62,7 @@ def parcel_volume(shot, group, look):
             dense[z : z + 8, y : y + 8, x : x + 8] = data[0, k]
         dense[dense < lk["density_cut"]] = 0
         g = vdb.FloatGrid()
-        g.copyFromArray(np.ascontiguousarray(dense.transpose(2, 0, 1)[:, ::-1, :]), ijk=(int(lo[0]), int(-(lo[2] + ext[2])), int(lo[1])), tolerance=0.002)
+        g.copyFromArray(np.ascontiguousarray(dense.transpose(2, 1, 0)), ijk=tuple(int(v) for v in lo), tolerance=0.002)
         g.transform = vdb.createLinearTransform(voxelSize=cell)
         g.name = "density"
         g.gridClass = vdb.GridClass.FOG_VOLUME
@@ -156,9 +156,8 @@ def body_objects(shot, materials, rough=0.12):
         for i, o in enumerate(pool):
             x, y, z, qw, qx, qy, qz, sx, sy, sz, _ = (float(v) for v in rec[i])
             o.location = B((x, y, z))
-            # sim (Y-up) の回転と寸法を Blender (Z-up) へ: (x, y, z) -> (x, -z, y)
-            o.rotation_quaternion = Quaternion((qw, qx, -qz, qy))
-            o.scale = (sx, sz, sy)
+            o.rotation_quaternion = Quaternion((qw, qx, qy, qz))
+            o.scale = (sx, sy, sz)
 
     return update
 
@@ -180,9 +179,8 @@ def cloth_object(shot, material):
         nv, nt = struct.unpack_from("<2I", raw)
         x = np.frombuffer(raw, np.float32, nv * 3, 8).reshape(nv, 3)
         idx = np.frombuffer(raw, np.uint32, nt * 3, 8 + nv * 12).reshape(nt, 3)
-        co = np.stack([x[:, 0], -x[:, 2], x[:, 1]], axis=1)
         me = bpy.data.meshes.new("cloth")
-        me.from_pydata(co.tolist(), [], idx.tolist())
+        me.from_pydata(x.tolist(), [], idx.tolist())
         me.materials.append(material)
         for p in me.polygons:
             p.use_smooth = True
@@ -255,82 +253,82 @@ def hooks(shot, per_frame=(), per_time=()):
 
 def bakerrisk(shot):
     world((0.24, 0.45, 0.72), (0.62, 0.74, 0.84), clouds=0.25)
-    sun((0.35, 0.75, 0.55), 3.8)
+    sun((0.35, -0.55, 0.75), 3.8)
     ground("concrete")
-    box((13, 0.003, 14), (90, 0.006, 26), mat((0.42, 0.33, 0.22), 0.95, noise=0.3, noise_scale=1.2, bump=0.5))  # 土ぼこりをかぶった舗装
+    box((13, 4, 0.003), (90, 26, 0.006), mat((0.42, 0.33, 0.22), 0.95, noise=0.3, noise_scale=1.2, bump=0.5))  # 土ぼこりをかぶった舗装
     rng = random.Random(3)
     # 手前の砂利と草
     gravel = mat((0.30, 0.19, 0.10), 0.95, noise=0.5, noise_scale=0.15, bump=1.0)
-    box((13, 0.005, 26.5), (60, 0.01, 7.0), gravel)
+    box((13, -8.5, 0.005), (60, 7.0, 0.01), gravel)
     for _ in range(1400):
-        sphere((rng.uniform(-2, 28), 0.01, rng.uniform(23.2, 29)), rng.uniform(0.015, 0.06), gravel, scale=(1, 0.6, 1), rough=0.4, seed=rng.randint(0, 7), sub=1)
-    tufts(13, 23.6, 22, 1.2, 70, 0.28, color=(0.08, 0.11, 0.03))
+        sphere((rng.uniform(-2, 28), rng.uniform(-5.2, -11), 0.01), rng.uniform(0.015, 0.06), gravel, scale=(1, 1, 0.6), rough=0.4, seed=rng.randint(0, 7), sub=1)
+    tufts(13, -5.6, 22, 1.2, 70, 0.28, color=(0.08, 0.11, 0.03))
     # 地面に這うケーブル
     cable = mat((0.03, 0.03, 0.035), 0.6, noise=0)
-    for z0 in (13.5, 15.5, 18.5):
-        p = (-4.0, 0.03, z0 + rng.uniform(-1, 1))
+    for y0 in (4.5, 2.5, -0.5):
+        p = (-4.0, y0 - rng.uniform(-1, 1), 0.03)
         for k in range(1, 17):
-            q = (-4.0 + k * 2.2, 0.03, z0 + rng.uniform(-0.6, 0.6))
+            q = (-4.0 + k * 2.2, y0 - rng.uniform(-0.6, 0.6), 0.03)
             cylinder(p, q, 0.035, cable, seg=5)
             p = q
     # 遠景の丘 (灌木に覆われた斜面)
     hill = mat((0.065, 0.07, 0.03), 1.0, noise=0.7, noise_scale=1.6, bump=1.0)
-    ridge(-70, 27, hill, x0=-160, x1=190, seed=3, step=3.0, depth=45)
+    ridge(88, 27, hill, x0=-160, x1=190, seed=3, step=3.0, depth=45)
     for _ in range(3600):
         x, u = rng.uniform(-55, 85), rng.random()
-        # ridge の斜面 (手前の麓 z=-25 → 稜線 z=-70) に灌木を置く
-        tree((x, u * 20.0 - 0.5, -25.0 - u * 45.0), rng.uniform(1.0, 2.4), color=(0.062 + 0.06 * rng.random(), 0.068 + 0.045 * rng.random(), 0.03), seed=rng.randint(0, 40), trunk=False)
+        # ridge の斜面 (手前の麓 y=43 → 稜線 y=88) に灌木を置く
+        tree((x, 43.0 + u * 45.0, u * 20.0 - 0.5), rng.uniform(1.0, 2.4), color=(0.062 + 0.06 * rng.random(), 0.068 + 0.045 * rng.random(), 0.03), seed=rng.randint(0, 40), trunk=False)
     steel = mat((0.05, 0.04, 0.032), 0.55, metal=0.6, noise=0.5, noise_scale=0.3)
     rust = mat((0.085, 0.048, 0.028), 0.65, metal=0.5, noise=0.6, noise_scale=0.25)
     # 波板の囲い
-    x0, x1, z0, z1, H = 5.0, 21.0, 7.5, 11.0, 2.3
+    x0, x1, y0, y1, H = 5.0, 21.0, 10.5, 7.0, 2.3
     n = 64
     for k in range(n + 1):
         x = x0 + (x1 - x0) * k / n
-        for z in (z0, z1):
-            box((x, H / 2, z), ((x1 - x0) / n * 0.82, H * (0.97 + 0.03 * rng.random()), 0.1), rust if k % 3 else steel)
-            cylinder((x + 0.11, 0, z + 0.06), (x + 0.11, H, z + 0.06), 0.03, steel, seg=6)
+        for y in (y0, y1):
+            box((x, y, H / 2), ((x1 - x0) / n * 0.82, 0.1, H * (0.97 + 0.03 * rng.random())), rust if k % 3 else steel)
+            cylinder((x + 0.11, y - 0.06, 0), (x + 0.11, y - 0.06, H), 0.03, steel, seg=6)
     for x in (x0, x1):
-        box((x, H / 2, (z0 + z1) / 2), (0.15, H, z1 - z0), rust)
-    for y in (0.25, H - 0.1):
-        cylinder((x0, y, z1 + 0.09), (x1, y, z1 + 0.09), 0.045, steel, seg=8)
+        box((x, (y0 + y1) / 2, H / 2), (0.15, y0 - y1, H), rust)
+    for z in (0.25, H - 0.1):
+        cylinder((x0, y1 - 0.09, z), (x1, y1 - 0.09, z), 0.045, steel, seg=8)
     # 背後のフェンス
     for i in range(20):
         x = -2 + i * 1.7
-        cylinder((x, 0, -3), (x, 4.3, -3), 0.06, steel, seg=6)
-    for y in (3.3, 4.25):
-        cylinder((-2, y, -3), (30.3, y, -3), 0.05, steel, seg=6)
+        cylinder((x, 21, 0), (x, 21, 4.3), 0.06, steel, seg=6)
+    for z in (3.3, 4.25):
+        cylinder((-2, 21, z), (30.3, 21, z), 0.05, steel, seg=6)
     # 計器箱と看板
-    box((10.6, 0.3, 13.4), (1.0, 0.45, 0.6), steel, bevel=0.05)
-    sx, sz = 14.3, 18.5
-    box((sx, 0.88, sz), (2.5, 1.15, 0.08), mat((0.68, 0.7, 0.7), 0.5, noise=0.05))
+    box((10.6, 4.6, 0.3), (1.0, 0.6, 0.45), steel, bevel=0.05)
+    sx, sy = 14.3, -0.5
+    box((sx, sy, 0.88), (2.5, 0.08, 1.15), mat((0.68, 0.7, 0.7), 0.5, noise=0.05))
     ink = mat((0.02, 0.02, 0.025), 0.8, noise=0)
-    box((sx - 1.02, 1.3, sz + 0.05), (0.26, 0.16, 0.01), mat((0.45, 0.03, 0.03), 0.6, noise=0))
+    box((sx - 1.02, sy - 0.05, 1.3), (0.26, 0.01, 0.16), mat((0.45, 0.03, 0.03), 0.6, noise=0))
     for row in range(4):
-        y = 1.12 - row * 0.2
+        z = 1.12 - row * 0.2
         for x0_, w in ((-1.1, 0.95), (0.15, 0.85)):
             x = sx + x0_
             while x < sx + x0_ + w:
                 ww = rng.uniform(0.04, 0.12)
-                box((x + ww / 2, y, sz + 0.05), (ww, rng.uniform(0.06, 0.09), 0.01), ink)
+                box((x + ww / 2, sy - 0.05, z), (ww, 0.01, rng.uniform(0.06, 0.09)), ink)
                 x += ww + 0.035
     for x in (sx - 1.0, sx + 1.0):
-        cylinder((x, 0, sz), (x, 0.35, sz), 0.045, steel, seg=8)
-        sphere((x, 0.07, sz), 0.08, ink, sub=2)
+        cylinder((x, sy, 0), (x, sy, 0.35), 0.045, steel, seg=8)
+        sphere((x, sy, 0.07), 0.08, ink, sub=2)
     merge_background(shot)
     water = parcel_volume(shot, 0, dict(density_scale=0.1, albedo=(0.995, 0.998, 1.0), anisotropy=0.0, density_cut=0.02, fill=0.02))
     cloth = cloth_object(shot, sheet_material((0.72, 0.84, 1.0), translucency=0.06, rough=0.25))
     return hooks(shot, per_frame=(cloth, water), per_time=(camera_shake(0.08, 0.006, 4.0),))
 
 
-def pine(x, z, h, rng, needle, trunk):
+def pine(x, y, h, rng, needle, trunk):
     """幹の高い松 (樹冠は上部に寄る)。"""
-    cylinder((x, 0, z), (x, h * 0.75, z), h * 0.012, trunk, r1=h * 0.006, seg=6)
+    cylinder((x, y, 0), (x, y, h * 0.75), h * 0.012, trunk, r1=h * 0.006, seg=6)
     for i in range(7):
         u = i / 6
         r = h * (0.13 - 0.07 * u) * rng.uniform(0.8, 1.25)
         o = link(bpy.data.objects.new("pine", _clump_mesh(needle, rng.randint(0, 4))))
-        o.location = B((x + rng.uniform(-1, 1) * h * 0.04, h * (0.52 + 0.46 * u), z + rng.uniform(-1, 1) * h * 0.04))
+        o.location = B((x + rng.uniform(-1, 1) * h * 0.04, y - rng.uniform(-1, 1) * h * 0.04, h * (0.52 + 0.46 * u)))
         o.scale = (r, r, r * 0.7)
         o.rotation_euler.z = rng.uniform(0, 6.28)
 
@@ -343,39 +341,39 @@ def merge_background(shot):
 
 def woodworks(shot):
     world((0.045, 0.13, 0.36), (0.36, 0.52, 0.74), clouds=0.12)
-    sun((0.55, 0.6, 0.55), 4.6, color=(1.0, 0.93, 0.82))
+    sun((0.55, -0.55, 0.6), 4.6, color=(1.0, 0.93, 0.82))
     ground("sand")
-    box((15, 0.008, 26), (50, 0.016, 34), mat((0.34, 0.30, 0.23), 0.95, noise=0.35, noise_scale=1.5, bump=0.8))
+    box((15, 10, 0.008), (50, 34, 0.016), mat((0.34, 0.30, 0.23), 0.95, noise=0.35, noise_scale=1.5, bump=0.8))
     rng = random.Random(5)
     needle, trunk = (0.014, 0.028, 0.012), mat((0.06, 0.035, 0.02), 0.95, noise_scale=0.3)
     for _ in range(420):
         x = rng.uniform(-55, 95)
-        pine(x, rng.uniform(-78, -48), rng.uniform(9, 17) * (1.0 if x < 18 or x > 36 else 0.85), rng, needle, trunk)
-    treeline(-46, -60, 100, 5.0, 240, color=(0.018, 0.033, 0.012), depth=5)
+        pine(x, rng.uniform(114, 84), rng.uniform(9, 17) * (1.0 if x < 18 or x > 36 else 0.85), rng, needle, trunk)
+    treeline(82, -60, 100, 5.0, 240, color=(0.018, 0.033, 0.012), depth=5)
     for _ in range(500):
-        sphere((rng.uniform(-10, 45), 0.02, rng.uniform(24, 50)), rng.uniform(0.03, 0.12), mat((0.2, 0.17, 0.12), 0.95), scale=(1, 0.5, 1), rough=0.4, seed=rng.randint(0, 9), sub=1)
+        sphere((rng.uniform(-10, 45), rng.uniform(12, -14), 0.02), rng.uniform(0.03, 0.12), mat((0.2, 0.17, 0.12), 0.95), scale=(1, 1, 0.5), rough=0.4, seed=rng.randint(0, 9), sub=1)
     # CLT の 2 階建て試験体
     clt = mat((0.50, 0.25, 0.075), 0.6, noise=0.35, noise_scale=0.35)
     seam, dark = mat((0.16, 0.07, 0.025), 0.8), mat((0.015, 0.012, 0.01), 0.9, noise=0)
     conc = mat((0.62, 0.6, 0.55), 0.85, noise=0.15, noise_scale=1.0)
-    for x, z in ((23.3, 13), (26.6, 13)):
-        box((x, 2.6, z), (2.8, 5.2, 4.5), clt, bevel=0.03)
-        for y in (0.06, 2.6, 5.2):
-            box((x, y, z), (2.95, 0.14, 4.65), seam)
+    for x, y in ((23.3, 23), (26.6, 23)):
+        box((x, y, 2.6), (2.8, 4.5, 5.2), clt, bevel=0.03)
+        for z in (0.06, 2.6, 5.2):
+            box((x, y, z), (2.95, 4.65, 0.14), seam)
         for k in range(-2, 3):
-            box((x + k * 0.55, 2.6, z + 2.26), (0.025, 5.2, 0.01), seam)
-    box((30.0, 1.2, 15), (2.2, 2.4, 3.0), clt, bevel=0.03)
-    box((34.0, 1.9, 20), (5.0, 3.8, 4.0), conc, bevel=0.06)
-    box((34.3, 1.45, 22.01), (2.4, 2.9, 0.04), dark)
+            box((x + k * 0.55, y - 2.26, 2.6), (0.025, 0.01, 5.2), seam)
+    box((30.0, 21, 1.2), (2.2, 3.0, 2.4), clt, bevel=0.03)
+    box((34.0, 16, 1.9), (5.0, 4.0, 3.8), conc, bevel=0.06)
+    box((34.3, 13.99, 1.45), (2.4, 0.04, 2.9), dark)
     for dx in (-1.3, 1.3):
-        box((34.3 + dx, 1.5, 22.05), (0.14, 3.0, 0.1), conc)
+        box((34.3 + dx, 13.95, 1.5), (0.14, 0.1, 3.0), conc)
     for _ in range(14):
-        box((rng.uniform(-3, 6), 0.3, rng.uniform(8, 16)), (rng.uniform(0.8, 2.5), rng.uniform(0.3, 0.7), 0.8), clt, rot_y=rng.uniform(-0.4, 0.4))
+        box((rng.uniform(-3, 6), rng.uniform(28, 20), 0.3), (rng.uniform(0.8, 2.5), 0.8, rng.uniform(0.3, 0.7)), clt, rot_z=rng.uniform(-0.4, 0.4))
     tint = height_tint(shot, shot["look"], (0.3, 0.29, 0.27), (0.97, 0.96, 0.94), 4.0, 11.0)
     stem = parcel_volume(shot, 0, dict(height_tint_target=False, density_scale=0.9, albedo=(0.17, 0.16, 0.15), anisotropy=0.2, density_cut=0.04))
     dust = parcel_volume(shot, 1, dict(height_tint_target=False, density_scale=1.0, albedo=(0.80, 0.73, 0.62), anisotropy=0.2, bounces=3, density_cut=0.04))
     merge_background(shot)
-    flash = point_light((15, 4.0, 20), 0.0, (1.0, 0.55, 0.2), radius=3.0)
+    flash = point_light((15, 16, 4.0), 0.0, (1.0, 0.55, 0.2), radius=3.0)
 
     def light(t):
         flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / shot["look"].get("flash_tau", 0.35))
@@ -415,33 +413,33 @@ def sea(size=60000.0):
     return mesh_obj("sea", bm, m)
 
 
-def ship(x, z, length, m):
+def ship(x, y, length, m):
     hullh = length * 0.06
-    box((x, hullh * 0.5, z), (length, hullh, length * 0.11), m, bevel=hullh * 0.3)
-    box((x - length * 0.05, hullh * 1.6, z), (length * 0.3, hullh * 1.2, length * 0.07), m)
-    box((x + length * 0.02, hullh * 2.6, z), (length * 0.1, hullh, length * 0.05), m)
+    box((x, y, hullh * 0.5), (length, length * 0.11, hullh), m, bevel=hullh * 0.3)
+    box((x - length * 0.05, y, hullh * 1.6), (length * 0.3, length * 0.07, hullh * 1.2), m)
+    box((x + length * 0.02, y, hullh * 2.6), (length * 0.1, length * 0.05, hullh), m)
     for dx, h in ((-0.02, 0.17), (0.12, 0.12), (-0.3, 0.08)):
-        cylinder((x + dx * length, hullh, z), (x + dx * length, length * h, z), length * 0.006, m, seg=6)
+        cylinder((x + dx * length, y, hullh), (x + dx * length, y, length * h), length * 0.006, m, seg=6)
 
 
 def swordfish(shot):
     world((0.14, 0.23, 0.40), (0.36, 0.50, 0.62), clouds=0.65, cloud_color=(0.30, 0.37, 0.48), cloud_scale=2.2)
-    sun((-0.25, 0.55, 0.8), 4.6, color=(0.95, 0.98, 1.0))
+    sun((-0.25, -0.8, 0.55), 4.6, color=(0.95, 0.98, 1.0))
     sea()
-    cx, cz = 650.0, 300.0
+    cx, cy = 650.0, 420.0
     hull = mat((0.015, 0.02, 0.03), 0.7, noise=0.1)
-    ship(cx - 75, cz + 560, 95, hull)  # 艦は水柱の手前に置かないと隠れる
-    ship(cx + 85, cz + 540, 50, hull)
+    ship(cx - 75, cy - 560, 95, hull)  # 艦は水柱の手前に置かないと隠れる
+    ship(cx + 85, cy - 540, 50, hull)
     # 手前のリーフに砕ける白波
     foam = mat((0.72, 0.77, 0.8), 0.8, noise=0.4, noise_scale=3.0)
     rng = random.Random(6)
     for dist, n, w in ((150, 60, 1.0), (255, 45, 0.7), (520, 25, 0.6)):
         for _ in range(n):
             x = cx + rng.uniform(-0.5, 0.5) * dist * 0.9
-            z = 1900 - dist + rng.gauss(0, 7.0) + 6.0 * math.sin(x * 0.09 + dist)
+            y = -1180 + dist - rng.gauss(0, 7.0) - 6.0 * math.sin(x * 0.09 + dist)
             L = rng.uniform(1.0, 7.0) * w
             for k in range(6):
-                sphere((x + rng.uniform(-L, L), 0.0, z + rng.uniform(-1, 1)), rng.uniform(0.25, 0.7), foam, scale=(L * 0.5, 0.35, 0.8), rough=0.35, seed=k, sub=1)
+                sphere((x + rng.uniform(-L, L), y - rng.uniform(-1, 1), 0.0), rng.uniform(0.25, 0.7), foam, scale=(L * 0.5, 0.8, 0.35), rough=0.35, seed=k, sub=1)
     water = parcel_volume(shot, 0, dict(density_scale=shot["look"].get("water_density", 0.2), albedo=(0.965, 0.997, 1.0), anisotropy=0.0, bounces=10, density_cut=0.03))  # 1960 年代のカラーフィルムの青緑寄り
     return hooks(shot, per_frame=(water,))
 
@@ -485,11 +483,11 @@ def concrete_mat(color):
     return m
 
 
-def prism(pts, z0, z1, m):
-    """正面形 pts (x, y) を z0..z1 に押し出す。"""
+def prism(pts, y0, y1, m):
+    """正面形 pts (x, z) を y0..y1 に押し出す。"""
     bm = bmesh.new()
-    a = [bm.verts.new(B((x, y, z0))) for x, y in pts]
-    c = [bm.verts.new(B((x, y, z1))) for x, y in pts]
+    a = [bm.verts.new(B((x, y0, z))) for x, z in pts]
+    c = [bm.verts.new(B((x, y1, z))) for x, z in pts]
     bm.faces.new(a)
     bm.faces.new(c[::-1])
     for i in range(len(pts)):
@@ -501,37 +499,37 @@ def prism(pts, z0, z1, m):
 
 def blast(shot):
     world((0.24, 0.27, 0.27), (0.50, 0.52, 0.50), clouds=0.55, cloud_color=(0.30, 0.32, 0.33), cloud_scale=1.6)
-    sun((0.45, 0.6, 0.65), 1.8, color=(0.95, 0.96, 1.0), angle=20.0)
+    sun((0.45, -0.65, 0.6), 1.8, color=(0.95, 0.96, 1.0), angle=20.0)
     ground("dirt")
     rng = random.Random(2)
-    box((11, 0.006, 19), (40, 0.012, 14), mat((0.10, 0.085, 0.035), 0.97, noise=0.6, noise_scale=1.4, bump=1.0))
-    tufts(11, 17, 36, 12, 2200, 0.22, color=(0.11, 0.13, 0.03))
-    tufts(11, 12.5, 20, 3, 500, 0.3, color=(0.22, 0.17, 0.06))
+    box((11, 3, 0.006), (40, 14, 0.012), mat((0.10, 0.085, 0.035), 0.97, noise=0.6, noise_scale=1.4, bump=1.0))
+    tufts(11, 5, 36, 12, 2200, 0.22, color=(0.11, 0.13, 0.03))
+    tufts(11, 9.5, 20, 3, 500, 0.3, color=(0.22, 0.17, 0.06))
     for _ in range(300):
-        sphere((rng.uniform(1, 21), 0.02, rng.uniform(10, 18)), rng.uniform(0.03, 0.14), mat((0.16, 0.14, 0.11), 0.95), scale=(1, 0.5, 1), rough=0.4, seed=rng.randint(0, 9), sub=1)
-    treeline(-30, -45, 75, 4.5, 220, color=(0.028, 0.05, 0.016), depth=8)
+        sphere((rng.uniform(1, 21), rng.uniform(12, 4), 0.02), rng.uniform(0.03, 0.14), mat((0.16, 0.14, 0.11), 0.95), scale=(1, 1, 0.5), rough=0.4, seed=rng.randint(0, 9), sub=1)
+    treeline(52, -45, 75, 4.5, 220, color=(0.028, 0.05, 0.016), depth=8)
     conc = concrete_mat((0.145, 0.14, 0.10))
     dark = mat((0.012, 0.011, 0.009), 0.95, noise=0)
     # 背の高い本体 (上部は面取り) と左右の下屋
-    prism(((4.6, 3.9), (17.4, 3.9), (17.4, 10.2), (15.6, 12.6), (6.6, 12.6), (4.6, 10.6)), 3.0, 8.6, conc)
-    box((11, 2.0, 5.0), (12.8, 4.0, 4.4), dark)
-    box((11, 4.2, 9.0), (12.6, 0.55, 1.7), conc, bevel=0.03)
-    box((11, 9.7, 8.65), (13.2, 0.55, 0.3), conc, bevel=0.03)
-    box((3.0, 2.9, 7.0), (3.4, 5.8, 3.6), conc, bevel=0.04)
-    box((0.3, 1.6, 8.0), (2.2, 3.2, 2.0), conc, bevel=0.04)
-    box((18.5, 2.2, 8.0), (2.0, 4.4, 2.6), conc, bevel=0.04)
+    prism(((4.6, 3.9), (17.4, 3.9), (17.4, 10.2), (15.6, 12.6), (6.6, 12.6), (4.6, 10.6)), 19.0, 13.4, conc)
+    box((11, 17.0, 2.0), (12.8, 4.4, 4.0), dark)
+    box((11, 13.0, 4.2), (12.6, 1.7, 0.55), conc, bevel=0.03)
+    box((11, 13.35, 9.7), (13.2, 0.3, 0.55), conc, bevel=0.03)
+    box((3.0, 15.0, 2.9), (3.4, 3.6, 5.8), conc, bevel=0.04)
+    box((0.3, 14.0, 1.6), (2.2, 2.0, 3.2), conc, bevel=0.04)
+    box((18.5, 14.0, 2.2), (2.0, 2.6, 4.4), conc, bevel=0.04)
     for x, sx in ((5.5, 0.5), (8.5, 0.55), (13.5, 0.55), (16.8, 0.5)):
-        box((x, 2.0, 9.3), (sx, 4.0, 1.8), conc, bevel=0.03)
-    for y in (6.2, 8.1):
-        box((11, y, 8.62), (12.8, 0.05, 0.02), dark)
-    for x, y in ((13.6, 7.4), (14.4, 7.4), (13.6, 8.6), (14.4, 8.6), (13.6, 6.2), (14.4, 6.2)):
-        box((x, y, 8.62), (0.55, 0.8, 0.02), mat((0.22, 0.23, 0.2), 0.9, noise=0.8, noise_scale=0.2))
+        box((x, 12.7, 2.0), (sx, 1.8, 4.0), conc, bevel=0.03)
+    for z in (6.2, 8.1):
+        box((11, 13.38, z), (12.8, 0.02, 0.05), dark)
+    for x, z in ((13.6, 7.4), (14.4, 7.4), (13.6, 8.6), (14.4, 8.6), (13.6, 6.2), (14.4, 6.2)):
+        box((x, 13.38, z), (0.55, 0.02, 0.8), mat((0.22, 0.23, 0.2), 0.9, noise=0.8, noise_scale=0.2))
     steel = mat((0.03, 0.03, 0.03), 0.6, metal=0.6, noise=0)
     for dx in (0.0, 0.9):
-        cylinder((5.2 + dx, 12.6, 6.5), (3.6 + dx, 17.0, 6.5), 0.09, steel, seg=6)
+        cylinder((5.2 + dx, 15.5, 12.6), (3.6 + dx, 15.5, 17.0), 0.09, steel, seg=6)
     for k in range(6):
-        cylinder((5.2 - k * 0.27, 12.6 + k * 0.73, 6.5), (6.1 - k * 0.27 - 0.27, 13.3 + k * 0.73, 6.5), 0.04, steel, seg=4)
-    person((20.3, 0.0, 13.0), color=(0.55, 0.57, 0.55), seed=4)
+        cylinder((5.2 - k * 0.27, 15.5, 12.6 + k * 0.73), (6.1 - k * 0.27 - 0.27, 15.5, 13.3 + k * 0.73), 0.04, steel, seg=4)
+    person((20.3, 9.0, 0.0), color=(0.55, 0.57, 0.55), seed=4)
     bodies = body_objects(shot, {
         0: mat((0.17, 0.105, 0.052), 0.85, noise=0.55, noise_scale=0.2),
         1: mat((0.035, 0.13, 0.13), 0.6, metal=0.3, noise=0.5, noise_scale=0.4),
@@ -541,8 +539,8 @@ def blast(shot):
     grey = parcel_volume(shot, 0, dict(density_scale=2.6, albedo=(0.30, 0.29, 0.255), anisotropy=0.25, bounces=2, density_cut=0.02))
     white = parcel_volume(shot, 1, dict(density_scale=3.0, albedo=(0.85, 0.85, 0.83), anisotropy=0.2, bounces=4, density_cut=0.02, fill=0.035))
     merge_background(shot)
-    fire = point_light((11, 3.0, 12.0), 0.0, (1.0, 0.42, 0.1), radius=2.0)
-    inner = point_light((7.0, 1.6, 8.6), 0.0, (1.0, 0.5, 0.15), radius=0.4)
+    fire = point_light((11, 10.0, 3.0), 0.0, (1.0, 0.42, 0.1), radius=2.0)
+    inner = point_light((7.0, 13.4, 1.6), 0.0, (1.0, 0.5, 0.15), radius=0.4)
 
     def light(t):
         inner.data.energy = 900.0 * math.exp(-t / 0.12)

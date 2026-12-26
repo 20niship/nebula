@@ -53,7 +53,7 @@ LOOK = dict(
     density_cut=0.01,  # これ未満の薄い霧は描かない
     emission_mask=0.0,  # >0 なら密度がこれ未満の所の黒体発光を弱める (成層の重力波で温度偏差だけがある澄んだ空気を光らせない)
     bounces=0,  # 体積の多重散乱回数の下限 (白い煙・粉塵は増やすと明るく柔らかくなる)
-    albedo_ramps=None,  # 場所で散乱色を変える [(軸, 色を完全に使う座標, 使わない座標, 色)] (Blender 座標、z が高さ)。粗い土の多い下層などの色分け
+    albedo_ramps=None,  # 場所で散乱色を変える [(軸, 色を完全に使う座標, 使わない座標, 色)] (軸 0:x 1:y 2:z、z が高さ)。粗い土の多い下層などの色分け
     dense_albedo=None,  # (色, 下限, 上限): 密度が下限から上限へ上がるほど散乱色をこの色にする (濃い煤の塊を黒くする)
 )
 
@@ -107,11 +107,10 @@ def write_vdb(pyv, path, look, with_velocity):
         dense[:, z : z + 8, y : y + 8, x : x + 8] = data[:nchan, k]
     d = dense[0]
     d[d < look["density_cut"]] = 0.0
-    # sim の配列 [z, y, x] -> Blender の [x, y'=-z, z'=y]
-    origin = (int(lo[0]), int(-(lo[2] + ext[2])), int(lo[1]))
+    origin = tuple(int(v) for v in lo)
 
     def conv(a):
-        return np.ascontiguousarray(a.transpose(2, 0, 1)[:, ::-1, :])
+        return np.ascontiguousarray(a.transpose(2, 1, 0))  # 配列 [z, y, x] -> OpenVDB の [x, y, z] (座標はどちらも Z-up)
 
     for i, name in enumerate(names):
         g = vdb.FloatGrid()
@@ -121,7 +120,7 @@ def write_vdb(pyv, path, look, with_velocity):
         g.gridClass = vdb.GridClass.FOG_VOLUME
         grids.append(g)
     if nchan == 6:
-        vel = np.stack([conv(dense[3]), -conv(dense[5]), conv(dense[4])], axis=-1)
+        vel = np.stack([conv(dense[3]), conv(dense[4]), conv(dense[5])], axis=-1)
         g = vdb.Vec3SGrid()
         g.copyFromArray(np.ascontiguousarray(vel), ijk=origin)
         g.transform = vdb.createLinearTransform(voxelSize=cell)
@@ -398,7 +397,7 @@ def collapse_update(animated, t):
         u = min(1.0, max(0.0, (t - o["collapse_start"]) / o.get("collapse_duration", 1.0)))
         u *= u
         ob.scale.z = 1.0 - o.get("sink", 0.0) * u
-        ob.rotation_euler.x = math.radians(o.get("tilt", 0.0)) * u
+        ob.rotation_euler.x = math.radians(o.get("rotation", (0, 0, 0))[0] + o.get("tilt", 0.0) * u)
 
 
 def build_obstacles(shot):
@@ -410,7 +409,7 @@ def build_obstacles(shot):
             continue
         c, s = o["center"], o["size"]
         if look == "building":
-            ob = sc.building(c, s, color=tuple(o.get("color", (0.45, 0.43, 0.4))), seed=int(c[0] * 7 + c[2]))
+            ob = sc.building(c, s, color=tuple(o.get("color", (0.45, 0.43, 0.4))), seed=int(c[0] * 7 + c[1]))
         elif look == "tower":
             ob = sc.cooling_tower(c, s)
         elif look == "walls":
@@ -418,23 +417,26 @@ def build_obstacles(shot):
             h = s[0] / 2
             gap = s[0] * 0.12
             th = o.get("thickness", 0.2)
-            for off, size in (((-h, 0, gap), (th, s[1], s[0] - 2 * gap)), ((h, 0, -gap), (th, s[1], s[0] - 2 * gap)),
-                              ((-gap, 0, -h), (s[0] - 2 * gap, s[1], th)), ((gap, 0, h), (s[0] - 2 * gap, s[1], th))):
-                # カメラ側 (+z) の壁は隙間を開けて中の炎が見えるようにする
-                if off[2] == h:
+            for off, size in (((-h, -gap), (th, s[0] - 2 * gap, s[2])), ((h, gap), (th, s[0] - 2 * gap, s[2])),
+                              ((-gap, h), (s[0] - 2 * gap, th, s[2])), ((gap, -h), (s[0] - 2 * gap, th, s[2]))):
+                # カメラ側 (-y) の壁は隙間を開けて中の炎が見えるようにする
+                if off[1] == -h:
                     for side in (-1, 1):
-                        sc.box((c[0] + side * s[0] * 0.33, c[1], c[2] + h), (s[0] * 0.34, s[1], th), m)
+                        sc.box((c[0] + side * s[0] * 0.33, c[1] - h, c[2]), (s[0] * 0.34, th, s[2]), m)
                     continue
-                sc.box((c[0] + off[0], c[1] + off[1], c[2] + off[2]), size, m)
-                sc.box((c[0] + off[0] * 1.02, c[1], c[2] + off[2] * 1.02), (size[0] * 1.02, 0.12, size[2] * 1.02), sc.mat((0.3, 0.3, 0.3), 0.4, metal=0.8))
+                sc.box((c[0] + off[0], c[1] + off[1], c[2]), size, m)
+                sc.box((c[0] + off[0] * 1.02, c[1] + off[1] * 1.02, c[2]), (size[0] * 1.02, size[1] * 1.02, 0.12), sc.mat((0.3, 0.3, 0.3), 0.4, metal=0.8))
             continue
         else:
             color = tuple(o.get("color", (0.36, 0.34, 0.31)))
             m = sc.mat(color, 0.85, noise=0.3, noise_scale=max(0.3, min(s) * 0.5))
             if o.get("shape") == "cylinder":
-                ob = sc.cylinder((c[0], c[1] - s[1] / 2, c[2]), (c[0], c[1] + s[1] / 2, c[2]), s[0] / 2, m)
+                ob = sc.cylinder((c[0], c[1], c[2] - s[2] / 2), (c[0], c[1], c[2] + s[2] / 2), s[0] / 2, m)
             else:
                 ob = sc.box(c, s, m, bevel=min(s) * 0.03)
+            if any(o.get("rotation", ())):  # [roll, pitch, yaw] 度。R = Rz(yaw) Ry(pitch) Rx(roll) は Blender の XYZ オイラー角と同じ
+                ob.rotation_mode = "XYZ"
+                ob.rotation_euler = tuple(math.radians(v) for v in o["rotation"])
         if "collapse_start" in o:
             animated.append((ob, o))
     return animated
@@ -469,7 +471,7 @@ def main():
         hook = cfg["scene"](shot)  # 戻り値があれば hook(t_sim) をフレームごとに呼ぶ
     else:
         sc.world((0.25, 0.4, 0.65), (0.6, 0.68, 0.75))
-        sc.sun((0.4, 0.8, 0.5), 3.0)
+        sc.sun((0.4, -0.5, 0.8), 3.0)
         sc.ground("checker")
     particles = Particles(look)
     vmat = volume_material(look)

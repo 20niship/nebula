@@ -10,7 +10,6 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector, noise
 
-import common as C
 import cookie_matte as M
 
 # demo_cookie_crush.cpp と同じ寸法 [m]
@@ -18,17 +17,17 @@ RC, TB, TC = 0.0225, 0.0045, 0.003
 H = 2 * TB + TC
 
 
-def _prism(y0, y1, radius, waves):
-    """縁が波形の円板 (厚み y0..y1)。"""
+def _prism(z0, z1, radius, waves):
+    """縁が波形の円板 (厚み z0..z1)。"""
     bm = bmesh.new()
     n = 168
     ring = []
-    for y in (y0, y1):
+    for z in (z0, z1):
         verts = []
         for k in range(n):
             th = 2 * math.pi * k / n
             r = radius * (1 + waves * math.cos(28 * th))
-            verts.append(bm.verts.new((r * math.cos(th), y, r * math.sin(th))))
+            verts.append(bm.verts.new((r * math.cos(th), r * math.sin(th), z)))
         ring.append(verts)
     bm.faces.new(ring[0])
     bm.faces.new(ring[1][::-1])
@@ -47,9 +46,9 @@ def _clip(bm, co, no, fracture):
             f[fracture] = 1
 
 
-def _cell(seeds, i, y0, y1, radius, waves, flat):
+def _cell(seeds, i, z0, z1, radius, waves, flat):
     """母点 i のボロノイ領域で円板を切る。flat は母点の高さを無視する (下の層に付くクリーム)。"""
-    bm = _prism(y0, y1, radius, waves)
+    bm = _prism(z0, z1, radius, waves)
     fracture = bm.faces.layers.int.new("fracture")
     a = seeds[i]
     for j, b in enumerate(seeds):
@@ -57,7 +56,7 @@ def _cell(seeds, i, y0, y1, radius, waves, flat):
             continue
         d = b - a
         if flat:
-            d = Vector((d.x, 0, d.z))
+            d = Vector((d.x, d.y, 0))
         mid = (a + b) / 2
         if d.length > 1e-6:
             _clip(bm, mid, d.normalized(), fracture)
@@ -77,14 +76,10 @@ def _refine(bm, max_edge, amp):
 
 
 def _shade(p, chips):
-    wave = math.sin(310 * p.x + 1.7) * math.sin(270 * p.z) + math.sin(590 * (p.x + p.z)) * math.sin(430 * (p.x - p.z) + 700 * p.y)
+    wave = math.sin(310 * p.x + 1.7) * math.sin(270 * p.y) + math.sin(590 * (p.x + p.y)) * math.sin(430 * (p.x - p.y) + 700 * p.z)
     if any((p - c).length < 0.0021 for c in chips):
         return 1.0
     return min(max(70 + 35 * wave + 30 * noise.noise(p * 900.0), 0), 160) / 255.0
-
-
-def _sim(v):
-    return Vector(C.sim_to_blender((v[0], v[1], v[2])))
 
 
 def _object(name, bm, mats, chips):
@@ -92,8 +87,6 @@ def _object(name, bm, mats, chips):
     fracture = bm.faces.layers.int["fracture"]
     index = [f[fracture] if len(mats) > 1 else 0 for f in bm.faces]
     shade = [_shade(v.co, chips) for v in bm.verts]
-    for v in bm.verts:
-        v.co = _sim(v.co)
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()
@@ -130,9 +123,9 @@ class Fragments:
         self.parts = []  # (欠片番号, クッキー番号, object, 粒の位置 | None)
         self.centers = {}  # object 名 -> 欠片の中心 (クッキーの座標系)
         for f, ck, layer, i in cells:
-            y0, y1 = (TC / 2, H / 2) if layer else (-H / 2, -TC / 2)
+            z0, z1 = (TC / 2, H / 2) if layer else (-H / 2, -TC / 2)
             s = seeds[(ck, layer)]
-            bm = _cell(s, i, y0, y1, RC, 0.025, False)
+            bm = _cell(s, i, z0, z1, RC, 0.025, False)
             if bm.faces:
                 _refine(bm, 0.0012, 0.00035)
                 self.centers[f"cell{f}"] = sum((v.co for v in bm.verts), Vector()) / len(bm.verts)
@@ -194,8 +187,8 @@ class Fragments:
                 loc = loc + r @ (c * 0.03)
             else:
                 ob.scale = (1, 1, 1)
-            ob.location = _sim(loc)
-            ob.rotation_quaternion = (r.w, r.x, -r.z, r.y)  # 座標系の変換 (x, y, z) -> (x, -z, y)
+            ob.location = loc
+            ob.rotation_quaternion = (r.w, r.x, r.y, r.z)
 
 
 class Chunks:
@@ -236,5 +229,5 @@ class Chunks:
                 q, t = rq @ q, rq @ t + rt
                 pose[i] = (*q, *t, row[7])
             else:
-                pose[i] = (1, 0, 0, 0, 0, -1, 0, 0)  # 粒子を持たない欠片は机の下へ
+                pose[i] = (1, 0, 0, 0, 0, 0, -1, 0)  # 粒子を持たない欠片は机の下へ
         self.fragments.set_pose(pose)

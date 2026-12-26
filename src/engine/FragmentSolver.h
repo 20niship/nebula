@@ -18,7 +18,7 @@ public:
     glm::vec3 velocity{0.0f};
   };
 
-  glm::vec3 gravity{0.0f, -9.8f, 0.0f};
+  glm::vec3 gravity{0.0f, 0.0f, -9.8f};
   float stiffness   = 1500.0f; // 接触のばね定数 [N/m]。軽い欠片では安定な範囲に自動で下げる
   float damping     = 0.5f;    // 接触の減衰比
   float friction    = 0.7f;    // クーロン摩擦係数

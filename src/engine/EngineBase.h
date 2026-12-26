@@ -41,8 +41,14 @@ protected:
   // (コンストラクタ内での仮想呼び出しは避けること)。
   void initForces(std::vector<std::shared_ptr<Force>> defaultForces = {});
   void cleanupEngineBase();
+  // 作り直す前のパイプラインを退避する。記録中・実行中のコマンドが参照しうるので cleanupEngineBase() まで破棄しない
+  // 小さいバッファの更新 (65536 byte 以下) をコマンドに記録する。submit して待たないので速く、
+  // 1 本のコマンドに複数ステップ/サブステップを積んでも、それぞれがその時点の値を読む
+  void recordUpload(VkCommandBuffer cmd, const std::string& name, const void* data, size_t bytes);
+  void retirePipeline(ComputePipeline& k);
+  std::vector<ComputePipeline> retired_;
   // forces_ の各要素に advanceTime(dt) を適用してから pack() し SSBO へアップロードする。
-  void uploadForces(float dt);
+  void uploadForces(VkCommandBuffer cmd, float dt);
 
   // Force対象のComputePipelineへの参照 (Engineごとに kPredict_/kPredictSdf_/
   // kGridUpdate_/kForces_ 等、既存メンバをそのまま返す)。

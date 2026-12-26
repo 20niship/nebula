@@ -36,6 +36,10 @@ find_library(SHADERC_LIB
     REQUIRED
 )
 
+# シェーダーキャッシュのキーに shaderc 本体の版を含める (実行時には取れないので、ライブラリ内容のハッシュを使う)
+file(SHA1 "${SHADERC_LIB}" SHADERC_LIB_SHA1)
+add_compile_definitions(NEBULA_SHADERC_ID="${SHADERC_LIB_SHA1}")
+
 # ── Homebrew packages ──────────────────────────────────────────────────────
 list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew")
 find_package(glfw3   REQUIRED)
@@ -114,6 +118,13 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/pyro_divergence.comp
     ${SHADER_SRC_DIR}/pyro_pressure_gs.comp
     ${SHADER_SRC_DIR}/pyro_project.comp
+    ${SHADER_SRC_DIR}/pyro_fx_source.comp
+    ${SHADER_SRC_DIR}/pyro_fx_combust.comp
+    ${SHADER_SRC_DIR}/pyro_fx_force.comp
+    ${SHADER_SRC_DIR}/pyro_fx_advect.comp
+    ${SHADER_SRC_DIR}/pyro_fx_post.comp
+    ${SHADER_SRC_DIR}/pyro_fx_mg.comp
+    ${SHADER_SRC_DIR}/pyro_fx_upres.comp
 )
 
 set(SHADER_SPV)
@@ -127,7 +138,7 @@ foreach(SHADER ${SHADER_SOURCES})
                          -o ${SPV} ${SHADER}
         DEPENDS ${SHADER} ${SHADER_SRC_DIR}/common.glsl
                 ${SHADER_SRC_DIR}/mpm_common.glsl ${SHADER_SRC_DIR}/collider_common.glsl
-                ${SHADER_SRC_DIR}/pyro_common.glsl ${SHADER_SRC_DIR}/flip_foam_common.glsl
+                ${SHADER_SRC_DIR}/pyro_common.glsl ${SHADER_SRC_DIR}/pyro_fx_common.glsl ${SHADER_SRC_DIR}/flip_foam_common.glsl
         COMMENT "Compiling shader ${FNAME}"
     )
     list(APPEND SHADER_SPV ${SPV})

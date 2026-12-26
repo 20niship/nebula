@@ -53,14 +53,14 @@ private:
   float simTime_ = 0.0f;
 
   float sphere_cx_    = 4.0f;
-  float sphere_cy_    = 7.0f;
-  float sphere_cz_    = 5.0f;
+  float sphere_cy_    = 5.0f;
+  float sphere_cz_    = 7.0f;
   float sphere_r_     = 0.8f;
   bool sphereEnabled_ = false;
 
   void rebuildColliders() {
     ColliderSet cols;
-    cols.addPlane({0.0f, 0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}, 0.2f, 0.4f);
+    cols.addPlane({0.0f, 0.0f, 0.5f}, {0.0f, 0.0f, 1.0f}, 0.2f, 0.4f);
     if(sphereEnabled_) cols.addSphere({sphere_cx_, sphere_cy_, sphere_cz_}, sphere_r_, 0.3f, 0.1f);
     engine_.setColliders(cols);
   }
@@ -82,7 +82,7 @@ private:
 
     engine_.init(base_.ctx.device, base_.ctx.allocator, base_.descriptorPool, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue, SHADER_DIR_STR);
     engine_.numSubsteps = substeps;
-    gravity_            = GravityForce::FromDirection({0.0f, 1.0f, 0.0f}, 9.8f); // Y-up
+    gravity_            = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f); // Z-up
     engine_.addForce(gravity_);
     engine_.flip_ratio = -1.0f; // APIC
 
@@ -107,13 +107,13 @@ private:
     const glm::vec3& d    = engine_.domainSize;
     const float minDomain = std::min({d.x, d.y, d.z});
     const float sp        = minDomain * 0.40f / 30.0f;
-    const glm::vec3 fullSize(sp * 7.0f, sp * 29.0f, sp * 7.0f);
-    const glm::vec3 cx(d.x * 0.5f, d.y * 0.70f, d.z * 0.5f);
-    const glm::vec3 layerSize(fullSize.x, fullSize.y / 3.0f, fullSize.z);
+    const glm::vec3 fullSize(sp * 7.0f, sp * 7.0f, sp * 29.0f);
+    const glm::vec3 cx(d.x * 0.5f, d.y * 0.5f, d.z * 0.70f);
+    const glm::vec3 layerSize(fullSize.x, fullSize.y, fullSize.z / 3.0f);
     const uint32_t layerCount = particleCount / 3u;
-    addSeedEmitter(cx - glm::vec3(0.0f, fullSize.y / 3.0f, 0.0f), layerSize, layerCount, 0u); // 下1/3: 硬岩
+    addSeedEmitter(cx - glm::vec3(0.0f, 0.0f, fullSize.z / 3.0f), layerSize, layerCount, 0u); // 下1/3: 硬岩
     addSeedEmitter(cx, layerSize, layerCount, 1u);                                            // 中1/3: 弱粘土
-    addSeedEmitter(cx + glm::vec3(0.0f, fullSize.y / 3.0f, 0.0f), layerSize, layerCount, 2u);  // 上1/3: 緩い土
+    addSeedEmitter(cx + glm::vec3(0.0f, 0.0f, fullSize.z / 3.0f), layerSize, layerCount, 2u);  // 上1/3: 緩い土
 
     rebuildColliders();
 

@@ -1,0 +1,89 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// MacCormack 補正。A = 移流前、B = セミラグランジュ結果 (pyro_advect.comp)、C = 出力。
+// C = B + (A - backward(B)) / 2 を、逆追跡点を囲む A の 8 点の min/max に制限する (はみ出したら B)。
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint velA, velB, velC, densA;
+    uint densB, densC, tempA, tempB;
+    uint tempC, fuelA, fuelB, fuelC;
+    uint cells;
+    float dt, cellSize, pad;
+    uvec4 res;
+} pc;
+
+struct Tri { uint i[8]; vec3 f; };
+Tri tri(vec3 g) {
+    Tri t;
+    ivec3 hi = ivec3(pc.res.xyz) - 1;
+    ivec3 i0 = ivec3(floor(g));
+    t.f = g - vec3(i0);
+    ivec3 a = clamp(i0, ivec3(0), hi), b = clamp(i0 + 1, ivec3(0), hi);
+    for (int k = 0; k < 8; k++) {
+        ivec3 c = ivec3((k & 1) != 0 ? b.x : a.x, (k & 2) != 0 ? b.y : a.y, (k & 4) != 0 ? b.z : a.z);
+        t.i[k] = CELL(c, pc.res.xyz);
+    }
+    return t;
+}
+
+float lerp8(float v[8], vec3 f) {
+    return mix(mix(mix(v[0], v[1], f.x), mix(v[2], v[3], f.x), f.y), mix(mix(v[4], v[5], f.x), mix(v[6], v[7], f.x), f.y), f.z);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.cells) return;
+    uint x = id % pc.res.x, t = id / pc.res.x;
+    vec3 gi = vec3(x, t % pc.res.y, t / pc.res.y);
+    float s = pc.dt / pc.cellSize; // 速度 → 格子単位の変位
+
+    vec3 v0 = readVec4(pc.velA, id).xyz;
+    Tri tm = tri(gi - 0.5 * s * v0);
+    vec3 vm = vec3(0.0);
+    {
+        vec3 c[8];
+        for (int k = 0; k < 8; k++) c[k] = readVec4(pc.velA, tm.i[k]).xyz;
+        vm = mix(mix(mix(c[0], c[1], tm.f.x), mix(c[2], c[3], tm.f.x), tm.f.y), mix(mix(c[4], c[5], tm.f.x), mix(c[6], c[7], tm.f.x), tm.f.y), tm.f.z);
+    }
+    vec3 gb = gi - s * vm, gfw = gi + s * vm;
+    // 逆追跡/順追跡が領域外なら補正しない
+    bool ok = all(greaterThanEqual(gb, vec3(0.0))) && all(lessThanEqual(gb, vec3(pc.res.xyz) - 1.0)) &&
+              all(greaterThanEqual(gfw, vec3(0.0))) && all(lessThanEqual(gfw, vec3(pc.res.xyz) - 1.0));
+    Tri tb = tri(gb), tf = tri(gfw);
+
+    // 速度
+    {
+        vec3 fwd = readVec4(pc.velB, id).xyz;
+        vec3 res = fwd;
+        if (ok) {
+            vec3 lo = vec3(1e30), hi = vec3(-1e30), c[8];
+            for (int k = 0; k < 8; k++) {
+                vec3 a = readVec4(pc.velA, tb.i[k]).xyz;
+                lo = min(lo, a); hi = max(hi, a);
+                c[k] = readVec4(pc.velB, tf.i[k]).xyz;
+            }
+            vec3 back = mix(mix(mix(c[0], c[1], tf.f.x), mix(c[2], c[3], tf.f.x), tf.f.y), mix(mix(c[4], c[5], tf.f.x), mix(c[6], c[7], tf.f.x), tf.f.y), tf.f.z);
+            vec3 m = fwd + 0.5 * (v0 - back);
+            res = mix(fwd, m, vec3(greaterThanEqual(m, lo)) * vec3(lessThanEqual(m, hi)));
+        }
+        writeVec4(pc.velC, id, vec4(res, 0.0));
+    }
+
+#define SCALAR(A_, B_, C_) { \
+    float fwd = readFloat(B_, id), res = fwd; \
+    if (ok) { \
+        float lo = 1e30, hi = -1e30, c[8]; \
+        for (int k = 0; k < 8; k++) { float a = readFloat(A_, tb.i[k]); lo = min(lo, a); hi = max(hi, a); c[k] = readFloat(B_, tf.i[k]); } \
+        float m = fwd + 0.5 * (readFloat(A_, id) - lerp8(c, tf.f)); \
+        if (m >= lo && m <= hi) res = m; \
+    } \
+    writeFloat(C_, id, res); }
+
+    SCALAR(pc.densA, pc.densB, pc.densC)
+    SCALAR(pc.tempA, pc.tempB, pc.tempC)
+    SCALAR(pc.fuelA, pc.fuelB, pc.fuelC)
+}

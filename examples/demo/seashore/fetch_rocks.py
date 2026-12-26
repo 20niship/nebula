@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["usd-core", "numpy"]
 # ///
-"""海岸デモ用の岩メッシュを virtual-tokyo PR #6 (terra の超高ポリ岩 _hi) から取得し、npz (verts/faces, Y-up, m) に変換する。
+"""海岸デモ用の岩メッシュを virtual-tokyo PR #6 (terra の超高ポリ岩 _hi) から取得し、npz (verts/faces, Z-up, m) に変換する。
 アセットは git 管理外 (assets_local/seashore/rocks/)。gh CLI のログインが必要 (リポジトリが private のため)。
 
   uv run seashore/fetch_rocks.py            # 全 12 種
@@ -41,8 +41,8 @@ def usd_to_mesh(path):
         fs.append(np.concatenate(tri) + off)
         off += len(p)
     v = np.concatenate(vs) * mpu
-    if up == "Z":
-        v = v[:, [0, 2, 1]] * np.array([1, 1, -1])
+    if up == "Y":
+        v = v[:, [0, 2, 1]] * np.array([1, -1, 1])  # X 軸まわり +90 度の回転 (鏡映にしない)
     return v.astype(np.float32), np.concatenate(fs).astype(np.int32)
 
 
@@ -56,9 +56,9 @@ def main():
         if not usdc.exists():
             data = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/assets/terra/modules/{n}.usdc?ref={SHA}"], check=True, capture_output=True).stdout
             usdc.write_bytes(data)
-        if not npz.exists():
+        if not npz.exists() or "up" not in np.load(npz).files:  # "up" の無い npz は旧 Y-up 形式
             v, f = usd_to_mesh(usdc)
-            np.savez(npz, verts=v, faces=f)
+            np.savez(npz, verts=v, faces=f, up="Z")
             print(f"{n}: {len(v)} verts {len(f)} tris size {np.ptp(v, 0).round(2)}")
 
 

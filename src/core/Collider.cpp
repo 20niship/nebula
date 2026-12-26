@@ -62,34 +62,42 @@ LocalMeshSDF bakeLocalMeshSDF(const std::vector<MeshTriangle>& tris, uint32_t re
       for(uint32_t ix = 0; ix < res; ++ix) {
         glm::vec3 p = grid.localMin + (glm::vec3(ix, iy, iz) + 0.5f) * grid.cellSize;
 
-        // バケットを輪状に広げ探索し、見つかった半径+1リングまで確定させる(隣接バケットのより近い三角形を潰す)
-        glm::ivec3 c = bk.cellsOf(p);
-        float bestDist2 = 1e30f;
-        bool outer = true;
-        int foundRing = -1;
+        // バケットを輪状に広げて探す。リング r のバケットは p から (r-1)*minCell 以上離れるので、それより近い点が
+        // 見つかった時点で打ち切る (最近傍を必ず見つける)
+        const glm::ivec3 c     = bk.cellsOf(p);
+        const glm::vec3 bsize  = (bk.bmax - bk.bmin) / float(TriBuckets::kRes);
+        const float minBucket  = std::min({bsize.x, bsize.y, bsize.z});
+        float bestDist2        = 1e30f;
+        float bestAlign        = 0.0f; // 辺・頂点で距離が並ぶ面は、最も正面を向く面の法線で内外を決める
+        bool outer             = true;
         for(int r = 0; r <= TriBuckets::kRes; ++r) {
-          if(foundRing >= 0 && r > foundRing + 1) break;
-          bool any = false;
+          const float reach = float(r - 1) * minBucket;
+          if(bestDist2 < 1e30f && reach > 0.0f && reach * reach > bestDist2) break;
           for(int dz = -r; dz <= r; ++dz)
             for(int dy = -r; dy <= r; ++dy)
               for(int dx = -r; dx <= r; ++dx) {
                 if(std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) != r) continue;
-                int x = c.x + dx, y = c.y + dy, z = c.z + dz;
+                const int x = c.x + dx, y = c.y + dy, z = c.z + dz;
                 if(x < 0 || y < 0 || z < 0 || x >= TriBuckets::kRes || y >= TriBuckets::kRes || z >= TriBuckets::kRes) continue;
-                any = true;
-                for(uint32_t ti : bk.buckets[bk.idx(x, y, z)]) {
-                  const auto& t = tris[ti];
-                  glm::vec3 cp  = closestPtOnTriangle(p, t.v[0], t.v[1], t.v[2]);
-                  glm::vec3 d   = p - cp;
-                  float d2      = glm::dot(d, d);
-                  if(d2 < bestDist2) {
-                    bestDist2 = d2;
+                const auto& list = bk.buckets[bk.idx(x, y, z)];
+                if(list.empty()) continue;
+                // バケット全体が今の最良より遠ければ飛ばす
+                const glm::vec3 lo   = bk.bmin + glm::vec3(x, y, z) * bsize;
+                const glm::vec3 away = glm::max(glm::max(lo - p, p - (lo + bsize)), glm::vec3(0.0f));
+                if(glm::dot(away, away) > bestDist2) continue;
+                for(uint32_t ti : list) {
+                  const auto& t      = tris[ti];
+                  const glm::vec3 d  = p - closestPtOnTriangle(p, t.v[0], t.v[1], t.v[2]);
+                  const float d2     = glm::dot(d, d);
+                  const float align  = d2 > 0.0f ? std::fabs(glm::dot(d, t.n)) / std::sqrt(d2) : 1.0f;
+                  const float tie    = 1e-6f * grid.cellSize * grid.cellSize;
+                  if(d2 < bestDist2 - tie || (d2 <= bestDist2 + tie && align > bestAlign)) {
+                    bestDist2 = std::min(d2, bestDist2);
+                    bestAlign = align;
                     outer     = glm::dot(d, t.n) >= 0.0f;
                   }
                 }
               }
-          if(bestDist2 < 1e30f && foundRing < 0) foundRing = r;
-          if(!any && r > 0 && foundRing < 0 && r > TriBuckets::kRes) break;
         }
 
         float dist = std::sqrt(bestDist2 < 1e30f ? bestDist2 : (maxExtent * maxExtent));
@@ -98,5 +106,7 @@ LocalMeshSDF bakeLocalMeshSDF(const std::vector<MeshTriangle>& tris, uint32_t re
     }
   }
 
+  // シェーダ(MESH_SDF_TRILERP)は data[i] を localMin + i*cellSize の値として読む。値はセル中心で焼いたので半セルずらす
+  grid.localMin += 0.5f * grid.cellSize;
   return grid;
 }

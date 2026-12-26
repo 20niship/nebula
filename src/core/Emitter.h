@@ -196,21 +196,12 @@ struct SphereEmitter final : public Emitter {
 };
 
 // ── EllipseEmitter ───────────────────────────────────────────────────────
-// 旧 Fluid::EllipseSource (XY 平面の扁平楕円、sample() のみで使用) と、旧
-// Pyro::PyroSourceShape::ELLIPSE (XZ 平面の楕円柱+Y半高さ、pack() のみで使用)
-// という、互いに異なる幾何規約を単一クラスへロスレスに統合したもの。
-// どちらも同一インスタンスが両方の意味で消費されることはない (Fluid は
-// sample() だけ、Pyro は pack() だけを呼ぶ) ため、semiB は「呼び出し経路に
-// よって意味が変わる」フィールドとして許容している:
-//   - sample() (Fluid 用): semiA=X半径, semiB=Y半径, Z は center.z に固定。
-//     halfHeightY は無視する。
-//   - pack()   (Pyro  用): semiA=X半径, semiB=Z半径, halfHeightY=Y半高さ。
-// 将来どちらの意味も同時に必要になった場合はこの共有をやめ、専用フィールドに
-// 分離すること。
+// 水平面 (XY, Z-up) の楕円。sample() (Fluid 用) は center.z の高さの平たい楕円から粒子を撒き、
+// pack() (Pyro 用) は同じ楕円に Z 方向の半高さ halfHeightZ を持たせた楕円柱としてセルへ注入する。
 struct EllipseEmitter final : public Emitter {
   float semiA       = 1.0f; // X 方向の半径 [m]
-  float semiB       = 1.0f; // sample(): Y半径 / pack(): Z半径 ← 文脈依存 (上記コメント参照)
-  float halfHeightY = 0.0f; // pack() 専用: Y 方向の半高さ [m] (sample() では無視)
+  float semiB       = 1.0f; // Y 方向の半径 [m]
+  float halfHeightZ = 0.0f; // pack() 専用: Z 方向の半高さ [m] (sample() では無視)
 
   glm::vec3 sample(std::mt19937& rng) const override {
     // rejection sampling: バウンディングボックス内の一様乱数を楕円内に制限
@@ -230,10 +221,9 @@ struct EllipseEmitter final : public Emitter {
     g.cx    = center.x;
     g.cy    = center.y;
     g.cz    = center.z;
-    // 旧 PyroSourceShape::ELLIPSE 規約: x=半径a, y=半高さ, z=半径b
-    g.sx = semiA;
-    g.sy = halfHeightY;
-    g.sz = semiB;
+    g.sx    = semiA;
+    g.sy    = semiB;
+    g.sz    = halfHeightZ;
     packCommon(g);
     return g;
   }

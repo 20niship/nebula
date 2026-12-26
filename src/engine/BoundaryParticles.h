@@ -14,8 +14,8 @@ public:
   static constexpr uint32_t MAX_PARTICLES = 50000;
 
   // transform 付きの OBJ 読み込み。
-  // yup_to_zup=true の場合、先に (x,y,z)→(x,z,y) 座標変換を行う。
-  // 変換順: yup_to_zup swap → scale 倍 → offset 加算
+  // yup_to_zup=true の場合、先に (x,y,z)→(x,-z,y) の回転 (Y-up のメッシュ → Z-up)を行う。
+  // 変換順: yup_to_zup 回転 → scale 倍 → offset 加算
   BoundaryMesh loadOBJ(const std::string& path, float spacing, float scale, glm::vec3 offset, bool yup_to_zup);
 
 private:

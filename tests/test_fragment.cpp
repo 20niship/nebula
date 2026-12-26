@@ -25,27 +25,27 @@ glm::vec3 centerOf(const FragmentSolver& s, uint32_t f, const glm::vec3& rest) {
 
 TEST_CASE("Fragment - 床に落ちた欠片は突き抜けずに静止する") {
   FragmentSolver s;
-  s.boundary = [](const glm::vec3& p) { return p.y; };
-  const uint32_t f = s.addFragment(cube({0.0f, 0.02f, 0.0f}, 3), kR, kM);
-  const glm::vec3 c0(0.002f, 0.022f, 0.002f);
+  s.boundary = [](const glm::vec3& p) { return p.z; };
+  const uint32_t f = s.addFragment(cube({0.0f, 0.0f, 0.02f}, 3), kR, kM);
+  const glm::vec3 c0(0.002f, 0.002f, 0.022f);
   for(int i = 0; i < 20000; i++) s.step(5e-5f, {});
   const glm::vec3 c = centerOf(s, f, c0);
-  CHECK(c.y > 0.0025f); // 下の層の球の中心は半径ぶん上
-  CHECK(c.y < 0.0036f);
+  CHECK(c.z > 0.0025f); // 下の層の球の中心は半径ぶん上
+  CHECK(c.z < 0.0036f);
   CHECK(glm::length(s.velocityAt(f, c0)) < 0.01f);
 }
 
 TEST_CASE("Fragment - 結合は道具の力が強さを超えたときだけ切れる") {
   for(const float strength : {100.0f, 0.05f}) {
     FragmentSolver s;
-    s.boundary = [](const glm::vec3& p) { return p.y; };
-    const uint32_t a = s.addFragment(cube({0.0f, kR, 0.0f}, 3), kR, kM), b = s.addFragment(cube({6.0f * kR, kR, 0.0f}, 3), kR, kM);
+    s.boundary = [](const glm::vec3& p) { return p.z; };
+    const uint32_t a = s.addFragment(cube({0.0f, 0.0f, kR}, 3), kR, kM), b = s.addFragment(cube({6.0f * kR, 0.0f, kR}, 3), kR, kM);
     s.addBond(a, b, strength);
     // 片方の欠片を上から押す球
-    float y = 0.016f;
+    float z = 0.016f;
     for(int i = 0; i < 6000; i++) {
-      y = std::max(0.008f, y - 0.05f * 5e-5f);
-      s.step(5e-5f, {{{0.002f, y, 0.002f}, {0.002f, y, 0.002f}, 0.004f, {0.0f, y > 0.008f ? -0.05f : 0.0f, 0.0f}}});
+      z = std::max(0.008f, z - 0.05f * 5e-5f);
+      s.step(5e-5f, {{{0.002f, 0.002f, z}, {0.002f, 0.002f, z}, 0.004f, {0.0f, 0.0f, z > 0.008f ? -0.05f : 0.0f}}});
     }
     if(strength > 1.0f) {
       CHECK(s.brokenBonds() == 0);

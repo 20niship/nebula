@@ -1,0 +1,101 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// 浮力・煤の重さ・curl noise 乱流・風・旋回・持続揚力 (A の速度へインプレース)。
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint velIdx, densIdx, tempIdx, flameIdx;
+    uint noiseIdx, cells;
+    float dt, cellSize;
+    uvec4 res;
+    vec4 buoy;    // 係数, 飽和温度, 煤の重さ, 時刻
+    vec4 turb;    // 強さ, 大きさ, 時間変化, 0
+    vec4 wind;    // xyz, rate
+    vec4 swirlC;  // xy: 鉛直軸の位置, w: 接線速度
+    vec4 swirlP;  // 半径, 高さ, 流入, 上昇
+    vec4 lift;    // 加速度, 高さ, 上限速度, swirl 緩和
+    vec4 extra;   // x: windShear, y: 渦度閉じ込め強度, z: 閉じ込め加速度の上限, w: 最大速度
+    uint curlIdx; // 事前に pyro_curl.comp で計算した渦度
+} pc;
+
+const uint NN = 32u; // curl noise の一辺 (CPU 側と一致)
+
+vec3 noiseAt(uvec3 c) {
+    uint i = (c.x + NN * (c.y + NN * c.z)) * 4u;
+    return vec3(readFloat(pc.noiseIdx, i), readFloat(pc.noiseIdx, i + 1u), readFloat(pc.noiseIdx, i + 2u));
+}
+vec3 curlNoise(vec3 p) {
+    vec3 f = fract(p);
+    uvec3 a = uvec3(ivec3(floor(p)) & int(NN - 1u));
+    uvec3 b = (a + 1u) & (NN - 1u);
+    return mix(mix(mix(noiseAt(uvec3(a.x, a.y, a.z)), noiseAt(uvec3(b.x, a.y, a.z)), f.x), mix(noiseAt(uvec3(a.x, b.y, a.z)), noiseAt(uvec3(b.x, b.y, a.z)), f.x), f.y),
+               mix(mix(noiseAt(uvec3(a.x, a.y, b.z)), noiseAt(uvec3(b.x, a.y, b.z)), f.x), mix(noiseAt(uvec3(a.x, b.y, b.z)), noiseAt(uvec3(b.x, b.y, b.z)), f.x), f.y), f.z);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.cells) return;
+    uint x = id % pc.res.x, t = id / pc.res.x;
+    vec3 p = (vec3(x, t % pc.res.y, t / pc.res.y) + 0.5) * pc.cellSize;
+    float dt = pc.dt;
+    float temp = readFloat(pc.tempIdx, id), dens = readFloat(pc.densIdx, id);
+    vec3 v = readVec4(pc.velIdx, id).xyz;
+
+    v.z += dt * (pc.buoy.x * temp / (1.0 + max(temp, 0.0) / pc.buoy.y) - pc.buoy.z * min(dens, 4.0));
+
+    if (pc.turb.x > 0.0) {
+        float mask = clamp(dens * 2.0 + temp / 400.0 + readFloat(pc.flameIdx, id), 0.0, 1.0);
+        if (mask > 0.01) {
+            vec3 q = p / pc.turb.y * 4.0 + vec3(0.0, 0.0, -pc.buoy.w * pc.turb.z * 3.0);
+            v += dt * pc.turb.x * mask * (curlNoise(q) + 0.5 * curlNoise(q * 2.17 + vec3(13.1, pc.buoy.w * pc.turb.z * 2.0, 7.7)));
+        }
+    }
+    if (pc.wind.w > 0.0) {
+        float s = pc.extra.x > 0.0 ? clamp(p.z / pc.extra.x, 0.25, 1.0) : 1.0;
+        v += (pc.wind.xyz * s - v) * vec3(1.0, 1.0, 0.15) * (1.0 - exp(-pc.wind.w * dt));
+    }
+    if (pc.swirlC.w != 0.0) {
+        vec2 d = p.xy - pc.swirlC.xy; // 鉛直軸 (+Z) まわり。w > 0 は上から見て反時計回り
+        float r = length(d), R = max(pc.swirlP.x, 1e-3);
+        float hf = 1.0 - smoothstep(pc.swirlP.y * 0.7, pc.swirlP.y * 1.3, p.z);
+        if (r < R * 5.0 && r > 1e-4 && hf > 0.0) {
+            vec2 rad = d / r, tan_ = vec2(-rad.y, rad.x);
+            float prof = r < R ? r / R : R / r;
+            float env = 1.0 - smoothstep(R * 3.0, R * 5.0, r);
+            float a = (1.0 - exp(-pc.lift.w * dt)) * env * hf;
+            float vt = dot(v.xy, tan_), vr = dot(v.xy, rad);
+            float inflow = pc.swirlP.z * prof * (1.0 - smoothstep(0.0, pc.swirlP.y * 0.5, p.z));
+            v.xy += tan_ * (pc.swirlC.w * prof - vt) * a + rad * (-inflow - vr) * a * 0.5;
+            v.z += dt * pc.swirlP.w * hf * exp(-r * r / (R * R));
+        }
+    }
+    if (pc.lift.x > 0.0 && dens > 0.01 && v.z < pc.lift.z) {
+        float u = smoothstep(pc.lift.y * 0.7, pc.lift.y, p.z);
+        v.z = min(v.z + pc.lift.x * dt * dens / (dens + 0.15) * (1.0 - u), pc.lift.z);
+    }
+    // 渦度閉じ込め。移流の散逸が小さい MacCormack では無制限だとエネルギーを注入し続けて発散するので、
+    // 煙・炎のある所にだけ作用させ、加速度に上限を設ける。
+    if (pc.extra.y > 0.0) {
+        float mask = clamp(dens * 2.0 + temp / 400.0 + readFloat(pc.flameIdx, id), 0.0, 1.0);
+        ivec3 c = ivec3(x, t % pc.res.y, t / pc.res.y);
+        if (mask > 0.01 && all(greaterThan(c, ivec3(0))) && all(lessThan(c, ivec3(pc.res.xyz) - 1))) {
+            uint sy = pc.res.x, sz = pc.res.x * pc.res.y;
+            vec3 g = vec3(length(readVec4(pc.curlIdx, id + 1u).xyz) - length(readVec4(pc.curlIdx, id - 1u).xyz),
+                          length(readVec4(pc.curlIdx, id + sy).xyz) - length(readVec4(pc.curlIdx, id - sy).xyz),
+                          length(readVec4(pc.curlIdx, id + sz).xyz) - length(readVec4(pc.curlIdx, id - sz).xyz));
+            float l = length(g);
+            if (l > 1e-6) {
+                vec3 f = pc.extra.y * pc.cellSize * cross(g / l, readVec4(pc.curlIdx, id).xyz) * mask;
+                float fl = length(f);
+                if (fl > pc.extra.z) f *= pc.extra.z / fl;
+                v += f * dt;
+            }
+        }
+    }
+    float speed = length(v);
+    if (speed > pc.extra.w) v *= pc.extra.w / speed;
+    writeVec4(pc.velIdx, id, vec4(v, 0.0));
+}

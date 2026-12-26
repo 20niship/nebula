@@ -16,6 +16,7 @@ enum class ForceType : uint32_t {
   TURBULENCE    = 2u,
   NOISE         = 3u,
   Z_CLAMP       = 4u, // 位置制約の実証例 (粒子のz座標を固定する)
+  BUOYANCY      = 5u,
 };
 
 // GPU 転送用 packed struct (32 bytes = 8 words)。
@@ -118,7 +119,9 @@ protected:
   }
 };
 
-// ── GravityForce: 任意方向・強さの重力 ──────────────────────────────────────
+// ── GravityForce: 任意方向・強さの重力 (加速度ベクトル = direction * strength) ──
+// 座標系は Z-up なので通常の重力は FromAcceleration({0, 0, -9.8f})。向きは自由で、
+// affectMask で対象を絞れば上向きの加速度 (煙の上昇など) にも使える。
 struct GravityForce final : public Force {
   glm::vec3 direction{0.0f, 0.0f, -1.0f};
   float strength = 9.8f;
@@ -146,6 +149,49 @@ void forceApplyVelocity_gravity(inout vec3 v, vec3 forcePos, uint forceTypeFlag,
     f->direction = dir;
     f->strength  = magnitude;
     return f;
+  }
+
+  // 加速度 [m/s^2] をベクトルで直接指定する
+  void setAcceleration(const glm::vec3& a) {
+    direction = a;
+    strength  = 1.0f;
+  }
+  glm::vec3 acceleration() const { return direction * strength; }
+  static std::shared_ptr<GravityForce> FromAcceleration(const glm::vec3& a) {
+    auto f = std::make_shared<GravityForce>();
+    f->setAcceleration(a);
+    return f;
+  }
+};
+
+// ── BuoyancyForce: 温度と密度による浮力 (Boussinesq 近似) ────────────────────
+// up 方向の加速度 = alpha * (T - ambient) - beta * density。
+// 温度場と密度場を持つ Engine (PyroEngine) でのみ効き、他の Engine では何もしない
+// (force_common.glsl の forceHasThermal が false のまま)。
+struct BuoyancyForce final : public Force {
+  glm::vec3 up{0.0f, 0.0f, 1.0f}; // 浮く向き (重力の逆)
+  float alpha   = 1.2f;           // 温度浮力係数
+  float beta    = 0.4f;           // 密度による重さの係数
+  float ambient = 0.0f;           // 環境温度
+
+  ForceType type() const override { return ForceType::BUOYANCY; }
+  const char* glslFunctionSuffix() const override { return "buoyancy"; }
+
+  std::vector<ForceVar> variables() const override {
+    return {{"up", ForceVar::VEC3, 0}, {"alpha", ForceVar::FLOAT, 3}, {"beta", ForceVar::FLOAT, 4}, {"ambient", ForceVar::FLOAT, 5}};
+  }
+  void packData(float* out) const override {
+    packVec3(out, 0, up);
+    packFloat(out, 3, alpha);
+    packFloat(out, 4, beta);
+    packFloat(out, 5, ambient);
+  }
+  std::string glslApplyVelocity() const override {
+    return R"(
+void forceApplyVelocity_buoyancy(inout vec3 v, vec3 forcePos, uint forceTypeFlag, float dt, vec3 up, float alpha, float beta, float ambient) {
+    if (forceHasThermal) v += up * (dt * (alpha * (forceTemperature - ambient) - beta * forceDensity));
+}
+)";
   }
 };
 
@@ -218,7 +264,7 @@ void forceApplyVelocity_turbulence(inout vec3 v, vec3 forcePos, uint forceTypeFl
 
 // ── NoiseForce: fBm スカラーノイズによる一方向の揺らぎ ───────────────────────
 struct NoiseForce final : public Force {
-  glm::vec3 direction{0.0f, 1.0f, 0.0f}; // ノイズを乗せる方向 (正規化推奨)
+  glm::vec3 direction{0.0f, 0.0f, 1.0f}; // ノイズを乗せる方向 (正規化推奨)
   float strength  = 1.0f;
   float frequency = 1.0f;
   uint32_t octaves = 1u;

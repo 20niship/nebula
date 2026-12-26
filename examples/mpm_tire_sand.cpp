@@ -26,7 +26,7 @@ struct TireSandArgs : public argparse::Args {
   float& dt                   = kwarg("dt", "frame timestep [s]").set_default(1.0f / 60.0f);
   int& substeps               = kwarg("substeps", "substeps per frame").set_default(40);
   int& sand_nx                = kwarg("sand-nx", "砂粒子配置 X方向グリッド数").set_default(300);
-  int& sand_nz                = kwarg("sand-nz", "砂粒子配置 Z方向グリッド数").set_default(300);
+  int& sand_ny                = kwarg("sand-ny", "砂粒子配置 Y方向グリッド数").set_default(300);
   int& sand_layers            = kwarg("sand-layers", "砂粒子配置 厚み方向レイヤ数").set_default(4);
   float& sand_thickness       = kwarg("sand-thickness", "砂堆積層の厚み [m]").set_default(0.05f);
   float& tire_radius          = kwarg("tire-radius", "タイヤ半径 [m]").set_default(0.35f);
@@ -55,10 +55,10 @@ public:
 
     engine_.domainSize   = glm::vec3(args.domain_size_x, args.domain_size_y, args.domain_size_z);
     engine_.cellSize     = args.cell_size;
-    engine_.maxParticles = uint32_t(args.sand_nx) * uint32_t(args.sand_nz) * uint32_t(args.sand_layers);
+    engine_.maxParticles = uint32_t(args.sand_nx) * uint32_t(args.sand_ny) * uint32_t(args.sand_layers);
 
     base_.initWindow("MPM Tire Sand — 転がるタイヤと砂の巻き上げ");
-    initVulkan(args.substeps, args.sand_nx, args.sand_nz, args.sand_layers, args.tire_width);
+    initVulkan(args.substeps, args.sand_nx, args.sand_ny, args.sand_layers, args.tire_width);
     mainLoop(args.n_shots);
     cleanup();
   }
@@ -78,33 +78,33 @@ private:
   float tireRadius_    = 0.35f;
   float tireEmbed_     = 0.12f;
   float slipRatio_     = 10.0f;
-  float tireCenterY_   = 0.0f;
+  float tireCenterZ_   = 0.0f;
   float sandThickness_ = 0.05f;
   bool tireMoving_     = false;
 
   float tireHalfHeight_ = 0.0f;
-  glm::quat baseRot_    = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // ローカルY(車軸)をワールドZへ向ける固定回転
-  glm::quat spinQuat_   = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // 転がりによる蓄積スピン(ワールドZ軸まわり)
+  glm::quat baseRot_    = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // ローカルZ(車軸)をワールドYへ向ける固定回転
+  glm::quat spinQuat_   = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // 転がりによる蓄積スピン(ワールドY軸まわり)
 
   // 砂粒子配置: ドメイン全体(余白5%)をsandThickness厚みで敷き詰める
-  void placeSand(int nx_p, int nz_p, int nlay) {
+  void placeSand(int nx_p, int ny_p, int nlay) {
     const float x0 = engine_.domainSize.x * 0.05f, x1 = engine_.domainSize.x * 0.95f;
-    const float z0 = engine_.domainSize.z * 0.05f, z1 = engine_.domainSize.z * 0.95f;
+    const float y0 = engine_.domainSize.y * 0.05f, y1 = engine_.domainSize.y * 0.95f;
     const float dx = (x1 - x0) / float(nx_p);
-    const float dz = (z1 - z0) / float(nz_p);
-    const float dy = sandThickness_ / float(nlay);
-    const float Vp = dx * dz * dy;
+    const float dy = (y1 - y0) / float(ny_p);
+    const float dz = sandThickness_ / float(nlay);
+    const float Vp = dx * dy * dz;
 
     const int maxN = int(engine_.maxParticles);
     std::vector<glm::vec4> pos, vel;
-    pos.reserve(std::min(nx_p * nz_p * nlay, maxN));
+    pos.reserve(std::min(nx_p * ny_p * nlay, maxN));
     vel.reserve(pos.capacity());
-    for(int iz = 0; iz < nz_p && int(pos.size()) < maxN; ++iz)
+    for(int iy = 0; iy < ny_p && int(pos.size()) < maxN; ++iy)
       for(int ix = 0; ix < nx_p && int(pos.size()) < maxN; ++ix) {
         float px = x0 + (ix + 0.5f) * dx;
-        float pz = z0 + (iz + 0.5f) * dz;
-        for(int iy = 0; iy < nlay && int(pos.size()) < maxN; ++iy) {
-          float py = (iy + 0.5f) * dy;
+        float py = y0 + (iy + 0.5f) * dy;
+        for(int iz = 0; iz < nlay && int(pos.size()) < maxN; ++iz) {
+          float pz = (iz + 0.5f) * dz;
           pos.push_back({px, py, pz, Vp});
           vel.push_back({0.0f, 0.0f, 0.0f, 0.0f});
         }
@@ -117,41 +117,41 @@ private:
   void rebuildColliders() {
     const glm::vec3 ws = engine_.domainSize;
     ColliderSet cols;
-    cols.addPlane({ws.x * 0.5f, 0.0f, ws.z * 0.5f}, {0, 1, 0}, 0.0f, 0.5f);
+    cols.addPlane({ws.x * 0.5f, ws.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.5f);
     cols.addPlane({0.0f, ws.y * 0.5f, ws.z * 0.5f}, {1, 0, 0}, 0.0f, 0.1f);
     cols.addPlane({ws.x, ws.y * 0.5f, ws.z * 0.5f}, {-1, 0, 0}, 0.0f, 0.1f);
-    cols.addPlane({ws.x * 0.5f, ws.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.1f);
-    cols.addPlane({ws.x * 0.5f, ws.y * 0.5f, ws.z}, {0, 0, -1}, 0.0f, 0.1f);
+    cols.addPlane({ws.x * 0.5f, 0.0f, ws.z * 0.5f}, {0, 1, 0}, 0.0f, 0.1f);
+    cols.addPlane({ws.x * 0.5f, ws.y, ws.z * 0.5f}, {0, -1, 0}, 0.0f, 0.1f);
 
     glm::vec3 vel = tireMoving_ ? glm::vec3(-tireSpeed_, 0.0f, 0.0f) : glm::vec3(0.0f);
-    glm::vec3 pos(tirePosX_, tireCenterY_, ws.z * 0.5f);
+    glm::vec3 pos(tirePosX_, ws.y * 0.5f, tireCenterZ_);
     // すべりなし転がり角速度(接地点速度0)に slipRatio_ を掛けてスピンさせ、スリップで土を巻き上げる
-    glm::vec3 angVel = tireMoving_ ? glm::vec3(0.0f, 0.0f, slipRatio_ * tireSpeed_ / tireRadius_) : glm::vec3(0.0f);
+    glm::vec3 angVel = tireMoving_ ? glm::vec3(0.0f, -slipRatio_ * tireSpeed_ / tireRadius_, 0.0f) : glm::vec3(0.0f);
     cols.addCylinder(pos, tireRadius_, tireHalfHeight_, 0.1f, 0.6f, vel, meshRot(), angVel);
     engine_.setColliders(cols);
   }
 
   glm::quat meshRot() const { return spinQuat_ * baseRot_; }
 
-  void initVulkan(int substeps, int sandNx, int sandNz, int sandLayers, float tireWidth) {
+  void initVulkan(int substeps, int sandNx, int sandNy, int sandLayers, float tireWidth) {
     base_.ctx.init(base_.window);
     base_.createDescriptorPool();
 
     engine_.init(base_.ctx.device, base_.ctx.allocator, base_.descriptorPool, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue, SHADER_DIR_STR);
     engine_.numSubsteps = substeps;
-    gravity_            = GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f); // Y-up
+    gravity_            = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f); // Z-up
     engine_.addForce(gravity_);
     engine_.flip_ratio = 0.0f; // PIC (DP材料での発散を避ける、mpm_avalancheと同じ知見)
 
     engine_.setMaterials({presetSand(5e4f, 0.3f, 1600.0f)});
 
-    baseRot_        = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f)); // ローカルY(高さ)→ワールドZ(車軸)
+    baseRot_        = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f)); // ローカルZ(円柱の軸)→ワールドY(車軸)
     tireHalfHeight_ = tireWidth * 0.5f;
-    tireCenterY_    = tireRadius_ + sandThickness_ - tireEmbed_;
+    tireCenterZ_    = tireRadius_ + sandThickness_ - tireEmbed_;
     tirePosX_       = engine_.domainSize.x * 0.85f;
     rebuildColliders();
 
-    placeSand(sandNx, sandNz, sandLayers);
+    placeSand(sandNx, sandNy, sandLayers);
 
     graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
     base_.createFrameData();
@@ -243,8 +243,8 @@ private:
     }
     if(tireMoving_) {
       tirePosX_ -= tireSpeed_ * dt_;
-      float angVelZ = slipRatio_ * tireSpeed_ / tireRadius_;
-      spinQuat_     = glm::angleAxis(angVelZ * dt_, glm::vec3(0.0f, 0.0f, 1.0f)) * spinQuat_;
+      float angVelY = -slipRatio_ * tireSpeed_ / tireRadius_;
+      spinQuat_     = glm::angleAxis(angVelY * dt_, glm::vec3(0.0f, 1.0f, 0.0f)) * spinQuat_;
       if(tirePosX_ - tireRadius_ < engine_.domainSize.x * 0.1f) tireMoving_ = false;
       ZoneScopedN("RebuildColliders");
       rebuildColliders();

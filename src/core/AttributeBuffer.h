@@ -8,7 +8,7 @@
 #include <vulkan/vulkan.h>
 
 // MoltenVK上限31に対し、FluidEngineのfoam有効時最大24スロット(issue #87)を確保。
-static constexpr uint32_t MAX_BINDLESS_BUFFERS = 32;
+static constexpr uint32_t MAX_BINDLESS_BUFFERS = 48;
 
 // SoAバッファマネージャ。addAttribute()でVMAバッファを確保し、
 // Bindlessディスクリプタ配列へ自動登録してインデックスを返す。

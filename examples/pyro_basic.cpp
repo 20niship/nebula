@@ -40,7 +40,7 @@ struct PyroBasicArgs : public argparse::Args {
   int& obstacle_rebuild_interval = kwarg("obstacle-rebuild-interval", "障害物 SDF 再構築間隔 (フレーム)").set_default(4);
   // issue #30 デモ: Pyroは従来wind非対応だったが、addForce()で任意方向の風を追加できる
   float& wind_x = kwarg("wind-x", "X方向の風の強さ [m/s^2] (issue #30 Forceデモ)").set_default(0.0f);
-  float& wind_z = kwarg("wind-z", "Z方向の風の強さ [m/s^2] (issue #30 Forceデモ)").set_default(0.0f);
+  float& wind_y = kwarg("wind-y", "Y方向の風の強さ [m/s^2] (issue #30 Forceデモ)").set_default(0.0f);
 };
 
 int main(int argc, char* argv[]) {
@@ -71,10 +71,10 @@ int main(int argc, char* argv[]) {
     engine.pc_.flameBrightness   = 3.0f;
 
     // issue #30 デモ: Pyroは従来wind非対応だったが、addForce()で任意方向の風を
-    // 浮力(buoyancyAlpha/Beta)と独立に追加できる。--wind-x/--wind-z で指定。
-    if(args.wind_x != 0.0f || args.wind_z != 0.0f) {
-      engine.addForce(ConstantWindForce::FromDirection({args.wind_x, 0.0f, args.wind_z}, 1.0f));
-      std::printf("風を追加: wind=(%.2f, 0, %.2f)\n", args.wind_x, args.wind_z);
+    // 浮力(buoyancyAlpha/Beta)と独立に追加できる。--wind-x/--wind-y で指定。
+    if(args.wind_x != 0.0f || args.wind_y != 0.0f) {
+      engine.addForce(ConstantWindForce::FromDirection({args.wind_x, args.wind_y, 0.0f}, 1.0f));
+      std::printf("風を追加: wind=(%.2f, %.2f, 0)\n", args.wind_x, args.wind_y);
     }
 
     const glm::vec3 W = engine.domainSize;
@@ -82,9 +82,9 @@ int main(int argc, char* argv[]) {
     // ── 複数 Emitter (位置違い、一部は移動) ─────────────────────────────────
     {
       auto fire1             = std::make_shared<SphereEmitter>();
-      fire1->center          = {W.x * 0.3f, W.y * 0.08f, W.z * 0.5f};
+      fire1->center          = {W.x * 0.3f, W.y * 0.5f, W.z * 0.08f};
       fire1->radius          = W.x * 0.06f;
-      fire1->inflowVelocity  = {0.0f, 2.0f, 0.0f};
+      fire1->inflowVelocity  = {0.0f, 0.0f, 2.0f};
       fire1->densityRate     = 0.5f;
       fire1->temperatureRate = 3.0f;
       fire1->fuelRate        = 2.0f;
@@ -92,10 +92,10 @@ int main(int argc, char* argv[]) {
       engine.addEmitter(fire1);
 
       auto fire2             = std::make_shared<SphereEmitter>();
-      fire2->center          = {W.x * 0.7f, W.y * 0.08f, W.z * 0.5f};
+      fire2->center          = {W.x * 0.7f, W.y * 0.5f, W.z * 0.08f};
       fire2->radius          = W.x * 0.05f;
-      fire2->center_vel      = {0.0f, 0.0f, 0.3f}; // Z方向へゆっくり移動
-      fire2->inflowVelocity  = {0.0f, 1.8f, 0.0f};
+      fire2->center_vel      = {0.0f, 0.3f, 0.0f}; // Y方向へゆっくり移動
+      fire2->inflowVelocity  = {0.0f, 0.0f, 1.8f};
       fire2->densityRate     = 0.4f;
       fire2->temperatureRate = 2.5f;
       fire2->fuelRate        = 1.6f;
@@ -103,12 +103,12 @@ int main(int argc, char* argv[]) {
       engine.addEmitter(fire2);
 
       auto smoke3             = std::make_shared<EllipseEmitter>();
-      smoke3->center          = {W.x * 0.5f, W.y * 0.15f, W.z * 0.25f};
+      smoke3->center          = {W.x * 0.5f, W.y * 0.25f, W.z * 0.15f};
       smoke3->semiA           = W.x * 0.08f;
-      smoke3->halfHeightY     = W.y * 0.03f;
-      smoke3->semiB           = W.z * 0.08f;
+      smoke3->semiB           = W.y * 0.08f;
+      smoke3->halfHeightZ     = W.z * 0.03f;
       smoke3->center_vel      = {0.15f, 0.0f, 0.0f}; // X方向へ移動 (燃料なし、煙のみ)
-      smoke3->inflowVelocity  = {0.0f, 1.0f, 0.0f};
+      smoke3->inflowVelocity  = {0.0f, 0.0f, 1.0f};
       smoke3->densityRate     = 0.6f;
       smoke3->temperatureRate = 0.8f;
       smoke3->fuelRate        = 0.0f;
@@ -126,8 +126,8 @@ int main(int argc, char* argv[]) {
     float simTime = 0.0f;
     for(int frame = 0; frame < args.n_frames; frame++) {
       if(args.obstacle_rebuild_interval > 0 && frame % args.obstacle_rebuild_interval == 0) {
-        glm::vec3 translation(W.x * 0.5f, W.y * 0.35f + 0.15f * W.y * std::sin(simTime * 0.8f), W.z * 0.5f);
-        glm::quat rotation = glm::angleAxis(simTime * 0.5f, glm::vec3(0, 1, 0));
+        glm::vec3 translation(W.x * 0.5f, W.y * 0.5f, W.z * 0.35f + 0.15f * W.z * std::sin(simTime * 0.8f));
+        glm::quat rotation = glm::angleAxis(simTime * 0.5f, glm::vec3(0, 0, 1));
         auto moved         = transformTriangles(baseTris, translation, rotation);
         engine.setColliderSDF(buildMeshSDF(moved, engine.gridRes(), engine.totalCells(), engine.cellSize, /*verbose=*/false));
       }

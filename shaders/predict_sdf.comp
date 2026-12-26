@@ -41,11 +41,6 @@ void main() {
     // プレースホルダのままでも単体で valid な GLSL であること (既定=何もしない)。
     // FORCE_AUTOGEN_END
 
-    // 煙粒子 (typeFlag == 4): Z-up 座標系で浮力を付加 (FluidEngine固有機構、Force化しない)
-    if (forceTypeFlag == 4u) {
-        v.z += pc.smokeRiseAccel * pc.dt;
-    }
-
 #if LIMIT_VEL
     // コライダー(先頭スロットが境界粒子 typeFlag==3)がある時のみ、高速な流体粒子が
     // 境界粒子層をすり抜けないよう 1 substep の移動量を LIMIT_VEL_CFL*h に制限する。

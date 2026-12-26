@@ -1,0 +1,123 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_fx_common.glsl"
+
+// 圧力の幾何マルチグリッド (セル中心, 係数 2)。レベル 0 は既存の pres/div (色優先レイアウト) を使い、
+// 粗いレベルは線形配置で 1 本のバッファに並べる。方程式は fine と同じ形 Σ_nb (p - p_nb) = b。
+//   mode 0: 発散源を fine の div へ加える (b += h^2 * S)
+//   mode 1: fine の残差を制限してレベル 1 の rhs を作る (p はゼロ初期化)
+//   mode 2: 粗レベルの Red-Black GS 1 色
+//   mode 3: 粗レベル l の残差を制限して l+1 の rhs を作る
+//   mode 4: 粗レベル l+1 の補正を l へ延長
+//   mode 5: レベル 1 の補正を fine の pres へ延長
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+layout(push_constant) uniform PC {
+    uint presIdx, divIdx, sdfIdx, expIdx;
+    uint mgP, mgRhs, mgSolid, mode;
+    uint offF, offC, color, openMask;
+    uvec4 resF;  // このレベル (mode 0/1/5 では fine)
+    uvec4 resC;  // 1 段粗いレベル
+    vec4 params; // x: 開境界の係数, y: h^2, z: 粗レベルの開境界係数
+} pc;
+
+uint rbIndex(ivec3 c) {
+    uint half_ = (pc.resF.x + 1u) >> 1u;
+    uint color = uint(c.x + c.y + c.z) & 1u;
+    return color * half_ * pc.resF.y * pc.resF.z + (uint(c.y) + pc.resF.y * uint(c.z)) * half_ + (uint(c.x) >> 1u);
+}
+
+const ivec3 NB[6] = ivec3[6](ivec3(-1,0,0), ivec3(1,0,0), ivec3(0,-1,0), ivec3(0,1,0), ivec3(0,0,-1), ivec3(0,0,1));
+
+bool fineSolid(ivec3 c) { return pc.sdfIdx != 0u && readFloat(pc.sdfIdx, CELL(c, pc.resF.xyz)) < 0.0; }
+bool coarseSolid(ivec3 c, uvec3 r, uint off) { return pc.sdfIdx != 0u && buffers[pc.mgSolid].data[off + CELL(c, r)] != 0u; }
+
+float fineResidual(ivec3 c) {
+    if (fineSolid(c)) return 0.0;
+    float p = readFloat(pc.presIdx, rbIndex(c));
+    float sum = 0.0;
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + NB[k];
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, ivec3(pc.resF.xyz)))) {
+            if ((pc.openMask & (1u << k)) != 0u) sum -= p;
+        } else if (!fineSolid(n)) sum += readFloat(pc.presIdx, rbIndex(n)) - p;
+    }
+    return readFloat(pc.divIdx, rbIndex(c)) + sum;
+}
+
+// 粗レベルのステンシル: diag と Σp_nb
+void stencil(ivec3 c, uvec3 r, uint off, float openK, out float diag, out float sum) {
+    diag = 0.0; sum = 0.0;
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + NB[k];
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, ivec3(r)))) {
+            if ((pc.openMask & (1u << k)) != 0u) diag += openK;
+        } else if (!coarseSolid(n, r, off)) {
+            diag += 1.0;
+            sum += readFloat(pc.mgP, off + CELL(n, r));
+        }
+    }
+}
+
+float prolong(ivec3 c) {
+    vec3 g = (vec3(c) + 0.5) * 0.5 - 0.5;
+    ivec3 i0 = ivec3(floor(g));
+    vec3 f = g - vec3(i0);
+    float acc = 0.0;
+    for (int k = 0; k < 8; k++) {
+        ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        ivec3 n = clamp(i0 + o, ivec3(0), ivec3(pc.resC.xyz) - 1);
+        vec3 w = mix(1.0 - f, f, vec3(o));
+        acc += w.x * w.y * w.z * readFloat(pc.mgP, pc.offC + CELL(n, pc.resC.xyz));
+    }
+    return acc;
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (pc.mode == 2u) {
+        c.x = 2 * c.x + int((pc.color + uint(c.y) + uint(c.z)) & 1u);
+        if (any(greaterThanEqual(c, ivec3(pc.resF.xyz)))) return;
+        uint id = pc.offF + CELL(c, pc.resF.xyz);
+        if (coarseSolid(c, pc.resF.xyz, pc.offF)) { writeFloat(pc.mgP, id, 0.0); return; }
+        float diag, sum;
+        stencil(c, pc.resF.xyz, pc.offF, pc.params.x, diag, sum);
+        writeFloat(pc.mgP, id, diag > 0.0 ? (readFloat(pc.mgRhs, id) + sum) / diag : 0.0);
+        return;
+    }
+    if (pc.mode == 1u || pc.mode == 3u) {
+        if (any(greaterThanEqual(c, ivec3(pc.resC.xyz)))) return;
+        float acc = 0.0; int cnt = 0;
+        for (int k = 0; k < 8; k++) {
+            ivec3 n = c * 2 + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            if (any(greaterThanEqual(n, ivec3(pc.resF.xyz)))) continue;
+            cnt++;
+            if (pc.mode == 1u) acc += fineResidual(n);
+            else if (!coarseSolid(n, pc.resF.xyz, pc.offF)) {
+                float diag, sum;
+                stencil(n, pc.resF.xyz, pc.offF, pc.params.x, diag, sum);
+                uint fid = pc.offF + CELL(n, pc.resF.xyz);
+                acc += readFloat(pc.mgRhs, fid) - (diag * readFloat(pc.mgP, fid) - sum);
+            }
+        }
+        uint id = pc.offC + CELL(c, pc.resC.xyz);
+        writeFloat(pc.mgRhs, id, cnt > 0 ? 4.0 * acc / float(cnt) : 0.0);
+        writeFloat(pc.mgP, id, 0.0);
+        return;
+    }
+    if (any(greaterThanEqual(c, ivec3(pc.resF.xyz)))) return;
+    if (pc.mode == 0u) {
+        if (fineSolid(c)) return;
+        float s = readFloat(pc.expIdx, CELL(c, pc.resF.xyz));
+        if (s != 0.0) { uint i = rbIndex(c); writeFloat(pc.divIdx, i, readFloat(pc.divIdx, i) + pc.params.y * s); }
+    } else if (pc.mode == 4u) {
+        if (coarseSolid(c, pc.resF.xyz, pc.offF)) return;
+        uint id = pc.offF + CELL(c, pc.resF.xyz);
+        writeFloat(pc.mgP, id, readFloat(pc.mgP, id) + prolong(c));
+    } else if (pc.mode == 5u) {
+        if (fineSolid(c)) return;
+        uint i = rbIndex(c);
+        writeFloat(pc.presIdx, i, readFloat(pc.presIdx, i) + prolong(c));
+    }
+}

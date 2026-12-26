@@ -67,7 +67,7 @@ struct SimPC {
   float linearDamping;      // 速度減衰係数 [1/s] (v *= exp(-d*dt); 0=減衰なし)
   uint32_t omegaIdx;        // 渦度 ω バッファ (vec4 × N) のバインドレス index
 
-  float smokeRiseAccel;     // 煙の浮力加速度 [m/s²] (typeFlag==4 に適用)
+  float reservedF0;         // 未使用 (レイアウト維持。煙の上昇は affectMask を絞った GravityForce で加える)
   float smokeDamping;       // 煙の速度減衰係数 [1/s] (typeFlag==4 に適用)
   uint32_t pinnedTargetIdx; // アニメーションピン目標位置バッファ (vec4 × N; ClothSceneEngine 専用)
 

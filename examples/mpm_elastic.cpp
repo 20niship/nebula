@@ -66,7 +66,7 @@ private:
     const float minDomain = std::min({d.x, d.y, d.z});
     const float sp        = minDomain * 0.40f / side;
     auto seed                = std::make_shared<AABBEmitter>();
-    seed->center             = glm::vec3(d.x * 0.5f, d.y * 0.70f, d.z * 0.5f);
+    seed->center             = glm::vec3(d.x * 0.5f, d.y * 0.5f, d.z * 0.70f);
     seed->size               = glm::vec3(sp * (side - 1.0f));
     seed->particleType       = materialId;
     seed->particles_per_step = int(count);
@@ -79,7 +79,7 @@ private:
     base_.createDescriptorPool();
 
     engine_.init(base_.ctx.device, base_.ctx.allocator, base_.descriptorPool, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue, SHADER_DIR_STR);
-    gravity_ = GravityForce::FromDirection({0.0f, 1.0f, 0.0f}, 9.8f); // Y-up
+    gravity_ = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f); // Z-up
     engine_.addForce(gravity_);
     engine_.numSubsteps = substeps;
     engine_.flip_ratio  = flipRatio;

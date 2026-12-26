@@ -88,6 +88,8 @@ uv run python run_sweep.py       # 粒子数/グリッドのスイープ -> out/
 
 `benchmarks/warp/nebula_bench.cpp` は、ウィンドウなしで `MPMEngine` を動かして 1 フレームごとに計測している:
 
+座標系は右手系の **Z-up** (高さは `z`) です。詳しくは [CLAUDE.md](CLAUDE.md) を参照してください。
+
 ```cpp
 HeadlessCtx ctx;
 ctx.init();
@@ -99,7 +101,7 @@ e.maxParticles = pos.size();            // 0 以外にすると自動シード�
 e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
 e.numSubsteps = 20;
 e.flip_ratio  = 0.95f;                  // FLIP。-1 = APIC, 0 = PIC
-e.addForce(GravityForce::FromDirection({0, -1, 0}, 9.8f));
+e.addForce(GravityForce::FromAcceleration({0, 0, -9.8f})); // Z-up
 e.setMaterials({presetWater(1000.0f, 2e5f)});
 e.appendParticles(pos, vel);            // pos.w = 粒子体積
 

@@ -1,7 +1,7 @@
 // 風洞: 一定角速度で自転するスポーツカーに、固定向き (+x) の一定風速の風を当てる。PyroEngine (オイラー格子) の回転コライダー
 // (PyroEngine::setMovingCollider: 位置・姿勢・線速度・角速度を持つ剛体コライダー。壁面速度つき) で車を回し、毎ステップ流れに乗せたトレーサ粒子の軌跡を tracers.bin に書き出す
 // ("TRC1" 形式: ヘッダ + steps x M x {xyz, gen})。車 (SDF) は car/make_car.py が手続き生成する。Blender 側は car/render_car.py。
-// 格子は既定 1024x256x512 (風下 x 高さ x 幅)。車は高さ方向に薄く、自転すると幅方向に約 4.8m 掃くので、高さに 256・幅に 512 を割り当てる
+// 格子は既定 1024x512x256 (風下 x 幅 x 高さ。Z-up)。車は高さ方向に薄く、自転すると幅方向に約 4.8m 掃くので、高さに 256・幅に 512 を割り当てる
 // (高さに 512 を割り当てるとセルは 2cm 止まり)。Pyro のバッファは線形配置 (nx*ny*nz = 約 1.34 億セル) で、速度場しか使わないので
 // 密度・温度・燃料・炎・渦度のバッファを持たず (PyroEngine::kChVelocityOnly) 1 セル約 44 byte、合計約 10.3GB で 12GB GPU に載る (全チャンネルだと約 20.7GB)。
 #include "core/MeshSDF.h"
@@ -26,13 +26,13 @@ struct Args : public argparse::Args {
   std::string& out = kwarg("out", "output directory").set_default(std::string("out/car"));
   std::string& sdf = kwarg("sdf", "car SDF (car/make_car.py)").set_default(std::string("assets_local/car/car.sdf"));
   int& nx          = kwarg("nx", "grid cells X (風下方向, 2^n)").set_default(1024);
-  int& ny          = kwarg("ny", "grid cells Y (高さ。車は薄いので少なくてよい)").set_default(256);
-  int& nz          = kwarg("nz", "grid cells Z (幅。自転する車が掃く約 4.8m を覆う)").set_default(512);
+  int& ny          = kwarg("ny", "grid cells Y (幅。自転する車が掃く約 4.8m を覆う)").set_default(512);
+  int& nz          = kwarg("nz", "grid cells Z (高さ。車は薄いので少なくてよい)").set_default(256);
   float& cell      = kwarg("cell-size", "cell size [m]").set_default(0.0117f);
   int& frames      = kwarg("frames", "simulation steps").set_default(600);
   float& dt        = kwarg("dt", "step [s]").set_default(1.0f / 120.0f);
   float& wind      = kwarg("wind", "inflow wind speed [m/s]").set_default(20.0f);
-  float& omega     = kwarg("omega", "car spin [rad/s] (y 軸まわり)").set_default(0.5f);
+  float& omega     = kwarg("omega", "car spin [rad/s] (z 軸まわり。上から見て反時計回りが正)").set_default(0.5f);
   int& iters       = kwarg("pressure-iters", "pressure solver sweeps").set_default(120);
   int& tracers     = kwarg("tracers", "tracer particles (pool size)").set_default(40000);
   int& tracer_life = kwarg("tracer-life", "max tracer age [steps]").set_default(400);
@@ -94,7 +94,7 @@ int main(int argc, char* argv[]) {
   auto a = argparse::parse<Args>(argc, argv);
   try {
     const glm::vec3 domain = glm::vec3(float(a.nx), float(a.ny), float(a.nz)) * a.cell;
-    const glm::vec2 pivot(0.36f * domain.x, 0.5f * domain.z);  // 車の自転軸 (風上寄りに置いて後流を長く取る)
+    const glm::vec2 pivot(0.36f * domain.x, 0.5f * domain.y);  // 車の自転軸 (風上寄りに置いて後流を長く取る)
 
     // 車のローカル SDF (節点値): "int nx,ny,nz | float cell | float min[3] | float data[]" (x 最速)
     std::vector<float> local;
@@ -113,7 +113,7 @@ int main(int argc, char* argv[]) {
     }
 
     std::filesystem::create_directories(a.out);
-    if(FILE* f = std::fopen((a.out + "/scene.txt").c_str(), "w")) {  // domain xyz, cell, pivot xz, omega, dt, warmup
+    if(FILE* f = std::fopen((a.out + "/scene.txt").c_str(), "w")) {  // domain xyz, cell, pivot xy, omega, dt, warmup
       std::fprintf(f, "%g %g %g %g %g %g %g %g %d\n", domain.x, domain.y, domain.z, a.cell, pivot.x, pivot.y, a.omega, a.dt, a.warmup);
       std::fclose(f);
     }
@@ -127,14 +127,14 @@ int main(int argc, char* argv[]) {
     e.channels    = PyroEngine::kChVelocityOnly;  // 風洞は速度場だけ。メモリを半分にする
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
     e.numPressureIters       = a.iters;
-    e.pc_.openBoundaryMask   = 1u | 2u | 8u | 16u | 32u;  // 地面以外は開放
+    e.pc_.openBoundaryMask   = 1u | 2u | 4u | 8u | 32u;  // 地面以外は開放
     e.pc_.buoyancyAlpha      = 0.0f;
     e.pc_.buoyancyBeta       = 0.0f;
     e.pc_.vorticityEps       = 0.0f;
     e.pc_.densityDissipation = 0.02f;
     PyroEngine::RigidBodyState car;  // 車は鉛直軸まわりに一定角速度で自転する (任意の軸・並進も同じ API で表せる)
-    car.position        = {pivot.x, 0.0f, pivot.y};
-    car.angularVelocity = {0.0f, a.omega, 0.0f};
+    car.position        = {pivot.x, pivot.y, 0.0f};
+    car.angularVelocity = {0.0f, 0.0f, a.omega};
     e.setMovingCollider(local, lres, lcell, lmin, car);
 
     // 圧力ソルバ (Gauss-Seidel) は大域的な圧力場の収束が遅いため、最初の数十ステップだけ領域全体を一様流へ寄せ、車の周りの局所補正だけ解かせる。
@@ -171,7 +171,7 @@ int main(int argc, char* argv[]) {
       return local[i.x + size_t(lres.x) * (i.y + size_t(lres.y) * i.z)];
     };
     auto spawn = [&](Tracer& t) {
-      t.p   = {0.35f, 0.04f + 1.45f * U(rng), pivot.y + 4.4f * (U(rng) - 0.5f)};  // 車の高さ (ウイング上端 約 1.5m) まで、幅は回転した車全体 (±2.2m) を覆う
+      t.p   = {0.35f, pivot.y + 4.4f * (U(rng) - 0.5f), 0.04f + 1.45f * U(rng)};  // 車の高さ (ウイング上端 約 1.5m) まで、幅は回転した車全体 (±2.2m) を覆う
       t.age = 0;
       t.gen++;
     };
@@ -218,7 +218,7 @@ int main(int argc, char* argv[]) {
         const glm::vec3 v1 = vlim(sample(t.p)), v2 = vlim(sample(t.p + 0.5f * a.dt * v1));
         t.p += a.dt * v2;
         t.age++;
-        if(t.p.x > domain.x - 0.3f || t.p.y > domain.y - 0.2f || t.p.y < 0.03f || t.p.z < 0.2f || t.p.z > domain.z - 0.2f || t.age > a.tracer_life || carSdf(t.p) < 0.0f) spawn(t);
+        if(t.p.x > domain.x - 0.3f || t.p.z > domain.z - 0.2f || t.p.z < 0.03f || t.p.y < 0.2f || t.p.y > domain.y - 0.2f || t.age > a.tracer_life || carSdf(t.p) < 0.0f) spawn(t);
         std::memcpy(&rec[i * 4], &t.p, 12);
         std::memcpy(&rec[i * 4 + 3], &t.gen, 4);
       }
@@ -229,7 +229,7 @@ int main(int argc, char* argv[]) {
           char qp[512];
           std::snprintf(qp, sizeof qp, "%s/q_%05u.qvox", a.out.c_str(), steps);
           // 車の表面から 3 セル以内と地面付近 (最下段 3 セル) は除く
-          const uint32_t n = writeQvox(qp, vel, res, a.cell, qth, 1.6f * a.wind, [&](int x, int y, int z) { return y < 3 || carSdf((glm::vec3(float(x), float(y), float(z)) + 0.5f) * a.cell) < 3.0f * a.cell; });
+          const uint32_t n = writeQvox(qp, vel, res, a.cell, qth, 1.6f * a.wind, [&](int x, int y, int z) { return z < 3 || carSdf((glm::vec3(float(x), float(y), float(z)) + 0.5f) * a.cell) < 3.0f * a.cell; });
           std::printf("  q_%05u: %u cells\n", steps, n);
         }
         steps++;

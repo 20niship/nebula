@@ -22,9 +22,11 @@ ASSETS = Path(__file__).resolve().parent.parent / "assets_local/seashore"
 
 
 def splat(img, depth, P, col, view, size, r=1):
-    """P: (n,3) ワールド座標。view: (M(3x3), scale, offset)。z-buffer で点を r px 四方に描く。"""
+    """P: (n,3) ワールド座標 (Z-up)。view: (M(3x3), scale, offset)。z-buffer で点を r px 四方に描く。"""
     M, s, off = view
-    Q = (P - np.array([22.0, 3.0, 8.0])) @ M.T
+    # 画面座標系 (右, 上, 手前) に合わせて (x, 高さ z, 幅の残り) へ回転してから投影する
+    V = np.stack([P[:, 0], P[:, 2], 32.0 - P[:, 1]], 1)
+    Q = (V - np.array([22.0, 3.0, 8.0])) @ M.T
     x, y = (Q[:, 0] * s + off[0]).astype(int), (off[1] - Q[:, 1] * s).astype(int)
     z = Q[:, 2]
     ok = (x >= r) & (x < size[0] - r) & (y >= r) & (y < size[1] - r)
@@ -57,15 +59,15 @@ def main():
     # 静的な背景: 砂浜と岩 (SDF から内部点を抽出)
     T = np.load(ASSETS / "terrain.npz")
     h, st = T["h"], float(T["step"])
-    gz, gx = np.meshgrid(np.arange(h.shape[0]) * st, np.arange(h.shape[1]) * st, indexing="ij")
-    ter = np.stack([gx, h, gz], -1).reshape(-1, 3)
+    gy, gx = np.meshgrid(np.arange(h.shape[0]) * st, np.arange(h.shape[1]) * st, indexing="ij")
+    ter = np.stack([gx, gy, h], -1).reshape(-1, 3)
     with open(ASSETS / "scene.sdf", "rb") as f:
         res = int(np.frombuffer(f.read(4), np.int32)[0])
         cell = float(np.frombuffer(f.read(4), np.float32)[0])
         sdf = np.frombuffer(f.read(), np.float32).reshape(res, res, res)  # [z,y,x]
-    iz, iy, ix = np.nonzero((sdf < 0.0) & (sdf > -1.6 * cell) & (np.indices(sdf.shape)[1] * cell > 0.6) & (np.arange(res)[None, None, :] * cell > 18))
+    iz, iy, ix = np.nonzero((sdf < 0.0) & (sdf > -1.6 * cell) & (np.indices(sdf.shape)[0] * cell > 0.6) & (np.arange(res)[None, None, :] * cell > 18))
     rock = (np.stack([ix, iy, iz], -1) + 0.5) * cell
-    rock = rock[rock[:, 1] > np.interp(rock[:, 0], np.arange(h.shape[1]) * st, h.mean(0)) + 0.25]  # 砂面より上に出ている部分だけ
+    rock = rock[rock[:, 2] > np.interp(rock[:, 0], np.arange(h.shape[1]) * st, h.mean(0)) + 0.25]  # 砂面より上に出ている部分だけ
 
     for f in range(a.frames[0], a.frames[1] + 1, a.step):
         img = np.zeros((size[1], size[0], 3), np.uint8)

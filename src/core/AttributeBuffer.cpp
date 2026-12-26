@@ -27,11 +27,15 @@ extern "C" VkResult tryVmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo*, 
 void AttributeBuffer::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool) {
   device_    = device;
   allocator_ = allocator;
+  pool_      = descriptorPool;
   createDescriptorSetLayout();
   createDescriptorSet(descriptorPool);
 }
 
 void AttributeBuffer::cleanup() {
+  // 確保した set をプールへ返す。返さないと、同じプールでエンジンを作り直すたびに set が減り、プールの maxSets を使い切って
+  // "Failed to allocate bindless descriptor set" になる (プールは VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT 付きで作ること)
+  if(descriptorSet != VK_NULL_HANDLE && pool_ != VK_NULL_HANDLE) vkFreeDescriptorSets(device_, pool_, 1, &descriptorSet);
   for(auto& [name, attr] : attributes_) vmaDestroyBuffer(allocator_, attr.buffer, attr.allocation);
   attributes_.clear();
   // nextIndex_ をリセットしないと、cleanup() 後に再度 init()+addAttribute() する

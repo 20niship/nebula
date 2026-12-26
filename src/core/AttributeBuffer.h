@@ -14,6 +14,14 @@ static constexpr uint32_t MAX_BINDLESS_BUFFERS = 32;
 // Bindlessディスクリプタ配列へ自動登録してインデックスを返す。
 class AttributeBuffer {
 public:
+  AttributeBuffer() = default;
+  // cleanup() を呼び忘れても (テストの例外など) GPU 資源とディスクリプタセットを返す。cleanup() は二重に呼んでも安全。
+  // ただし init() に渡した device / allocator / pool より先に破棄すること。
+  ~AttributeBuffer() { cleanup(); }
+  // Vulkan のハンドルを直接持つので、コピーすると同じハンドルを二重に破棄する
+  AttributeBuffer(const AttributeBuffer&)            = delete;
+  AttributeBuffer& operator=(const AttributeBuffer&) = delete;
+
   void init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool);
   void cleanup();
 
@@ -61,6 +69,7 @@ private:
 
   VkDevice device_        = VK_NULL_HANDLE;
   VmaAllocator allocator_ = VK_NULL_HANDLE;
+  VkDescriptorPool pool_  = VK_NULL_HANDLE; // descriptorSet の確保元 (cleanup で返す)
   uint32_t nextIndex_     = 0;
 
   std::unordered_map<std::string, Attribute> attributes_;

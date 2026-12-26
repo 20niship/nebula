@@ -64,3 +64,18 @@ TEST_CASE("AttributeBuffer - resized buffer accepts writes into the newly grown 
     buf.cleanup();
     ctx.cleanup();
 }
+
+// cleanup() は確保した descriptor set をプールへ返す。返さないと maxSets (HeadlessCtx は 16) を使い切って 17 回目の init() が失敗する
+TEST_CASE("AttributeBuffer - cleanup returns the descriptor set to the pool") {
+    HeadlessCtx ctx; ctx.init();
+
+    for (int i = 0; i < 40; ++i) {
+        AttributeBuffer buf;
+        REQUIRE_NOTHROW(buf.init(ctx.device, ctx.allocator, ctx.descriptorPool));
+        buf.addAttribute("test", sizeof(glm::vec4), 4);
+        buf.cleanup();
+        buf.cleanup(); // 二重に呼んでも安全
+    }
+
+    ctx.cleanup();
+}

@@ -3,13 +3,13 @@
   blender -b -P render/render_pyro.py -- <sim_dir> [--quality preview|final] [--times 0,0.5,1] [--every N]
                                          [--frames 0,10,20] [--out DIR] [--res-scale S] [--samples N] [--motion-blur] [--overwrite]
 
-見た目の設定と背景はカテゴリ別の render/pyro/cat_<a|b|c|d>.py にある。
+見た目の設定と物体の配置は ../pyro/shots.py にある。
 """
 import argparse
-import importlib
 import json
 import math
 import os
+import random
 import struct
 import sys
 import time
@@ -18,17 +18,21 @@ import bmesh
 import bpy
 import numpy as np
 import openvdb as vdb
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pyro"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "pyro"), os.path.join(HERE, "..", "pyro")]
+sys.dont_write_bytecode = True
 import scene_common as sc  # noqa: E402
+import shots  # noqa: E402
 
+# preview は速さ優先 (サンプルを減らしてデノイズ、体積の刻みを粗く、反射回数を制限)
 QUALITY = {
-    "preview": dict(samples=24, volume_bounces=1, step_rate=1.0, max_steps=768, res_scale=0.75),
-    "final": dict(samples=96, volume_bounces=4, step_rate=0.5, max_steps=1536, res_scale=1.5),
+    "preview": dict(samples=8, adaptive=0.05, volume_bounces=2, step_rate=2.0, max_steps=384, max_bounces=4, res_scale=0.75),
+    "final": dict(samples=96, adaptive=0.01, volume_bounces=8, step_rate=0.5, max_steps=1536, max_bounces=8, res_scale=1.5),
 }
 
-# 見た目の既定値。cat_*.py の SHOTS[name]["look"] で上書きする
+# 見た目の既定値。shots.py の shot の look で上書きする
 LOOK = dict(
     density_scale=12.0,  # 密度 -> 消散係数 [1/m]
     albedo=(0.35, 0.33, 0.31),  # 散乱色
@@ -299,18 +303,22 @@ def setup_render(scene, shot, look, q, res_scale, samples):
             device = "GPU"
             break
     c.device = device
-    # look の samples / volume_bounces / max_bounces は shot ごとの速度調整 (preview のみ。無指定は従来どおり)
-    fast = look if q["samples"] < 64 else {}
-    c.samples = samples or fast.get("samples") or q["samples"]
+    final = q["samples"] >= 64
+    c.samples = samples or q["samples"]
     c.use_adaptive_sampling = True
-    c.adaptive_threshold = 0.02 if q["samples"] < 64 else 0.01
+    c.adaptive_threshold = q["adaptive"]
     c.use_denoising = True
     c.denoiser = "OPTIX" if device == "GPU" else "OPENIMAGEDENOISE"
-    c.volume_bounces = fast.get("volume_bounces", max(q["volume_bounces"], look["bounces"]))
-    c.volume_step_rate = q["step_rate"] * look.get("step_scale", 1.0)  # >1 で速く粗くする
+    bounces = max(1, look["bounces"])  # 白い煙・粉塵は bounces を大きくして指定する
+    c.volume_bounces = min(q["volume_bounces"], bounces) if final else look.get("volume_bounces", min(q["volume_bounces"], bounces))
+    scale_step = look.get("step_scale", 1.0)  # >1 で速く粗くする
+    c.volume_step_rate = q["step_rate"] * scale_step if final else max(q["step_rate"], scale_step)
     c.volume_preview_step_rate = c.volume_step_rate
     c.volume_max_steps = q["max_steps"]
-    c.max_bounces = fast.get("max_bounces", 8)
+    c.max_bounces = q["max_bounces"]
+    c.transparent_max_bounces = 64
+    c.caustics_reflective = c.caustics_refractive = False
+    c.use_light_tree = False  # ライトは数個なので不要
     c.sample_clamp_indirect = 8.0
     w, h = shot["camera"].get("resolution", [960, 540])
     scale = res_scale or q["res_scale"]
@@ -393,51 +401,234 @@ class Particles:
                 o.scale = (size, size, size)
 
 
-def collapse_update(animated, t):
-    for ob, o in animated:
-        u = min(1.0, max(0.0, (t - o["collapse_start"]) / o.get("collapse_duration", 1.0)))
-        u *= u
-        ob.scale.z = 1.0 - o.get("sink", 0.0) * u
-        ob.rotation_euler.x = math.radians(o.get("tilt", 0.0)) * u
+def parcel_volume(sim, group, look):
+    """parcels<group>_%04d.pyv を体積として読み込む hook を返す。"""
+    lk = dict(LOOK, emission=0, flame_emission=0, **look)
+    vmat = volume_material(lk)
+    state = {"obj": None}
+
+    def update(f):
+        if state["obj"]:
+            old = state["obj"].data
+            os.remove(old.filepath)
+            bpy.data.objects.remove(state["obj"])
+            bpy.data.volumes.remove(old)
+            state["obj"] = None
+        path = os.path.join(sim, "parcels%d_%04d.pyv" % (group, f))
+        if not os.path.exists(path):
+            return
+        _, cell, _, tiles, data = read_pyv(path)
+        if len(tiles) == 0:
+            return
+        nx, ny = read_pyv(path)[0][:2]
+        tx, ty, tz = tiles % (nx // 8), (tiles // (nx // 8)) % (ny // 8), tiles // ((nx // 8) * (ny // 8))
+        lo = np.array([tx.min(), ty.min(), tz.min()]) * 8
+        ext = (np.array([tx.max(), ty.max(), tz.max()]) + 1) * 8 - lo
+        dense = np.zeros((ext[2], ext[1], ext[0]), np.float32)
+        for k in range(len(tiles)):
+            x, y, z = int(tx[k]) * 8 - lo[0], int(ty[k]) * 8 - lo[1], int(tz[k]) * 8 - lo[2]
+            dense[z : z + 8, y : y + 8, x : x + 8] = data[0, k]
+        dense[dense < lk["density_cut"]] = 0
+        g = vdb.FloatGrid()
+        g.copyFromArray(np.ascontiguousarray(dense.transpose(2, 1, 0)), ijk=(int(lo[0]), int(lo[1]), int(lo[2])), tolerance=0.002)
+        g.transform = vdb.createLinearTransform(voxelSize=cell)
+        g.name = "density"
+        g.gridClass = vdb.GridClass.FOG_VOLUME
+        vpath = os.path.abspath(os.path.join(sim, "vdb", "parcels%d_%d_%04d.vdb" % (group, os.getpid(), f)))
+        vdb.write(vpath, grids=[g])
+        vol = bpy.data.volumes.new("parcels%d" % group)
+        vol.filepath = vpath
+        vol.materials.append(vmat)
+        o = sc.link(bpy.data.objects.new("parcels%d" % group, vol))
+        o.location = (cell * 0.5,) * 3
+        vol.grids.load()
+        state["obj"] = o
+
+    return update
 
 
-def build_obstacles(shot):
-    """shot の障害物を look 指定に従って描く。崩落するものは (object, spec) を返す。"""
-    animated = []
-    for o in shot.get("obstacles", []):
-        look = o.get("look", "concrete")
-        if look == "none":
-            continue
-        c, s = o["center"], o["size"]
-        if look == "building":
-            ob = sc.building(c, s, color=tuple(o.get("color", (0.45, 0.43, 0.4))), seed=int(c[0] * 7 + shot["domain"][1] - c[1]))
-        elif look == "tower":
-            ob = sc.cooling_tower(c, s)
-        elif look == "walls":
-            m = sc.mat(tuple(o.get("color", (0.16, 0.15, 0.14))), 0.75, metal=0.2, noise=0.3, noise_scale=0.8)
-            h = s[0] / 2
-            gap = s[0] * 0.12
-            th = o.get("thickness", 0.2)
-            # off と size は (x, y, z)。カメラ側 (-y) の壁は隙間を開けて中の炎が見えるようにする
-            for off, size in (((-h, -gap, 0), (th, s[0] - 2 * gap, s[2])), ((h, gap, 0), (th, s[0] - 2 * gap, s[2])),
-                              ((-gap, h, 0), (s[0] - 2 * gap, th, s[2])), ((gap, -h, 0), (s[0] - 2 * gap, th, s[2]))):
-                if off[1] == -h:
-                    for side in (-1, 1):
-                        sc.box((c[0] + side * s[0] * 0.33, c[1] - h, c[2]), (s[0] * 0.34, th, s[2]), m)
-                    continue
-                sc.box((c[0] + off[0], c[1] + off[1], c[2] + off[2]), size, m)
-                sc.box((c[0] + off[0] * 1.02, c[1] + off[1] * 1.02, c[2]), (size[0] * 1.02, size[1] * 1.02, 0.12), sc.mat((0.3, 0.3, 0.3), 0.4, metal=0.8))
-            continue
+def body_objects(sim, materials, rough=0.12):
+    """bodies_%04d.bin の剛体を直方体 (少し歪ませた数種の形) で描く。"""
+    rng = random.Random(9)
+    meshes = {}
+    for kind, m in materials.items():
+        variants = []
+        for k in range(4):
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=1.0)
+            for v in bm.verts:
+                v.co += Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1))) * (rough if k else 0.0)
+            me = bpy.data.meshes.new("body%d_%d" % (kind, k))
+            bm.to_mesh(me)
+            bm.free()
+            me.materials.append(m)
+            variants.append(me)
+        meshes[kind] = variants
+    pool = []
+
+    def update(f):
+        path = os.path.join(sim, "bodies_%04d.bin" % f)
+        if not os.path.exists(path):
+            return
+        raw = open(path, "rb").read()
+        n = struct.unpack_from("<I", raw)[0]
+        rec = np.frombuffer(raw, np.float32, n * 11, 4).reshape(n, 11)
+        while len(pool) < n:
+            i = len(pool)
+            kind = int(rec[i][10])
+            o = sc.link(bpy.data.objects.new("body", meshes[kind][i % 4]))
+            o.rotation_mode = "QUATERNION"
+            pool.append(o)
+        for i, o in enumerate(pool):
+            x, y, z, qw, qx, qy, qz, sx, sy, sz, _ = (float(v) for v in rec[i])
+            o.location = (x, y, z)
+            o.rotation_quaternion = Quaternion((qw, qx, qy, qz))
+            o.scale = (sx, sy, sz)
+
+    return update
+
+
+# ── shots.py の形状を描く ───────────────────────────────────
+_meshes = {}
+
+
+def unit_mesh(kind, material, top=1.0):
+    """大きさ 1 のメッシュ。同じ (形, 材質) はインスタンスにして BVH を共有する。"""
+    key = (kind, material.name, top)
+    if key not in _meshes:
+        bm = bmesh.new()
+        if kind == "box":
+            bmesh.ops.create_cube(bm, size=1.0)
+        elif kind in ("sphere", "ellipsoid"):
+            bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+        elif kind == "cylinder":
+            bmesh.ops.create_cone(bm, cap_ends=True, segments=16, radius1=0.5, radius2=0.5 * top, depth=1.0)
+        else:  # plane
+            bmesh.ops.create_grid(bm, x_segments=2, y_segments=2, size=0.5)
+        me = bpy.data.meshes.new(kind)
+        bm.to_mesh(me)
+        bm.free()
+        me.materials.append(material)
+        _meshes[key] = me
+    return _meshes[key]
+
+
+def draw(shape):
+    """形状を 1 つ置く。戻り値は hook(t) のリスト。"""
+    p, kind = shape.props, shape.kind
+    color = tuple(p.get("color", (0.3, 0.28, 0.25)))
+    hooks = []
+    if "haze" in p:
+        track = p["haze"] if isinstance(p["haze"], list) else None
+        material, set_density = sc.haze_mat(color, track[0][1] if track else p["haze"], p.get("glow", 0.0))
+        if track:
+            hooks.append(lambda t: set_density(shots.keys(track, t)[0]))
+    elif "sea" in p:
+        material = sc.sea_mat(shape.center[1])
+    elif "checker" in p:
+        material = sc.checker_mat(*p["checker"])
+    else:
+        noise = p.get("noise", 0.0)
+        material = sc.mat(color, p.get("rough", 0.8), p.get("metal", 0.0), noise=noise, noise_scale=p.get("noise_scale", 1.0), bump=0.3 if noise else 0.0)
+    o = sc.link(bpy.data.objects.new(kind, unit_mesh(kind, material, p.get("top", 1.0))))
+    if "p0" in p:  # Rod
+        a, d = Vector(p["p0"]), Vector(p["p1"]) - Vector(p["p0"])
+        o.location = a + d * 0.5
+        o.rotation_mode = "QUATERNION"
+        o.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(d.normalized())
+        o.scale = (p["r"] * 2, p["r"] * 2, d.length)
+    else:
+        o.location = shape.center
+        s = shape.size
+        o.scale = (s, s, s) if kind == "sphere" else (*s, 1.0) if kind == "plane" else s
+        o.rotation_euler.z = p.get("yaw", 0.0)
+    if "show" in p:
+        t0, t1 = p["show"]
+        hooks.append(lambda t: setattr(o, "hide_render", not t0 <= t <= t1))
+    if "collapse" in p:  # 地面 (z=0) を支点に沈んで傾く
+        c = p["collapse"]
+        pivot = sc.link(bpy.data.objects.new("pivot", None))
+        pivot.location = (o.location.x, o.location.y, 0.0)
+        o.location = (0.0, 0.0, o.location.z)
+        o.parent = pivot
+
+        def collapse(t):
+            u = min(1.0, max(0.0, (t - c["start"]) / c["duration"])) ** 2
+            pivot.scale.z = 1.0 - c["sink"] * u
+            pivot.rotation_euler.y = -math.radians(c["tilt"]) * u
+
+        hooks.append(collapse)
+    return hooks
+
+
+def build_scene(spec, sim_dir, shot, look):
+    """空・太陽・物体・ライトを作り、時刻で変わるものをまとめた hook(t_sim) を返す。"""
+    anim, sky = spec["anim"], dict(spec["sky"])
+    if sky.pop("kind", "") == "altocumulus":
+        sc.altocumulus_world()
+    else:
+        sc.world(**sky)
+    suns = []
+    for k in spec["suns"]:
+        k = dict(k)
+        shadow = k.pop("shadow", True)
+        o = sc.sun(**k)
+        o.data.use_shadow = shadow
+        suns.append(o)
+    hooks = [h for shape in spec["scenery"](spec) for h in draw(shape)]
+    for li in anim.get("lights", []):
+        if "area" in li:
+            o = sc.area_light(li["position"], li["energy"][0][1], li["area"], li["color"], target=li["target"])
         else:
-            color = tuple(o.get("color", (0.36, 0.34, 0.31)))
-            m = sc.mat(color, 0.85, noise=0.3, noise_scale=max(0.3, min(s) * 0.5))
-            if o.get("shape") == "cylinder":
-                ob = sc.cylinder((c[0], c[1], c[2] - s[2] / 2), (c[0], c[1], c[2] + s[2] / 2), s[0] / 2, m)
-            else:
-                ob = sc.box(c, s, m, bevel=min(s) * 0.03)
-        if "collapse_start" in o:
-            animated.append((ob, o))
-    return animated
+            o = sc.point_light(li["position"], li["energy"][0][1], li["color"], li["radius"])
+        hooks.append(lambda t, o=o, track=li["energy"]: setattr(o.data, "energy", shots.keys(track, t)[0]))
+    view = bpy.context.scene.view_settings
+    if "exposure" in anim:
+        hooks.append(lambda t: setattr(view, "exposure", shots.keys(anim["exposure"], t)[0]))
+    if "exposure_add" in anim:
+        hooks.append(lambda t: setattr(view, "exposure", look["exposure"] + shots.keys(anim["exposure_add"], t)[0]))
+    if "sun" in anim:
+        hooks.append(lambda t: setattr(suns[0].data, "energy", shots.keys(anim["sun"], t)[0]))
+    if "sky" in anim:
+        nodes = bpy.context.scene.world.node_tree.nodes
+        ramp = next(n for n in nodes if n.type == "VALTORGB").color_ramp
+        bg = next(n for n in nodes if n.type == "BACKGROUND")
+
+        def sky_hook(t):
+            horizon, zenith, strength = shots.keys(anim["sky"], t)
+            ramp.elements[0].color = (*horizon, 1)
+            ramp.elements[1].color = (*[a * 0.6 + b * 0.4 for a, b in zip(horizon, zenith)], 1)
+            ramp.elements[2].color = (*zenith, 1)
+            bg.inputs["Strength"].default_value = strength
+
+        hooks.append(sky_hook)
+    cam = bpy.context.scene.camera
+    base_loc, base_rot = cam.location.copy(), tuple(cam.rotation_euler)
+    if "pan_x" in anim:
+        hooks.append(lambda t: setattr(cam.location, "x", base_loc.x + anim["pan_x"] * t))
+    if "shake" in anim:  # 爆風がカメラに届いた瞬間からの減衰振動 (開始時刻, 振幅 [rad], 減衰, 角周波数)
+        def shake(t):
+            d = [0.0, 0.0, 0.0]
+            for t0, amp, decay, freq in anim["shake"]:
+                if t > t0:
+                    u = t - t0
+                    a = amp * math.exp(-decay * u)
+                    d = [d[0] + a * math.sin(u * freq), d[1] + a * 0.4 * math.sin(u * freq * 1.7), d[2] + a * 0.6 * math.sin(u * freq * 1.31 + 1.0)]
+            cam.rotation_euler = [r + x for r, x in zip(base_rot, d)]
+
+        hooks.append(shake)
+    frame_hooks = [parcel_volume(sim_dir, i, lk) for i, lk in enumerate(anim.get("parcels", []))]
+    if "body_colors" in anim:
+        frame_hooks.append(body_objects(sim_dir, {i: sc.mat(c, 0.85, noise=0.0, bump=0.0) for i, c in enumerate(anim["body_colors"])}))
+
+    def hook(t_sim):
+        f = int(round(t_sim / shot.get("time_scale", 1.0) * shot.get("fps", 30)))
+        for h in frame_hooks:
+            h(f)
+        for h in hooks:
+            h(t_sim)
+
+    return hook
 
 
 def main():
@@ -445,32 +636,22 @@ def main():
     with open(os.path.join(a.sim_dir, "shot.json")) as f:
         shot = json.load(f)
     name = shot["name"]
-    shot["_sim_dir"] = a.sim_dir  # cat_*.py が追加の出力 (液滴・剛体・布) を読むのに使う
-    cat = importlib.import_module("cat_" + shot.get("category", "A").lower())
-    cfg = cat.SHOTS.get(name, {})
+    spec = shots.SHOTS[name]
     look = dict(LOOK)
-    look.update(getattr(cat, "LOOK", {}))
-    look.update(cfg.get("look", {}))
+    look.update(spec["look"])
     if a.look:
         look.update(json.loads(a.look))
     q = QUALITY[a.quality]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc.reset_cache()
+    _meshes.clear()
     scene = bpy.context.scene
     setup_render(scene, shot, look, q, a.res_scale, a.samples)
     setup_camera(scene, shot["camera"])
     setup_compositor(scene, look)
     base_step_rate = scene.cycles.volume_step_rate
-    animated = build_obstacles(shot)
-    hook = None
-    shot["look"] = look  # 背景側の on/off フラグ (--look で上書きできる)
-    if "scene" in cfg:
-        hook = cfg["scene"](shot)  # 戻り値があれば hook(t_sim) をフレームごとに呼ぶ
-    else:
-        sc.world((0.25, 0.4, 0.65), (0.6, 0.68, 0.75))
-        sc.sun((0.4, -0.5, 0.8), 3.0)
-        sc.ground("checker")
+    hook = build_scene(spec, a.sim_dir, shot, look)
     particles = Particles(look)
     vmat = volume_material(look)
 
@@ -521,9 +702,7 @@ def main():
                 scene.render.motion_blur_shutter = 0.5
         t_sim = f / fps * shot.get("time_scale", 1.0)
         particles.update(os.path.join(a.sim_dir, "particles_%04d.bin" % f))
-        collapse_update(animated, t_sim)
-        if hook:
-            hook(t_sim)
+        hook(t_sim)
         scene.render.filepath = os.path.abspath(png)
         bpy.ops.render.render(write_still=True)
         stats[f] = time.time() - t0

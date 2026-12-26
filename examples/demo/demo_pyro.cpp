@@ -1,7 +1,7 @@
 /**
  * demo_pyro — 爆発・火災・粉塵の shot を PyroEngine (fx 拡張) で計算する。
  *
- * shot は examples/demo/pyro/shots/<name>.json。出力は <out>/ に
+ * shot は examples/demo/pyro/shots.py が JSON にして --shot に渡す。出力は <out>/ に
  *   frame_%04d.pyv     疎な 8^3 タイル (half float): density, temperature, flame [, vx, vy, vz]
  *   particles_%04d.bin 破片・火花・水しぶき粒子
  *   shot.json          実際に使った設定 (描画スクリプトが読む)
@@ -32,9 +32,7 @@ namespace fs = std::filesystem;
 using Clock  = std::chrono::steady_clock;
 
 struct Args : public argparse::Args {
-  std::string& shot      = kwarg("shot", "shot 名 (shots/<name>.json) または JSON のパス").set_default(std::string(""));
-  std::string& shots_dir = kwarg("shots-dir", "shot 定義のディレクトリ").set_default(std::string(PYRO_SHOTS_DIR));
-  bool& list             = flag("list", "shot の一覧を表示して終了");
+  std::string& shot      = kwarg("shot", "shot の JSON のパス (pyro/shots.py が作る)").set_default(std::string(""));
   std::string& out       = kwarg("out", "出力ディレクトリ (既定 out/pyro/<shot>)").set_default(std::string(""));
   int& res               = kwarg("res", "最長軸のセル数 (0 = shot の値)").set_default(0);
   float& res_scale       = kwarg("res-scale", "shot の解像度に掛ける係数").set_default(1.0f);
@@ -244,15 +242,11 @@ static Emit parseEmit(const Json& j) {
 int main(int argc, char* argv[]) {
   auto args = argparse::parse<Args>(argc, argv);
   try {
-    if(args.list || args.shot.empty()) {
-      std::vector<std::string> names;
-      for(const auto& e : fs::directory_iterator(args.shots_dir))
-        if(e.path().extension() == ".json") names.push_back(e.path().stem().string());
-      std::sort(names.begin(), names.end());
-      for(const auto& n : names) std::printf("%s\n", n.c_str());
-      return 0;
+    if(args.shot.empty()) {
+      std::fprintf(stderr, "--shot <JSON> を指定する (通常は python3 examples/demo/pyro/shots.py <name> から起動する)\n");
+      return 1;
     }
-    const std::string path = args.shot.find(".json") != std::string::npos ? args.shot : args.shots_dir + "/" + args.shot + ".json";
+    const std::string path = args.shot;
     Json shot              = Json::load(path);
     const std::string name = fs::path(path).stem().string();
 

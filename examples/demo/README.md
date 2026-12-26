@@ -128,33 +128,20 @@ uv run python render/render_milk_cookie.py out/milk_cookie --frames 0 288 --out 
 
 ### 爆発・火災・粉塵 (demo_pyro)
 
-火球・キノコ雲、燃料火災、解体の粉塵・砂塵嵐、爆発試験の 13 shot。1 shot = `pyro/shots/<name>.json` (計算条件・ソース・障害物・粒子・カメラ) と
-`render/pyro/cat_<a|b|c|d>.py` (背景と見た目) の組で、カテゴリ (A: 火球 / B: 火災 / C: 粉塵 / D: 爆発試験) ごとにファイルが分かれている。
+火球・キノコ雲、燃料火災、解体の粉塵・砂塵嵐、爆発試験の 13 shot。全 shot の計算条件・発生源・見た目・配置は `pyro/shots.py` の 1 ファイルにある。
+物体はすべて `Box` / `Sphere` / `Ellipsoid` / `Cylinder` / `Ring` / `Plane` の形状クラスで表し、外部アセットは使わない。
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DNEBULA_BUILD_DEMOS=ON && cmake --build build -j --target demo_pyro
-./build/examples/demo/demo_pyro --list                                   # shot の一覧
-./build/examples/demo/demo_pyro --shot ground_explosion_refloop --out out/pyro/ground
-./build/examples/demo/demo_pyro --shot moab-dust-ring --res 256 --frames 60   # 解像度・フレーム数の上書き
-./build/examples/demo/demo_pyro --shot bam-castor-bleve --set turbulence=18,cooling=0.3   # physics の値の上書き
-
-# 描画 (Blender 4.5 の Cycles。OptiX があれば GPU)
-blender -b -P examples/demo/render/render_pyro.py -- out/pyro/ground --quality preview   # 全フレーム
-blender -b -P examples/demo/render/render_pyro.py -- out/pyro/ground --quality final --times 0.3,0.9,1.5
-ffmpeg -framerate 30 -i out/pyro/ground/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p ground.mp4
+python3 examples/demo/pyro/shots.py --list                                  # shot の一覧
+python3 examples/demo/pyro/shots.py moab-dust-ring --render                  # 計算して描画 (Blender 4.5。場所は --blender か環境変数 BLENDER)
+python3 examples/demo/pyro/shots.py bam-castor-bleve --res 128 --frames 60   # 残りの引数は demo_pyro へ渡る
+blender -b -P examples/demo/render/render_pyro.py -- out/pyro/moab-dust-ring --quality final --times 0.3,0.9
+ffmpeg -framerate 30 -i out/pyro/moab-dust-ring/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p moab.mp4
 ```
 
-描画の速さと見た目は `render_pyro.py --look '{"キー": 値}'` で切り替えられる。粉塵の 3 shot (カテゴリ C) が使うもの:
-
-| キー (既定) | 効果 |
-|---|---|
-| `merge_static` (1) | 静止した背景の部品をマテリアルごとに結合する。見た目は同じで描画が速い (0 で無効化) |
-| `haze` (1) | 遠景の大気の霞 (一様な体積)。0 で省く |
-| `prefront_haze` (1) | phoenix のみ。砂塵の前線より先に漂う塵が濃くなる描画上の演出 (シミュレーション外)。0 で省く |
-| `droplets` (1) | rugeley のみ。レンズに付いた雨滴 (描画上の演出)。0 で省く |
-| `albedo_ramps` (なし) | 場所で体積の散乱色を変える `[(軸, 色を使い切る座標, 使わない座標, 色)]`。軸は Blender 座標 (2 が高さ)。指定した shot だけノードが増える |
-| `dense_albedo` (なし) | `(色, 下限, 上限)`。密度が下限から上限へ上がるほど散乱色をこの色にする (濃い煤の塊を黒くする)。指定した shot だけノードが増える |
-| `bounces` / `step_scale` (1.0) | 体積の多重散乱回数 / レイマーチの刻み幅の倍率 (大きいほど速く粗い。全カテゴリ共通) |
+preview は速さ優先の Cycles 設定 (8 サンプル + デノイズ、体積の刻み 2 倍以上、反射 4 回まで)。`--quality final` は 96 サンプル。
+見た目の値は `render_pyro.py --look '{"キー": 値}'` で上書きできる (キーは `render_pyro.py` の `LOOK`)。
 
 主なオプション (`demo_pyro --help` に全て):
 
@@ -171,7 +158,7 @@ ffmpeg -framerate 30 -i out/pyro/ground/png_preview/frame_%04d.png -c:v libx264 
 | `--no-upres` | 2 倍解像度のスカラー (下記) を切る。shot の `"features": {"upres": 0}` でも切れる |
 
 追加要素 (`pyro/Lagrangian.h`) は流体と一方向に結合した CPU の計算で、液滴・土砂の塊 (`parcels`)、剛体の破片 (`bodies`)、XPBD の布 (`cloth`) を
-shot の JSON に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0, "collisions": 0, "break": 0}` でも切れる。
+shot に書くと有効になる。コマンドラインのほかに shot の `"features": {"parcels": 0, "bodies": 0, "cloth": 0, "collisions": 0, "break": 0}` でも切れる。
 液滴は計算と描画の両方が重いので、`"parcel_res"` (密度格子の解像度) と `"parcel_substeps"` (1 フレームの刻み数) で調整する。
 
 physics に `"upres": 2` がある shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。

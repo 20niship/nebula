@@ -31,28 +31,28 @@ os.makedirs(a.out, exist_ok=True)
 sc = C.reset_scene(tuple(a.res), a.samples)
 sc.view_settings.exposure = -1.1
 C.sky_world(22, 250, 0.8)
-C.camera(C.sim_to_blender((86, 36, -20)), C.sim_to_blender((26, 12, 22)), lens=30)
-
-# 地形: terrain.f32 (nx, nz, step, heights[nz][nx])
+# 地形: terrain.f32 (nx, ny, step, heights[ny][nx]; Z-up)
 with open(f"{a.src}/terrain.f32", "rb") as f:
-    nx, nz, step = struct.unpack("<iif", f.read(12))
-    H = np.frombuffer(f.read(nx * nz * 4), np.float32).reshape(nz, nx)
-X, Z = np.meshgrid(np.arange(nx) * step, np.arange(nz) * step)
-V = np.stack([X, H, Z], -1).reshape(-1, 3)
-idx = np.arange(nx * nz).reshape(nz, nx)
+    nx, ny, step = struct.unpack("<iif", f.read(12))
+    H = np.frombuffer(f.read(nx * ny * 4), np.float32).reshape(ny, nx)
+L = (ny - 1) * step  # 地形の y 方向の長さ
+C.camera((86, L + 20, 36), (26, L - 22, 12), lens=30)
+X, Y = np.meshgrid(np.arange(nx) * step, np.arange(ny) * step)
+V = np.stack([X, Y, H], -1).reshape(-1, 3)
+idx = np.arange(nx * ny).reshape(ny, nx)
 q = np.stack([idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]], -1).reshape(-1, 4)
-F = np.concatenate([q[:, [0, 2, 1]], q[:, [0, 3, 2]]])  # 上向き法線になる巻き順
+F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])  # 上向き法線になる巻き順
 rock = C.material("terrain", (0.07, 0.055, 0.04, 1), 0.95)
 C.mesh_object("terrain", V, F, rock)
-# 地形の側面 (スカート) と外側の地面。ジオラマ的に地形の縁を底面 y=0 まで閉じる
+# 地形の側面 (スカート) と外側の地面。ジオラマ的に地形の縁を底面 z=0 まで閉じる
 sk = []
-for e, fix, axis in ((H[0], 0.0, 0), (H[-1], (nz - 1) * step, 0), (H[:, 0], 0.0, 1), (H[:, -1], (nx - 1) * step, 1)):
+for e, fix, axis in ((H[0], 0.0, 0), (H[-1], L, 0), (H[:, 0], 0.0, 1), (H[:, -1], (nx - 1) * step, 1)):
     n = len(e); t = np.arange(n) * step
-    top = np.stack([t, e, np.full(n, fix)], -1) if axis == 0 else np.stack([np.full(n, fix), e, t], -1)
-    bot = top.copy(); bot[:, 1] = 0.0
+    top = np.stack([t, np.full(n, fix), e], -1) if axis == 0 else np.stack([np.full(n, fix), t, e], -1)
+    bot = top.copy(); bot[:, 2] = 0.0
     vv = np.concatenate([top, bot]); ff = np.concatenate([np.stack([np.arange(n - 1), np.arange(1, n), n + np.arange(1, n)], -1), np.stack([np.arange(n - 1), n + np.arange(1, n), n + np.arange(n - 1)], -1)])
     C.mesh_object("skirt", vv, ff, rock)
-C.box("ground", (32, -0.6, 18), (400, 0.5, 400), C.material("ground", (0.12, 0.11, 0.1, 1), 0.9))
+C.box("ground", (32, L - 18, -0.6), (400, 400, 0.5), C.material("ground", (0.12, 0.11, 0.1, 1), 0.9))
 
 # 樹木は virtual-tokyo の黒松メッシュ (USD) をインスタンス化。アセットはリポジトリに入れず、ローカルの VT_ASSETS から読む。
 VT = os.environ.get("VT_ASSETS", "/home/owner/Desktop/programs/virtual-tokyo/assets/modules")
@@ -72,7 +72,7 @@ for name in VARIANTS:
 def plant(name, pos, height, yaw):
     meshes, top = src_trees[name]
     k = height / top
-    M = mathutils.Matrix.Translation(C.sim_to_blender(pos)) @ mathutils.Matrix.Rotation(yaw, 4, "Z") @ mathutils.Matrix.Scale(k, 4)
+    M = mathutils.Matrix.Translation(pos) @ mathutils.Matrix.Rotation(yaw, 4, "Z") @ mathutils.Matrix.Scale(k, 4)
     for o in meshes:
         c = o.copy()
         c.parent = None
@@ -91,7 +91,7 @@ for line in open(f"{a.src}/obstacles.txt"):
         name = VARIANTS[int(rng.integers(0, 2))]
         plant(name, (x, y, z), h, rng.uniform(0, 6.28))
     else:
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=v[3], location=C.sim_to_blender(v[:3]))
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=v[3], location=v[:3])
         ob = bpy.context.object
         co = np.empty(len(ob.data.vertices) * 3, np.float32)
         ob.data.vertices.foreach_get("co", co)

@@ -27,11 +27,15 @@ extern "C" VkResult tryVmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo*, 
 void AttributeBuffer::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool) {
   device_    = device;
   allocator_ = allocator;
+  pool_      = descriptorPool;
   createDescriptorSetLayout();
   createDescriptorSet(descriptorPool);
 }
 
 void AttributeBuffer::cleanup() {
+  // 確保した set をプールへ返す。返さないと、同じプールでエンジンを作り直すたびに set が減り、プールの maxSets を使い切って
+  // "Failed to allocate bindless descriptor set" になる (プールは VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT 付きで作ること)
+  if(descriptorSet != VK_NULL_HANDLE && pool_ != VK_NULL_HANDLE) vkFreeDescriptorSets(device_, pool_, 1, &descriptorSet);
   for(auto& [name, attr] : attributes_) vmaDestroyBuffer(allocator_, attr.buffer, attr.allocation);
   attributes_.clear();
   // nextIndex_ をリセットしないと、cleanup() 後に再度 init()+addAttribute() する
@@ -94,10 +98,13 @@ void AttributeBuffer::upload(const std::string& name, const void* data, VkDevice
 
   VkBuffer stageBuf;
   VmaAllocation stageAlloc;
-  vmaCreateBuffer(allocator_, &stageBufInfo, &stageAllocInfo, &stageBuf, &stageAlloc, nullptr);
+  if(vmaCreateBuffer(allocator_, &stageBufInfo, &stageAllocInfo, &stageBuf, &stageAlloc, nullptr) != VK_SUCCESS) throw std::runtime_error("Failed to create staging buffer: " + name);
 
   void* mapped;
-  vmaMapMemory(allocator_, stageAlloc, &mapped);
+  if(vmaMapMemory(allocator_, stageAlloc, &mapped) != VK_SUCCESS) {
+    vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
+    throw std::runtime_error("Failed to map staging buffer: " + name);
+  }
   memcpy(mapped, data, byteSize);
   vmaUnmapMemory(allocator_, stageAlloc);
 
@@ -137,19 +144,27 @@ void AttributeBuffer::upload(const std::string& name, const void* data, VkDevice
 
 void AttributeBuffer::endBatch(VkCommandPool cmdPool, VkQueue queue) {
   batching_ = false;
-  if(batchItems_.empty()) return;
+  // 失敗しても次の beginBatch() に古い内容が残らないように、先に取り出す (抜けるときに容量も解放される)
+  std::vector<char> data;
+  std::vector<BatchItem> items;
+  data.swap(batchData_);
+  items.swap(batchItems_);
+  if(items.empty()) return;
   VkBufferCreateInfo bi{};
   bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-  bi.size  = batchData_.size();
+  bi.size  = data.size();
   bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   VmaAllocationCreateInfo ai{};
   ai.usage = VMA_MEMORY_USAGE_CPU_ONLY;
   VkBuffer stageBuf;
   VmaAllocation stageAlloc;
-  vmaCreateBuffer(allocator_, &bi, &ai, &stageBuf, &stageAlloc, nullptr);
+  if(vmaCreateBuffer(allocator_, &bi, &ai, &stageBuf, &stageAlloc, nullptr) != VK_SUCCESS) throw std::runtime_error("Failed to create batch staging buffer");
   void* mapped;
-  vmaMapMemory(allocator_, stageAlloc, &mapped);
-  memcpy(mapped, batchData_.data(), batchData_.size());
+  if(vmaMapMemory(allocator_, stageAlloc, &mapped) != VK_SUCCESS) {
+    vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
+    throw std::runtime_error("Failed to map batch staging buffer");
+  }
+  memcpy(mapped, data.data(), data.size());
   vmaUnmapMemory(allocator_, stageAlloc);
 
   VkCommandBufferAllocateInfo cai{};
@@ -163,7 +178,7 @@ void AttributeBuffer::endBatch(VkCommandPool cmdPool, VkQueue queue) {
   cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(cmd, &cbi);
-  for(const BatchItem& it : batchItems_) {
+  for(const BatchItem& it : items) {
     VkBufferCopy r{it.srcOffset, it.dstOffset, it.size};
     vkCmdCopyBuffer(cmd, stageBuf, it.dst, 1, &r);
   }
@@ -176,8 +191,6 @@ void AttributeBuffer::endBatch(VkCommandPool cmdPool, VkQueue queue) {
   vkQueueWaitIdle(queue);
   vkFreeCommandBuffers(device_, cmdPool, 1, &cmd);
   vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
-  batchData_.clear();
-  batchItems_.clear();
 }
 
 void AttributeBuffer::uploadAt(const std::string& name, const void* data, VkDeviceSize byteSize, VkDeviceSize dstOffset, VkCommandPool cmdPool, VkQueue queue) {
@@ -202,10 +215,13 @@ void AttributeBuffer::uploadAt(const std::string& name, const void* data, VkDevi
 
   VkBuffer stageBuf;
   VmaAllocation stageAlloc;
-  vmaCreateBuffer(allocator_, &stageBufInfo, &stageAllocInfo, &stageBuf, &stageAlloc, nullptr);
+  if(vmaCreateBuffer(allocator_, &stageBufInfo, &stageAllocInfo, &stageBuf, &stageAlloc, nullptr) != VK_SUCCESS) throw std::runtime_error("Failed to create staging buffer: " + name);
 
   void* mapped;
-  vmaMapMemory(allocator_, stageAlloc, &mapped);
+  if(vmaMapMemory(allocator_, stageAlloc, &mapped) != VK_SUCCESS) {
+    vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
+    throw std::runtime_error("Failed to map staging buffer: " + name);
+  }
   memcpy(mapped, data, byteSize);
   vmaUnmapMemory(allocator_, stageAlloc);
 
@@ -245,6 +261,17 @@ void AttributeBuffer::uploadScattered(const std::string& name, const void* packe
   if(it == attributes_.end()) throw std::runtime_error("Attribute not found: " + name);
   const uint32_t n = static_cast<uint32_t>(dstIndices.size());
   if(n == 0) return;
+
+  if(batching_) {
+    // 連続する宛先をまとめて uploadAt (バッチ) に積む
+    const char* src = static_cast<const char*>(packedData);
+    for(uint32_t first = 0, j = 1; j <= n; ++j) {
+      if(j < n && dstIndices[j] == dstIndices[j - 1] + 1) continue;
+      uploadAt(name, src + elemSize * first, elemSize * (j - first), elemSize * dstIndices[first], cmdPool, queue);
+      first = j;
+    }
+    return;
+  }
 
   VkDeviceSize total = elemSize * n;
   VkBufferCreateInfo stageBufInfo{};

@@ -24,6 +24,7 @@ void ParticleGridEngine::syncGpuForProfiling(VkCommandBuffer cmd) {
   bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(cmd, &bi);
+  boundCmd_ = VK_NULL_HANDLE; // 開き直すとディスクリプタセットと push constant は消える
 #else
   (void)cmd;
 #endif
@@ -231,6 +232,23 @@ void ParticleGridEngine::cleanup() {
   tsPool_ = VK_NULL_HANDLE;
   tsCap_  = 0;
   cleanupEngineBase();
+  // 同じインスタンスを再び init() できるように、前回のバッファ・判定結果を持ち越さない
+  activeBoxBuf_  = VK_NULL_HANDLE;
+  boundCmd_      = VK_NULL_HANDLE;
+  pcValid_       = false;
+  tileDecided_   = false;
+  p2gTileMax_    = 2040;
+  p2gTileBuilt_  = 0;
+  autoFeatures_  = 0;
+  softBandUsed_  = g2pColliderUsed_ = false;
+  reorderStep_   = 0;
+  reorderPosIdx_ = reorderVelIdx_ = 0;
+  nextMeshSDFId_ = 0;
+  pendingColliders_.clear();
+  std::fill(emitterStepsDone_.begin(), emitterStepsDone_.end(), 0);
+  emitterRng_.seed(12345);
+  pc_     = {};
+  device_ = VK_NULL_HANDLE;
 }
 
 VkBuffer ParticleGridEngine::getPositionBuffer() const { return attrBuf_.getBuffer("P"); }
@@ -283,7 +301,7 @@ void ParticleGridEngine::uploadNewParticles_(const glm::vec4* pos, const glm::ve
     const float inv = 1.0f / cellSize;
     for(uint32_t i = 0; i < count; i++) {
       const glm::ivec3 c = glm::ivec3(glm::floor(glm::vec3(pos[i]) * inv));
-      keys[i]            = uint32_t((c.x * 73856093) ^ (c.y * 19349663) ^ (c.z * 83492791));
+      keys[i]            = (uint32_t(c.x) * 73856093u) ^ (uint32_t(c.y) * 19349663u) ^ (uint32_t(c.z) * 83492791u);
     }
     std::sort(keys.begin(), keys.end());
     const double occupied = double(std::unique(keys.begin(), keys.end()) - keys.begin());
@@ -357,8 +375,8 @@ void ParticleGridEngine::buildShaderPipelines_(const std::string& shaderDir) {
   p2gTileBuilt_ = p2gTileMax_;
   for(auto& d : shaderDefines()) extraForceDefines_.push_back(d);
   for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);
-  kP2G_.cleanup();
-  kG2P_.cleanup();
+  retirePipeline(kP2G_);
+  retirePipeline(kG2P_);
   kP2G_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_p2g.comp.spv", extraForceDefines_);
   kG2P_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_g2p.comp.spv", extraForceDefines_);
   forceShaderDirty_ = true;

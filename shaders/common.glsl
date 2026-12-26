@@ -56,7 +56,7 @@ layout(push_constant) uniform PC {
     float vorticityEpsilon; // 渦度閉じ込め ε
     float linearDamping;    // 速度減衰係数 [1/s]
     uint  omegaIdx;         // 渦度 ω バッファ index
-    float smokeRiseAccel;   // 煙の浮力加速度 [m/s²] (typeFlag==4)
+    float reservedF0;       // 未使用 (レイアウト維持。煙の上昇は affectMask を絞った GravityForce で加える)
     float smokeDamping;     // 煙の速度減衰係数 [1/s] (typeFlag==4)
     uint  pinnedTargetIdx;  // アニメーションピン目標位置バッファ (ClothSceneEngine 専用)
     // 吸収ポート (fluid_absorb 専用; 他シェーダーは宣言のみで不使用)
@@ -126,6 +126,8 @@ layout(push_constant) uniform PC {
 #define writeVec4Vel(bufIdx, i, v)  writeVec4(bufIdx, i, v)
 #endif
 
+// 2D dispatch を 1 次元の番号にする (y 方向のグループ数が 1 なら gl_GlobalInvocationID.x と同じ)
+#define LINEAR_INVOCATION_ID ((gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x)
 #define readUint(bufIdx, i)      buffers[(bufIdx)].data[(i)]
 #define writeUint(bufIdx, i, v)  buffers[(bufIdx)].data[(i)] = (v)
 

@@ -72,8 +72,8 @@ def material(name, base=(0.8, 0.8, 0.8, 1), rough=0.5, **inputs):
 
 
 def mesh_object(name, verts, faces, mat=None, smooth=True):
-    """numpy の頂点/面から mesh オブジェクトを作る (Y-up のシミュ座標 -> Blender の Z-up へ変換)。"""
-    v = np.asarray(verts, np.float32)[:, [0, 2, 1]] * np.array([1, -1, 1], np.float32)
+    """numpy の頂点/面から mesh オブジェクトを作る (シミュ座標は Blender と同じ Z-up なので変換しない)。"""
+    v = np.ascontiguousarray(verts, np.float32)
     me = bpy.data.meshes.new(name)
     me.vertices.add(len(v))
     me.vertices.foreach_set("co", v.ravel())
@@ -93,29 +93,18 @@ def mesh_object(name, verts, faces, mat=None, smooth=True):
     return ob
 
 
-def to_blender(P):
-    """sim_to_blender の numpy 版 (n,3)。"""
-    P = np.asarray(P, np.float32)
-    return np.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)
-
-
-def sim_to_blender(p):
-    """シミュ座標 (x,y,z; Y-up) -> Blender 座標 (x, -z, y)。"""
-    return (p[0], -p[2], p[1])
-
-
 def box(name, center, half, mat=None):
-    bpy.ops.mesh.primitive_cube_add(location=sim_to_blender(center))
+    bpy.ops.mesh.primitive_cube_add(location=tuple(center))
     ob = bpy.context.object
     ob.name = name
-    ob.scale = (half[0], half[2], half[1])
+    ob.scale = (half[0], half[1], half[2])
     if mat:
         ob.data.materials.append(mat)
     return ob
 
 
 def cylinder(name, center, radius, half_height, mat=None):
-    bpy.ops.mesh.primitive_cylinder_add(radius=radius, depth=2 * half_height, vertices=64, location=sim_to_blender(center))
+    bpy.ops.mesh.primitive_cylinder_add(radius=radius, depth=2 * half_height, vertices=64, location=tuple(center))
     ob = bpy.context.object
     ob.name = name
     if mat:

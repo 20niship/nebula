@@ -8,7 +8,7 @@
 
 // MeshSDF.h(ワールド空間・毎回全ドメイン再ベイク、Pyro障害物用)と異なり、こちらはメッシュローカル空間の小さいグリッドを一度だけ焼き、移動/回転はシェーダー側で毎フレームクォータニオン変換して参照する(MPMのColliderPrimitive MESH_SDF用)。
 struct LocalMeshSDF {
-  std::vector<float> data; // res*res*res, ix + iy*res + iz*res*res (ローカル空間, dense)
+  std::vector<float> data; // res*res*res, ix + iy*res + iz*res*res (ローカル空間, dense)。data[ix,iy,iz] は localMin + (ix,iy,iz)*cellSize での値
   glm::vec3 localMin{0.0f};
   float cellSize = 0.0f;
   uint32_t res   = 0;
@@ -23,14 +23,14 @@ enum class ColliderType : uint32_t {
   BOX      = 2u,
   CAPSULE  = 3u,
   MESH_SDF = 4u,
-  CYLINDER = 5u, // 平底円柱、ローカルY軸=軸方向
+  CYLINDER = 5u, // 平底円柱、ローカルZ軸=軸方向 (無回転なら鉛直, Z-up)
 };
 
 // GPU互換コライダープリミティブ(96 bytes = 24 uint32_t、buffers[colliderIdx].data[i*24 + field]): [0]type [1-3]pos [4-6]nrm/halfExt/軸/半高さ/localMin [7]radius/cellSize [8-10]線速度 [11]restitution [12]friction [13-15]pad(MESH_SDF: bufIdx/res/予約) [16-19]姿勢クォータニオン(BOX/CYLINDER/MESH_SDFが使用、他は(0,0,0,1)) [20-22]角速度(同上、他は0) [23]pad
 struct alignas(16) ColliderPrimitive {
   uint32_t type;           // [0]  ColliderType
   float px, py, pz;        // [1-3] 位置 / 平面上の点 / カプセル始点 / メッシュ原点(世界座標)
-  float nx, ny, nz;        // [4-6] 法線(平面) / カプセル軸ベクトル / 半辺長(ボックス) / 半高さ(円柱、nyのみ使用) / ローカルAABB最小(MESH_SDF)
+  float nx, ny, nz;        // [4-6] 法線(平面) / カプセル軸ベクトル / 半辺長(ボックス) / 半高さ(円柱、nzのみ使用) / ローカルAABB最小(MESH_SDF)
   float radius;            // [7]  球/カプセル/円柱半径 / ローカルセルサイズ(MESH_SDF)
   float vx, vy, vz;        // [8-10] コライダー線速度 (移動境界)
   float restitution;       // [11]
@@ -52,7 +52,7 @@ public:
   // ボックス (center + half-extents)。rot/angVelは末尾に追加(既存呼び出しは非破壊)、回転は解析幾何のままでSDFグリッドは経由しない
   void addBox(glm::vec3 center, glm::vec3 halfExt, float restitution = 0.3f, float friction = 0.0f, glm::vec3 vel = {0, 0, 0},
                glm::quat rot = glm::quat(1, 0, 0, 0), glm::vec3 angVel = {0, 0, 0});
-  // 平底円柱 (center, ローカルY軸=軸方向)。rot/angVelで回転(解析幾何のまま)
+  // 平底円柱 (center, ローカルZ軸=軸方向 (無回転なら鉛直, Z-up))。rot/angVelで回転(解析幾何のまま)
   void addCylinder(glm::vec3 center, float radius, float halfHeight, float restitution = 0.3f, float friction = 0.0f, glm::vec3 vel = {0, 0, 0},
                      glm::quat rot = glm::quat(1, 0, 0, 0), glm::vec3 angVel = {0, 0, 0});
   // カプセル: start = 始点, axisVec = 軸方向×長さ, radius = 半径
@@ -136,7 +136,7 @@ inline void ColliderSet::addCylinder(glm::vec3 center, float radius, float halfH
   p.px          = center.x;
   p.py          = center.y;
   p.pz          = center.z;
-  p.ny          = halfHeight;
+  p.nz          = halfHeight;
   p.radius      = radius;
   p.vx          = vel.x;
   p.vy          = vel.y;

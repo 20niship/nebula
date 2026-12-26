@@ -28,8 +28,8 @@ ap.add_argument("--res", type=int, nargs=2, default=[1920, 1080])
 ap.add_argument("--samples", type=int, default=128)
 ap.add_argument("--voxel", type=float, default=0.085, help="水面再構成のボクセル [m] (粒子間隔の 1.2 倍程度)")
 ap.add_argument("--foam-radius", type=float, default=0.025, help="泡粒子の半径 [m]")
-ap.add_argument("--cam", type=float, nargs=3, default=[3.0, 9.0, 6.0])
-ap.add_argument("--target", type=float, nargs=3, default=[32.0, 2.0, 17.0])
+ap.add_argument("--cam", type=float, nargs=3, default=[3.0, 26.0, 9.0])
+ap.add_argument("--target", type=float, nargs=3, default=[32.0, 15.0, 2.0])
 ap.add_argument("--lens", type=float, default=24.0)
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
@@ -38,7 +38,7 @@ scene = json.load(open(f"{ASSETS}/scene.json"))
 sc = C.reset_scene(tuple(a.res), a.samples)
 sc.view_settings.exposure = -1.0
 C.sky_world(28, 200, 1.0)
-C.camera(C.sim_to_blender(a.cam), C.sim_to_blender(a.target), a.lens)
+C.camera(a.cam, a.target, a.lens)
 sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
 sun.data.energy = 2.0
 sun.rotation_euler = (math.radians(55), 0, math.radians(150))
@@ -47,12 +47,12 @@ bpy.context.collection.objects.link(sun)
 # ── 砂浜 (ハイトフィールド) ──
 T = np.load(f"{ASSETS}/terrain.npz")
 H, step = T["h"], float(T["step"])
-nz, nx = H.shape
-X, Z = np.meshgrid(np.arange(nx) * step, np.arange(nz) * step)
-idx = np.arange(nx * nz).reshape(nz, nx)
+ny, nx = H.shape
+X, Y = np.meshgrid(np.arange(nx) * step, np.arange(ny) * step)
+idx = np.arange(nx * ny).reshape(ny, nx)
 q = np.stack([idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]], -1).reshape(-1, 4)
 sand = C.material("sand", (0.55, 0.45, 0.32, 1), 0.95)
-C.mesh_object("beach", np.stack([X, H, Z], -1).reshape(-1, 3), np.concatenate([q[:, [0, 2, 1]], q[:, [0, 3, 2]]]), sand)
+C.mesh_object("beach", np.stack([X, Y, H], -1).reshape(-1, 3), np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]), sand)
 
 def rock_material():
     """usdc のテクスチャ (../textures/*.png) はリポジトリ外で未取得のため、手続き的な岩マテリアルに差し替える。"""
@@ -76,7 +76,7 @@ def rock_material():
 
 ROCK = rock_material()
 
-# ── 岩: usdc を取り込み、make_scene.py と同じ変換 pos + Ry(yaw) @ scale*(v - pivot) で配置 ──
+# ── 岩: usdc を取り込み、make_scene.py と同じ変換 pos + Rz(yaw) @ scale*(v - pivot) で配置 ──
 rocks_dir = f"{ASSETS}/rocks"
 cache = {}
 for r in scene["rocks"]:
@@ -92,10 +92,10 @@ for r in scene["rocks"]:
         for o in new:
             o.hide_render = o.hide_viewport = True
     M = (
-        mathutils.Matrix.Translation(C.sim_to_blender(r["pos"]))
+        mathutils.Matrix.Translation(r["pos"])
         @ mathutils.Matrix.Rotation(r["yaw"], 4, "Z")
         @ mathutils.Matrix.Scale(r["scale"], 4)
-        @ mathutils.Matrix.Translation(-mathutils.Vector(C.sim_to_blender(r["pivot"])))
+        @ mathutils.Matrix.Translation(-mathutils.Vector(r["pivot"]))
     )
     for o in cache[name]:
         c = o.copy()
@@ -130,7 +130,7 @@ gn.links.new(n_mat.outputs[0], n_out.inputs[0])
 
 
 def foam_object(P):
-    P = C.to_blender(P)
+    P = np.ascontiguousarray(P, np.float32)
     me = bpy.data.meshes.new("foam")
     me.vertices.add(len(P))
     me.vertices.foreach_set("co", P.ravel())

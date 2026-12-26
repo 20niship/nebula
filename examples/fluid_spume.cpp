@@ -55,37 +55,32 @@ struct Scene {
 
 static Scene makeScene(const std::string& name) {
   Scene s;
-  const glm::vec3 up{0, 1, 0}, px{1, 0, 0};
+  const glm::vec3 up{0, 0, 1}, px{1, 0, 0};
   if(name == "geyser") {
-    s.domain  = {4, 8, 4};
+    s.domain  = {4, 4, 8};
     s.cell    = 1.0f / 16;
-    s.inflows = {{{2, 0.15f, 2}, {0.5f, 0.3f, 0.5f}, up, 12.0f}};
+    s.inflows = {{{2, 2, 0.15f}, {0.5f, 0.5f, 0.3f}, up, 12.0f}};
   } else if(name == "outfall") {
     s.domain  = {10, 4, 4};
     s.cell    = 1.0f / 12;
-    s.inflows = {{{0.2f, 1.6f, 2}, {0.4f, 1.2f, 1.2f}, px, 7.0f}};
+    s.inflows = {{{0.2f, 2, 1.6f}, {0.4f, 1.2f, 1.2f}, px, 7.0f}};
   } else if(name == "culvert") {
     s.domain  = {10, 3, 3};
     s.cell    = 1.0f / 16;
     s.closed  = true;
-    s.inflows = {{{0.2f, 0.6f, 1.5f}, {0.4f, 1.0f, 2.2f}, px, 6.0f}};
+    s.inflows = {{{0.2f, 1.5f, 0.6f}, {0.4f, 2.2f, 1.0f}, px, 6.0f}};
   } else if(name == "slab") {
     s.domain  = {6, 6, 6};
     s.cell    = 1.0f / 12;
-    s.inflows = {{{2.25f, 0.15f, 3}, {0.5f, 0.3f, 0.5f}, up, 14.0f}};
-    s.boxes   = {{{3, 3.3f, 3}, {1.0f, 0.25f, 1.0f}}}; // 噴流直上の板
+    s.inflows = {{{2.25f, 3, 0.15f}, {0.5f, 0.5f, 0.3f}, up, 14.0f}};
+    s.boxes   = {{{3, 3, 3.3f}, {1.0f, 1.0f, 0.25f}}}; // 噴流直上の板
   } else if(name == "dual") {
-    s.domain  = {6, 8, 6};
+    s.domain  = {6, 6, 8};
     s.cell    = 1.0f / 12;
-    s.inflows = {{{2, 0.15f, 3}, {0.7f, 0.3f, 0.7f}, up, 13.0f}, {{0.2f, 1.2f, 3.8f}, {0.4f, 1.0f, 1.0f}, px, 7.0f}};
+    s.inflows = {{{2, 3, 0.15f}, {0.7f, 0.7f, 0.3f}, up, 13.0f}, {{0.2f, 3.8f, 1.2f}, {0.4f, 1.0f, 1.0f}, px, 7.0f}};
   } else {
     throw std::runtime_error("unknown --scene: " + name);
   }
-  // 上記は (x, 高さ, 奥行) で記述。描画カメラ/重力は Z-up なので Y<->Z を入れ替える。
-  auto sw = [](glm::vec3 v) { return glm::vec3(v.x, v.z, v.y); };
-  s.domain = sw(s.domain);
-  for(auto& in : s.inflows) in = {sw(in.center), sw(in.size), sw(in.dir), in.speed};
-  for(auto& [c, h] : s.boxes) { c = sw(c); h = sw(h); }
   return s;
 }
 

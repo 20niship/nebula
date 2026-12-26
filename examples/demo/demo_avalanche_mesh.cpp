@@ -30,23 +30,23 @@ struct Args : public argparse::Args {
   float& fp_scale  = kwarg("fp-scale", "MPM fixed-point scale").set_default(2e7f);
 };
 
-// 地形は DEM 由来のハイトフィールド (assets_local/make_patch.py で作る: int nx, int nz, float step, float h[nz][nx])。
+// 地形は DEM 由来のハイトフィールド (assets_local/make_patch.py で作る: int nx, int ny, float step, float h[ny][nx]。Z-up で高さは z)。
 static glm::vec3 DOMAIN_SIZE;
-static int g_nx, g_nz;
+static int g_nx, g_ny;
 static float g_step;
 static std::vector<float> g_h;
 
 static void loadDem(const std::string& path) {
   FILE* f = std::fopen(path.c_str(), "rb");
   if(!f) throw std::runtime_error("DEM patch not found: " + path + " (run assets_local/make_patch.py)");
-  if(std::fread(&g_nx, 4, 1, f) != 1 || std::fread(&g_nz, 4, 1, f) != 1 || std::fread(&g_step, 4, 1, f) != 1) throw std::runtime_error("bad DEM header");
-  g_h.resize(size_t(g_nx) * g_nz);
+  if(std::fread(&g_nx, 4, 1, f) != 1 || std::fread(&g_ny, 4, 1, f) != 1 || std::fread(&g_step, 4, 1, f) != 1) throw std::runtime_error("bad DEM header");
+  g_h.resize(size_t(g_nx) * g_ny);
   if(std::fread(g_h.data(), 4, g_h.size(), f) != g_h.size()) throw std::runtime_error("bad DEM body");
   std::fclose(f);
 }
 
-static float terrain(float x, float z) {
-  const float u = std::clamp(x / g_step, 0.0f, float(g_nx - 1) - 1e-3f), v = std::clamp(z / g_step, 0.0f, float(g_nz - 1) - 1e-3f);
+static float terrain(float x, float y) {
+  const float u = std::clamp(x / g_step, 0.0f, float(g_nx - 1) - 1e-3f), v = std::clamp(y / g_step, 0.0f, float(g_ny - 1) - 1e-3f);
   const int i = int(u), k = int(v);
   const float fu = u - i, fv = v - k;
   const float* r0 = &g_h[size_t(k) * g_nx + i];
@@ -60,7 +60,7 @@ int main(int argc, char* argv[]) {
     loadDem(a.dem);
     float hmax = 0.0f;
     for(float h : g_h) hmax = std::max(hmax, h);
-    DOMAIN_SIZE = glm::vec3((g_nx - 1) * g_step, hmax + 4.0f, (g_nz - 1) * g_step);
+    DOMAIN_SIZE = glm::vec3((g_nx - 1) * g_step, (g_ny - 1) * g_step, hmax + 4.0f);
     const float spacing = 0.07f / std::cbrt(a.scale);
     const float cell    = spacing * 2.0f;
     const glm::uvec3 G(DOMAIN_SIZE / cell);
@@ -70,7 +70,7 @@ int main(int argc, char* argv[]) {
     {
       FILE* f = std::fopen((a.out + "/terrain.f32").c_str(), "wb");
       std::fwrite(&g_nx, 4, 1, f);
-      std::fwrite(&g_nz, 4, 1, f);
+      std::fwrite(&g_ny, 4, 1, f);
       std::fwrite(&g_step, 4, 1, f);
       std::fwrite(g_h.data(), 4, g_h.size(), f);
       std::fclose(f);
@@ -84,27 +84,27 @@ int main(int argc, char* argv[]) {
       std::mt19937 rng(11);
       std::uniform_real_distribution<float> U(0.0f, 1.0f);
       FILE* tf = std::fopen((a.out + "/obstacles.txt").c_str(), "w");
-      struct P { float x, z, r; };
+      struct P { float x, y, r; };
       std::vector<P> placed;
-      auto free_ = [&](float x, float z, float r) {
+      auto free_ = [&](float x, float y, float r) {
         for(const P& p : placed)
-          if(std::hypot(p.x - x, p.z - z) < p.r + r + 0.4f) return false;
+          if(std::hypot(p.x - x, p.y - y) < p.r + r + 0.4f) return false;
         return true;
       };
       for(int tries = 0; tries < 2000 && placed.size() < 16; tries++) {   // 岩
-        const float x = 8.0f + 24.0f * U(rng), z = 4.0f + (DOMAIN_SIZE.z - 8.0f) * U(rng), r = 1.0f + 1.8f * U(rng) * U(rng) * 1.4f;
-        if(!free_(x, z, r)) continue;
-        placed.push_back({x, z, r});
-        obs.push_back({false, {x, terrain(x, z) + 0.25f * r, z}, r, 0.0f});
-        std::fprintf(tf, "rock %g %g %g %g\n", x, terrain(x, z) + 0.25f * r, z, r);
+        const float x = 8.0f + 24.0f * U(rng), y = DOMAIN_SIZE.y - (4.0f + (DOMAIN_SIZE.y - 8.0f) * U(rng)), r = 1.0f + 1.8f * U(rng) * U(rng) * 1.4f;
+        if(!free_(x, y, r)) continue;
+        placed.push_back({x, y, r});
+        obs.push_back({false, {x, y, terrain(x, y) + 0.25f * r}, r, 0.0f});
+        std::fprintf(tf, "rock %g %g %g %g\n", x, y, terrain(x, y) + 0.25f * r, r);
       }
       int trees = 0;
       for(int tries = 0; tries < 8000 && trees < 48; tries++) {           // 林は斜面下部〜裾野に。黒松メッシュ (幹の半径は樹高の約 3%) に合わせる
-        const float x = 24.0f + 28.0f * U(rng), z = 2.5f + (DOMAIN_SIZE.z - 5.0f) * U(rng), H = 8.0f + 4.0f * U(rng), r = 0.03f * H + 0.03f, hh = 0.5f * H;
-        if(!free_(x, z, r + 1.6f)) continue;                               // 樹冠の間から雪の動きが見えるよう間隔を空ける
-        placed.push_back({x, z, r + 1.6f});
-        obs.push_back({true, {x, terrain(x, z) + hh - 0.2f, z}, r, hh});
-        std::fprintf(tf, "tree %g %g %g %g %g\n", x, terrain(x, z) - 0.2f, z, r, 2.0f * hh);
+        const float x = 24.0f + 28.0f * U(rng), y = DOMAIN_SIZE.y - (2.5f + (DOMAIN_SIZE.y - 5.0f) * U(rng)), H = 8.0f + 4.0f * U(rng), r = 0.03f * H + 0.03f, hh = 0.5f * H;
+        if(!free_(x, y, r + 1.6f)) continue;                               // 樹冠の間から雪の動きが見えるよう間隔を空ける
+        placed.push_back({x, y, r + 1.6f});
+        obs.push_back({true, {x, y, terrain(x, y) + hh - 0.2f}, r, hh});
+        std::fprintf(tf, "tree %g %g %g %g %g\n", x, y, terrain(x, y) - 0.2f, r, 2.0f * hh);
         trees++;
       }
       std::fclose(tf);
@@ -113,11 +113,12 @@ int main(int argc, char* argv[]) {
     // ── 雪の初期配置: 斜面上部の厚い層 (3..4.5m) ─────────────────────────────
     std::vector<glm::vec4> pos, vel;
     const float Vp = spacing * spacing * spacing;
-    for(float z = 4.0f; z < DOMAIN_SIZE.z - 4.0f; z += spacing)
+    for(float s = 4.0f; s < DOMAIN_SIZE.y - 4.0f; s += spacing) // s は +y の端 (DEM の北) からの距離
       for(float x = 2.5f; x < 24.0f; x += spacing) {
-        const float depth = 3.0f + 1.5f * (0.5f + 0.5f * std::sin(x * 0.35f) * std::cos(z * 0.5f));
-        const float h0    = terrain(x, z);
-        for(float y = h0 + 2.2f * cell; y < h0 + 2.2f * cell + depth; y += spacing) pos.emplace_back(x, y, z, Vp);
+        const float depth = 3.0f + 1.5f * (0.5f + 0.5f * std::sin(x * 0.35f) * std::cos(s * 0.5f));
+        const float y     = DOMAIN_SIZE.y - s;
+        const float h0    = terrain(x, y);
+        for(float z = h0 + 2.2f * cell; z < h0 + 2.2f * cell + depth; z += spacing) pos.emplace_back(x, y, z, Vp);
       }
     vel.assign(pos.size(), glm::vec4(0.0f));
     std::printf("particles: %zu  grid: %ux%ux%u\n", pos.size(), G.x, G.y, G.z);
@@ -132,7 +133,7 @@ int main(int argc, char* argv[]) {
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
     e.numSubsteps = a.substeps;
     e.flip_ratio  = 0.0f;
-    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
 
     MaterialParams snow{};
     snow.mu         = calcMu(1e5f, 0.25f);
@@ -148,22 +149,22 @@ int main(int argc, char* argv[]) {
     const uint32_t res = std::max({G.x, G.y, G.z});
     grid.res           = res;
     grid.cellSize      = cell;
-    grid.localMin      = glm::vec3(0.0f);
+    grid.localMin      = glm::vec3(0.5f * cell); // 値はセル中心で持つ
     grid.data.assign(size_t(res) * res * res, 1e9f);
-    for(uint32_t iz = 0; iz < G.z; iz++)
+    for(uint32_t iy = 0; iy < G.y; iy++)
       for(uint32_t ix = 0; ix < G.x; ix++) {
-        const float x = (ix + 0.5f) * cell, z = (iz + 0.5f) * cell;
-        const float h = terrain(x, z);
-        const float gx = (terrain(x + 0.1f, z) - terrain(x - 0.1f, z)) / 0.2f, gz = (terrain(x, z + 0.1f) - terrain(x, z - 0.1f)) / 0.2f;
-        const float n = 1.0f / std::sqrt(1.0f + gx * gx + gz * gz);
-        for(uint32_t iy = 0; iy < G.y; iy++) {
+        const float x = (ix + 0.5f) * cell, y = (iy + 0.5f) * cell;
+        const float h = terrain(x, y);
+        const float gx = (terrain(x + 0.1f, y) - terrain(x - 0.1f, y)) / 0.2f, gy = (terrain(x, y + 0.1f) - terrain(x, y - 0.1f)) / 0.2f;
+        const float n = 1.0f / std::sqrt(1.0f + gx * gx + gy * gy);
+        for(uint32_t iz = 0; iz < G.z; iz++) {
           const glm::vec3 p((ix + 0.5f) * cell, (iy + 0.5f) * cell, (iz + 0.5f) * cell);
-          float d = ((iy + 0.5f) * cell - h - 0.5f * cell) * n;
+          float d = ((iz + 0.5f) * cell - h) * n;
           for(const Obs& o : obs) {
             const glm::vec3 q = p - o.c;
             float od;
             if(o.tree) {
-              const glm::vec2 w(std::hypot(q.x, q.z) - o.r, std::fabs(q.y) - o.hh);
+              const glm::vec2 w(std::hypot(q.x, q.y) - o.r, std::fabs(q.z) - o.hh);
               od = std::min(std::max(w.x, w.y), 0.0f) + glm::length(glm::max(w, glm::vec2(0.0f)));
             } else od = glm::length(q) - o.r;
             d = std::min(d, od);
@@ -173,11 +174,11 @@ int main(int argc, char* argv[]) {
       }
     const uint32_t sdfIdx = e.uploadColliderMeshSDF(grid);
     cols.addMeshSDF(sdfIdx, grid, glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), {0, 0, 0}, {0, 0, 0}, 0.0f, a.ground_friction);
-    cols.addPlane({DOMAIN_SIZE.x * 0.5f, 0.0f, DOMAIN_SIZE.z * 0.5f}, {0, 1, 0}, 0.0f, 0.5f);
+    cols.addPlane({DOMAIN_SIZE.x * 0.5f, DOMAIN_SIZE.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.5f);
     cols.addPlane({0.0f, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z * 0.5f}, {1, 0, 0}, 0.0f, 0.1f);
     cols.addPlane({DOMAIN_SIZE.x, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z * 0.5f}, {-1, 0, 0}, 0.0f, 0.1f);
-    cols.addPlane({DOMAIN_SIZE.x * 0.5f, DOMAIN_SIZE.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.1f);
-    cols.addPlane({DOMAIN_SIZE.x * 0.5f, DOMAIN_SIZE.y * 0.5f, DOMAIN_SIZE.z}, {0, 0, -1}, 0.0f, 0.1f);
+    cols.addPlane({DOMAIN_SIZE.x * 0.5f, 0.0f, DOMAIN_SIZE.z * 0.5f}, {0, 1, 0}, 0.0f, 0.1f);
+    cols.addPlane({DOMAIN_SIZE.x * 0.5f, DOMAIN_SIZE.y, DOMAIN_SIZE.z * 0.5f}, {0, -1, 0}, 0.0f, 0.1f);
     e.setColliders(cols);
     e.appendParticles(pos, vel);
 

@@ -166,6 +166,12 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   computeBarrier(cmd);
 
   // 3. Spatial hash
+  // 同じコマンドバッファ内の前のサブステップの fill / 読み書きが終わってから消す
+  VkMemoryBarrier beforeFill{};
+  beforeFill.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+  beforeFill.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+  beforeFill.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &beforeFill, 0, nullptr, 0, nullptr);
   vkCmdFillBuffer(cmd, attrBuf_.getBuffer("cellCnt"), 0, VK_WHOLE_SIZE, 0);
   fillBarrier(cmd, attrBuf_.getBuffer("cellCnt"));
 

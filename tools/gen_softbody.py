@@ -22,7 +22,7 @@ gen_softbody.py  —  XPBD ソフトボディ用 .sb バイナリを生成する
 
   # Stanford Bunny (要: pip install tetgen trimesh numpy networkx)
   python tools/gen_softbody.py --bunny --input assets/bunny.obj \\
-         --scale 1.5 --max-vol 0.003 -o assets/bunny_sb.sb
+         --y-up --scale 1.5 --max-vol 0.003 -o assets/bunny_sb.sb   # Stanford Bunny は Y-up
 """
 
 import argparse
@@ -243,7 +243,7 @@ def _cap_boundary_holes(mesh):
     return capped
 
 
-def make_bunny(obj_path, scale, max_vol, mass_per_particle=1.0):
+def make_bunny(obj_path, scale, max_vol, mass_per_particle=1.0, y_up=False):
     try:
         import trimesh
         import tetgen
@@ -256,6 +256,10 @@ def make_bunny(obj_path, scale, max_vol, mass_per_particle=1.0):
     mesh = trimesh.load(obj_path, force="mesh", process=True)
     if not isinstance(mesh, trimesh.Trimesh):
         raise ValueError("メッシュの読み込みに失敗しました。")
+
+    # Y-up のメッシュは X 軸まわり +90 度回して Z-up にする (y/z の入れ替えは鏡映になるので使わない)
+    if y_up:
+        mesh.vertices = mesh.vertices[:, [0, 2, 1]] * np.array([1.0, -1.0, 1.0])
 
     # スケールを適用
     mesh.apply_scale(scale)
@@ -424,6 +428,8 @@ def main():
     parser.add_argument("--scale",   type=float, default=1.5,   help="Mesh scale factor")
     parser.add_argument("--max-vol", type=float, default=0.003, help="TetGen max tet volume")
 
+    parser.add_argument("--y-up", action="store_true", help="入力メッシュが Y-up のとき指定 (Z-up へ回転して読み込む)")
+
     # 共通
     parser.add_argument("--mass", type=float, default=1.0, help="Mass per particle [kg]")
 
@@ -435,7 +441,7 @@ def main():
     else:
         if not args.input:
             parser.error("--bunny requires --input <obj_path>")
-        nodes, tets, inv_masses = make_bunny(args.input, args.scale, args.max_vol, args.mass)
+        nodes, tets, inv_masses = make_bunny(args.input, args.scale, args.max_vol, args.mass, args.y_up)
 
     write_sb(args.output, nodes, tets, inv_masses)
 

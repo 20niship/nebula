@@ -153,10 +153,10 @@ void ComputePipeline::dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet,
   dispatchRaw(cmd, bindlessSet, &pc, sizeof(SimPC), groups);
 }
 
-void ComputePipeline::dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX) {
+void ComputePipeline::dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX, uint32_t groupCountY) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &bindlessSet, 0, nullptr);
   vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize, pcData);
-  vkCmdDispatch(cmd, groupCountX, 1, 1);
+  vkCmdDispatch(cmd, groupCountX, groupCountY, 1);
   if(dispatchHook) dispatchHook(cmd, *this);
 }

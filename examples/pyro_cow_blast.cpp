@@ -81,7 +81,7 @@ int main(int argc, char* argv[]) {
     // AABBEmitter::size は全辺長 (pack() が内部で半分にする) のため、旧
     // PyroSource(AABB) の半辺長 (W*0.05, W*0.15, W*0.15) を2倍して指定する。
     auto blast             = std::make_shared<AABBEmitter>();
-    blast->center          = {W.x * 0.08f, W.y * 0.20f, W.z * 0.5f};
+    blast->center          = {W.x * 0.08f, W.y * 0.5f, W.z * 0.20f};
     blast->size            = glm::vec3(W.x * 0.10f, W.y * 0.30f, W.z * 0.30f);
     blast->inflowVelocity  = {args.blast_speed, 0.0f, 0.0f};
     blast->densityRate     = args.blast_density;

@@ -290,14 +290,14 @@ TEST_CASE("MPM GPU - 3-1: Grid update with gravity") {
   gridMass[targetMorton] = 1.0f; // mass=1.0, mom=(0,0,0)
   sim.uploadGrid(gridMom, gridMass, true);
 
-  // gravity=-9.8, dt=0.01 → v.y = 0/1.0 + (-9.8)*0.01 = -0.098
+  // gravity=-9.8, dt=0.01 → v.z = 0/1.0 + (-9.8)*0.01 = -0.098
   auto pc = sim.makePC(0.01f, 1000.0f, 5000.0f, 11538.0f, -9.8f);
   sim.runGridUpdate(pc);
 
   glm::vec3 v = sim.readGridVel(targetMorton);
   CHECK(std::abs(v.x - 0.0f) < 1e-4f);
-  CHECK(std::abs(v.y - -0.098f) < 1e-4f);
-  CHECK(std::abs(v.z - 0.0f) < 1e-4f);
+  CHECK(std::abs(v.y - 0.0f) < 1e-4f);
+  CHECK(std::abs(v.z - -0.098f) < 1e-4f);
 
   sim.cleanup();
   ctx.cleanup();
@@ -512,8 +512,8 @@ TEST_CASE("MPM GPU - 6-2: Single particle constant velocity (grid crossing)") {
 // ─────────────────────────────────────────────────────────────────────────────
 // テスト7-1: フルパイプライン重力 — 1ステップ後に粒子速度 = g*dt
 //
-// 根拠: 1粒子(v=0, tau=0) → P2G後グリッド速度=0 → GridUpdate後v_g.y=g*dt
-//       → G2P(PIC)で全ノード同じ速度 → v_particle.y = g*dt (誤差ゼロ)
+// 根拠: 1粒子(v=0, tau=0) → P2G後グリッド速度=0 → GridUpdate後v_g.z=g*dt
+//       → G2P(PIC)で全ノード同じ速度 → v_particle.z = g*dt (誤差ゼロ)
 // ─────────────────────────────────────────────────────────────────────────────
 TEST_CASE("MPM GPU Advanced - 7-1: Full pipeline gravity acceleration (1 step)") {
   HeadlessCtx ctx;
@@ -537,18 +537,18 @@ TEST_CASE("MPM GPU Advanced - 7-1: Full pipeline gravity acceleration (1 step)")
 
   sim.runFullStep(pc);
 
-  // v_p.y = g*dt (PICなので全近傍ノードが同じ速度を持ち誤差なし)
-  const float expected_vy = gravity * dt;
+  // v_p.z = g*dt (PICなので全近傍ノードが同じ速度を持ち誤差なし)
+  const float expected_vz = gravity * dt;
   glm::vec4 vel           = sim.readParticleVel(0);
   CHECK(std::abs(vel.x) < 1e-4f);
-  CHECK(std::abs(vel.y - expected_vy) < 1e-4f);
-  CHECK(std::abs(vel.z) < 1e-4f);
+  CHECK(std::abs(vel.y) < 1e-4f);
+  CHECK(std::abs(vel.z - expected_vz) < 1e-4f);
 
   // 位置: x_new = x_old + dt * v_new
   glm::vec4 pos = sim.readParticlePos(0);
   CHECK(std::abs(pos.x - 5.0f) < 1e-4f);
-  CHECK(std::abs(pos.y - (5.0f + dt * expected_vy)) < 1e-4f);
-  CHECK(std::abs(pos.z - 5.0f) < 1e-4f);
+  CHECK(std::abs(pos.y - 5.0f) < 1e-4f);
+  CHECK(std::abs(pos.z - (5.0f + dt * expected_vz)) < 1e-4f);
 
   sim.cleanup();
   ctx.cleanup();
@@ -805,15 +805,15 @@ static std::vector<MeshTriangle> makeCubeTris(float halfExtent) {
 
 // 初期化済みengineに落下粒子群+コライダーを設定し重力下でnFrames進めて最終位置を返す(メッシュSDFはアップロード先engineに紐づくためengineは呼び出し側でinit済みのものを渡す)
 static std::vector<glm::vec4> dropOntoCollider(HeadlessCtx& ctx, MPMEngine& engine, const ColliderSet& cols, glm::vec3 dropCenter, int nFrames = 90) {
-  auto gravity = GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f);
+  auto gravity = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f);
   engine.addForce(gravity);
   engine.setColliders(cols);
 
   const float Vp = engine.cellSize * engine.cellSize * engine.cellSize;
   std::vector<glm::vec4> pos, vel;
   for(int ix = -1; ix <= 1; ++ix)
-    for(int iz = -1; iz <= 1; ++iz) {
-      pos.push_back(glm::vec4(dropCenter.x + ix * 0.3f, dropCenter.y, dropCenter.z + iz * 0.3f, Vp));
+    for(int iy = -1; iy <= 1; ++iy) {
+      pos.push_back(glm::vec4(dropCenter.x + ix * 0.3f, dropCenter.y + iy * 0.3f, dropCenter.z, Vp));
       vel.push_back(glm::vec4(0.0f));
     }
   engine.appendParticles(pos, vel);
@@ -834,9 +834,9 @@ TEST_CASE("MPM GPU - 9-1: Mesh SDF collider matches native Box collider (no rota
   HeadlessCtx ctx;
   ctx.init();
 
-  const glm::vec3 center(5.0f, 3.0f, 5.0f);
+  const glm::vec3 center(5.0f, 5.0f, 3.0f);
   const float halfExtent = 1.0f;
-  const glm::vec3 dropCenter(5.0f, 6.0f, 5.0f);
+  const glm::vec3 dropCenter(5.0f, 5.0f, 6.0f);
 
   MPMEngine boxEngine;
   boxEngine.maxParticles = 16;
@@ -863,7 +863,7 @@ TEST_CASE("MPM GPU - 9-1: Mesh SDF collider matches native Box collider (no rota
   REQUIRE(boxResult.size() == meshResult.size());
   float maxDiff = 0.0f;
   for(size_t i = 0; i < boxResult.size(); ++i) {
-    CHECK(!std::isnan(meshResult[i].y));
+    CHECK(!std::isnan(meshResult[i].z));
     float d = glm::length(glm::vec3(boxResult[i]) - glm::vec3(meshResult[i]));
     maxDiff = std::max(maxDiff, d);
   }
@@ -872,16 +872,41 @@ TEST_CASE("MPM GPU - 9-1: Mesh SDF collider matches native Box collider (no rota
   ctx.cleanup();
 }
 
+// ベイク結果を解析解と突き合わせる。三角形の辺の外側の領域(Ericson の辺BC)で距離と符号を誤ると、回転次第で粒子がすり抜ける
+TEST_CASE("Mesh SDF bake matches analytic cube SDF") {
+  const float halfExtent = 1.0f;
+  for(uint32_t res : {32u, 33u, 48u}) {
+    CAPTURE(res);
+    const LocalMeshSDF grid = bakeLocalMeshSDF(makeCubeTris(halfExtent), res);
+    float maxErr = 0.0f;
+    for(uint32_t z = 0; z < res; ++z)
+      for(uint32_t y = 0; y < res; ++y)
+        for(uint32_t x = 0; x < res; ++x) {
+          const glm::vec3 p = grid.localMin + glm::vec3(x, y, z) * grid.cellSize;
+          const glm::vec3 q = glm::abs(p) - glm::vec3(halfExtent);
+          const float sdf   = glm::length(glm::max(q, glm::vec3(0.0f))) + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
+          maxErr            = std::max(maxErr, std::abs(grid.data[(size_t(z) * res + y) * res + x] - sdf));
+        }
+    CHECK(maxErr < 1e-4f);
+  }
+}
+
 TEST_CASE("MPM GPU - 9-2: Mesh SDF collider applies rotation (particle rests on rotated face without penetrating)") {
   HeadlessCtx ctx;
   ctx.init();
 
-  const glm::vec3 center(5.0f, 3.0f, 5.0f);
+  const glm::vec3 center(5.0f, 5.0f, 3.0f);
   const float halfExtent = 1.0f;
-  // Z軸回転はZを不変に保つため、ローカル(halfExtent,halfExtent,z)の稜線全体がワールドのcenter直上・高さcenter.y+halfExtent*sqrt(2)に揃う。中心真上に落とせばこの稜線で受け止められる。
-  const glm::quat rot(glm::angleAxis(glm::radians(45.0f), glm::vec3(0.0f, 0.0f, 1.0f)));
-  const glm::vec3 dropCenter(5.0f, 6.0f, 5.0f);
-  const float expectedTopY = center.y + halfExtent * std::sqrt(2.0f);
+  // +-45/+-135度の回転はどれも立方体の稜線が中心の真上、高さ center.z + halfExtent*sqrt(2) に来る。向きによらず同じ結果になること
+  float deg = 45.0f;
+  SUBCASE("+45") { deg = 45.0f; }
+  SUBCASE("-45") { deg = -45.0f; }
+  SUBCASE("+135") { deg = 135.0f; }
+  SUBCASE("-135") { deg = -135.0f; }
+  CAPTURE(deg);
+  const glm::quat rot(glm::angleAxis(glm::radians(deg), glm::vec3(0.0f, 1.0f, 0.0f)));
+  const glm::vec3 dropCenter(5.0f, 5.0f, 6.0f);
+  const float expectedTopZ = center.z + halfExtent * std::sqrt(2.0f);
 
   LocalMeshSDF grid = bakeLocalMeshSDF(makeCubeTris(halfExtent), 32);
   MPMEngine engine;
@@ -897,15 +922,15 @@ TEST_CASE("MPM GPU - 9-2: Mesh SDF collider applies rotation (particle rests on 
 
   glm::quat invRot = glm::conjugate(rot);
   for(const auto& p4 : result) {
-    CHECK(!std::isnan(p4.y));
-    // 稜線の高さ(±0.3m; グリッド解像度32の量子化+着地の揺れ分の余裕)で受け止められている
-    CHECK(p4.y > expectedTopY - 0.3f);
-    CHECK(p4.y < expectedTopY + 0.3f);
+    CHECK(!std::isnan(p4.z));
+    // 稜線の高さで受け止められている
+    CHECK(p4.z > expectedTopZ - 0.15f);
+    CHECK(p4.z < expectedTopZ + 0.15f);
     glm::vec3 localP = invRot * (glm::vec3(p4) - center);
     glm::vec3 q      = glm::abs(localP) - glm::vec3(halfExtent);
     float sdf        = glm::length(glm::max(q, glm::vec3(0.0f))) + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
-    CHECK(sdf > -0.15f); // 回転コライダーのローカル空間で見て大きく貫通していない(トライリニア近似誤差はセルサイズ程度許容)
-    CHECK(sdf < 0.4f);   // 表面近くで静止している(浮いていない)
+    CHECK(sdf > -0.05f); // 回転コライダーのローカル空間で見て貫通していない(許容はネイティブ箱の 9-3 と同じ)
+    CHECK(sdf < 0.2f);   // 表面近くで静止している(浮いていない)
   }
 
   ctx.cleanup();
@@ -915,11 +940,11 @@ TEST_CASE("MPM GPU - 9-3: Native Box collider applies rotation (particle rests o
   HeadlessCtx ctx;
   ctx.init();
 
-  const glm::vec3 center(5.0f, 3.0f, 5.0f);
+  const glm::vec3 center(5.0f, 5.0f, 3.0f);
   const float halfExtent = 1.0f;
-  const glm::quat rot(glm::angleAxis(glm::radians(45.0f), glm::vec3(0.0f, 0.0f, 1.0f)));
-  const glm::vec3 dropCenter(5.0f, 6.0f, 5.0f);
-  const float expectedTopY = center.y + halfExtent * std::sqrt(2.0f);
+  const glm::quat rot(glm::angleAxis(glm::radians(45.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
+  const glm::vec3 dropCenter(5.0f, 5.0f, 6.0f);
+  const float expectedTopZ = center.z + halfExtent * std::sqrt(2.0f);
 
   MPMEngine engine;
   engine.maxParticles = 16;
@@ -933,9 +958,9 @@ TEST_CASE("MPM GPU - 9-3: Native Box collider applies rotation (particle rests o
 
   glm::quat invRot = glm::conjugate(rot);
   for(const auto& p4 : result) {
-    CHECK(!std::isnan(p4.y));
-    CHECK(p4.y > expectedTopY - 0.15f);
-    CHECK(p4.y < expectedTopY + 0.15f);
+    CHECK(!std::isnan(p4.z));
+    CHECK(p4.z > expectedTopZ - 0.15f);
+    CHECK(p4.z < expectedTopZ + 0.15f);
     glm::vec3 localP = invRot * (glm::vec3(p4) - center);
     glm::vec3 q      = glm::abs(localP) - glm::vec3(halfExtent);
     float sdf        = glm::length(glm::max(q, glm::vec3(0.0f))) + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
@@ -950,11 +975,11 @@ TEST_CASE("MPM GPU - 9-4: Native Cylinder collider (flat cap, no rotation) holds
   HeadlessCtx ctx;
   ctx.init();
 
-  const glm::vec3 center(5.0f, 3.0f, 5.0f);
+  const glm::vec3 center(5.0f, 5.0f, 3.0f);
   const float radius     = 1.0f;
   const float halfHeight = 1.0f;
-  const glm::vec3 dropCenter(5.0f, 6.0f, 5.0f);
-  const float expectedTopY = center.y + halfHeight;
+  const glm::vec3 dropCenter(5.0f, 5.0f, 6.0f);
+  const float expectedTopZ = center.z + halfHeight;
 
   MPMEngine engine;
   engine.maxParticles = 16;
@@ -967,12 +992,12 @@ TEST_CASE("MPM GPU - 9-4: Native Cylinder collider (flat cap, no rotation) holds
   engine.cleanup();
 
   for(const auto& p4 : result) {
-    CHECK(!std::isnan(p4.y));
-    CHECK(p4.y > expectedTopY - 0.15f);
-    CHECK(p4.y < expectedTopY + 0.15f);
+    CHECK(!std::isnan(p4.z));
+    CHECK(p4.z > expectedTopZ - 0.15f);
+    CHECK(p4.z < expectedTopZ + 0.15f);
     glm::vec3 localP = glm::vec3(p4) - center;
-    float r          = glm::length(glm::vec2(localP.x, localP.z));
-    glm::vec2 q      = glm::vec2(r - radius, std::abs(localP.y) - halfHeight);
+    float r          = glm::length(glm::vec2(localP.x, localP.y));
+    glm::vec2 q      = glm::vec2(r - radius, std::abs(localP.z) - halfHeight);
     float sdf        = std::min(std::max(q.x, q.y), 0.0f) + glm::length(glm::max(q, glm::vec2(0.0f)));
     CHECK(sdf > -0.05f);
     CHECK(sdf < 0.2f);
@@ -985,13 +1010,13 @@ TEST_CASE("MPM GPU - 9-5: Native Cylinder collider applies rotation (lying on it
   HeadlessCtx ctx;
   ctx.init();
 
-  const glm::vec3 center(5.0f, 3.0f, 5.0f);
+  const glm::vec3 center(5.0f, 5.0f, 3.0f);
   const float radius     = 1.0f;
   const float halfHeight = 1.0f;
-  // ローカルY軸(円柱の軸)をワールドX軸へ倒す(横倒し)。円柱の"上"は中心+半径の高さになる
-  const glm::quat rot(glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f)));
-  const glm::vec3 dropCenter(5.0f, 6.0f, 5.0f);
-  const float expectedTopY = center.y + radius;
+  // ローカルZ軸(円柱の軸)をワールドX軸へ倒す(横倒し)。円柱の"上"は中心+半径の高さになる
+  const glm::quat rot(glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
+  const glm::vec3 dropCenter(5.0f, 5.0f, 6.0f);
+  const float expectedTopZ = center.z + radius;
 
   MPMEngine engine;
   engine.maxParticles = 16;
@@ -1005,12 +1030,12 @@ TEST_CASE("MPM GPU - 9-5: Native Cylinder collider applies rotation (lying on it
 
   glm::quat invRot = glm::conjugate(rot);
   for(const auto& p4 : result) {
-    CHECK(!std::isnan(p4.y));
-    CHECK(p4.y > expectedTopY - 0.15f);
-    CHECK(p4.y < expectedTopY + 0.15f);
+    CHECK(!std::isnan(p4.z));
+    CHECK(p4.z > expectedTopZ - 0.15f);
+    CHECK(p4.z < expectedTopZ + 0.15f);
     glm::vec3 localP = invRot * (glm::vec3(p4) - center);
-    float r          = glm::length(glm::vec2(localP.x, localP.z));
-    glm::vec2 q      = glm::vec2(r - radius, std::abs(localP.y) - halfHeight);
+    float r          = glm::length(glm::vec2(localP.x, localP.y));
+    glm::vec2 q      = glm::vec2(r - radius, std::abs(localP.z) - halfHeight);
     float sdf        = std::min(std::max(q.x, q.y), 0.0f) + glm::length(glm::max(q, glm::vec2(0.0f)));
     CHECK(sdf > -0.05f);
     CHECK(sdf < 0.2f);
@@ -1035,20 +1060,20 @@ std::vector<glm::vec4> runFixedScene(bool activeBox, uint32_t p2gGroup, bool shu
   engine.forceGridLayout = gridLayout;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
   engine.numSubsteps = 10;
-  engine.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+  engine.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
   ColliderSet cols;
-  cols.addPlane({4.0f, 0.0f, 4.0f}, {0, 1, 0}, 0.0f, 0.3f);
+  cols.addPlane({4.0f, 4.0f, 0.0f}, {0, 0, 1}, 0.0f, 0.3f);
   engine.setColliders(cols);
 
   const float h  = 0.1f;
   const float Vp = h * h * h;
   std::vector<glm::vec4> pos, vel;
-  for(int iz = 0; iz < 20; ++iz)
-    for(int iy = 0; iy < 10; ++iy)
+  for(int iz = 0; iz < 10; ++iz)
+    for(int iy = 0; iy < 20; ++iy)
       for(int ix = 0; ix < 20; ++ix) {
         const float jx = 0.013f * float((ix * 7 + iy * 3 + iz) % 5);
-        pos.push_back(glm::vec4(3.0f + ix * h + jx, 1.0f + iy * h, 3.0f + iz * h, Vp));
-        vel.push_back(glm::vec4(0.3f, 0.0f, -0.2f, 0.0f));
+        pos.push_back(glm::vec4(3.0f + ix * h + jx, 3.0f + iy * h, 1.0f + iz * h, Vp));
+        vel.push_back(glm::vec4(0.3f, -0.2f, 0.0f, 0.0f));
       }
   if(shuffled) { // 並びが空間的にばらける場合 (共有タイルが使えず直接加算に落ちる経路)
     for(size_t i = 0; i < pos.size(); ++i) {
@@ -1085,10 +1110,10 @@ TEST_CASE("MPM GPU - 10-1: active grid box + P2G tile aggregation + particle ord
       CHECK(diff == 0);
     }
     // 重力で落下・床で停止していること (自明な結果ではない)
-    float minY = 1e9f;
-    for(size_t i = 0; i < ref.size() / 2; ++i) minY = std::min(minY, ref[i].y);
-    CHECK(std::isfinite(minY));
-    CHECK(minY < 1.0f);
+    float minZ = 1e9f;
+    for(size_t i = 0; i < ref.size() / 2; ++i) minZ = std::min(minZ, ref[i].z);
+    CHECK(std::isfinite(minZ));
+    CHECK(minZ < 1.0f);
   }
 }
 
@@ -1192,7 +1217,7 @@ TEST_CASE("MPM TwoPhase - 流体に浸かった固体は密度が小さければ
   // 固体の重心と流体の重心の高さの差の変化 (正 = 固体が相対的に上がった)
   auto rise = [&](float rhoS) {
     MPMEngine e;
-    e.domainSize    = {1.0f, 1.6f, 1.0f}; // 壁は端の 2 セルなので内側は一辺 0.6 m
+    e.domainSize    = {1.0f, 1.0f, 1.6f}; // 壁は端の 2 セルなので内側は一辺 0.6 m
     e.cellSize      = h;
     e.maxParticles  = 8000;
     e.solidMask     = 1u << 1;
@@ -1205,15 +1230,15 @@ TEST_CASE("MPM TwoPhase - 流体に浸かった固体は密度が小さければ
     water.hardening = 1.0f;
     e.setMaterials({water, grain});
     e.numSubsteps = 20;
-    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
     std::vector<glm::vec4> pos, vel;
     addBlock(pos, vel, {0.5f, 0.5f, 0.5f}, 12, sp, sp, 0); // 床の上の水
     const size_t nWater = pos.size();
-    addBlock(pos, vel, {0.5f, 0.45f, 0.5f}, 4, sp, sp, 1); // その中の固体
+    addBlock(pos, vel, {0.5f, 0.5f, 0.45f}, 4, sp, sp, 1); // その中の固体
     e.appendParticles(pos, vel);
     const auto out = run(e, ctx, 100, 2e-3f);
     float d = 0.0f;
-    for(size_t i = 0; i < out.size(); i++) d += (out[i].y - pos[i].y) * (i < nWater ? -1.0f / float(nWater) : 1.0f / float(out.size() - nWater));
+    for(size_t i = 0; i < out.size(); i++) d += (out[i].z - pos[i].z) * (i < nWater ? -1.0f / float(nWater) : 1.0f / float(out.size() - nWater));
     e.cleanup();
     return d;
   };
@@ -1227,7 +1252,7 @@ TEST_CASE("MPM TwoPhase - 濃度の沈降は床に溜まり、上を薄くする
   ctx.init();
   const float h = 0.1f, sp = 0.05f;
   MPMEngine e;
-  e.domainSize    = {1.0f, 1.6f, 1.0f};
+  e.domainSize    = {1.0f, 1.0f, 1.6f};
   e.cellSize      = h;
   e.maxParticles  = 4000;
   e.solidMask     = 1u << 1;
@@ -1240,7 +1265,7 @@ TEST_CASE("MPM TwoPhase - 濃度の沈降は床に溜まり、上を薄くする
   water.hardening      = 1.0f;
   e.setMaterials({water});
   e.numSubsteps = 20;
-  e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+  e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
   std::vector<glm::vec4> pos, vel;
   addBlock(pos, vel, {0.5f, 0.5f, 0.5f}, 12, sp, sp, 0); // 床の上の水 (高さ 0.2..0.8)
   e.appendParticles(pos, vel);
@@ -1251,8 +1276,8 @@ TEST_CASE("MPM TwoPhase - 濃度の沈降は床に溜まり、上を薄くする
   float bottom = 0.0f, top = 0.0f;
   int nb = 0, nt = 0;
   for(size_t i = 0; i < out.size(); i++) {
-    if(out[i].y < 0.3f) bottom += alpha[2 * i], nb++;
-    if(out[i].y > 0.65f) top += alpha[2 * i], nt++;
+    if(out[i].z < 0.3f) bottom += alpha[2 * i], nb++;
+    if(out[i].z > 0.65f) top += alpha[2 * i], nt++;
   }
   REQUIRE(nb > 0);
   REQUIRE(nt > 0);
@@ -1281,7 +1306,7 @@ TEST_CASE("MPM Elastic - 軟らかい弾性体の塊は自由落下しても発�
     jelly.flipOverride   = 1e-6f;
     e.setMaterials({jelly});
     e.numSubsteps = 1;
-    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
     std::vector<glm::vec4> pos, vel;
     addBlock(pos, vel, {0.04f, 0.04f, 0.04f}, 10, sp, sp, 0);
     e.appendParticles(pos, vel);

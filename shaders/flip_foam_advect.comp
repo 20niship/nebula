@@ -37,6 +37,7 @@ void main() {
     for (int ix = 0; ix < 3; ix++) {
         ivec3 nijk = base + ivec3(ix, iy, iz);
         if (any(lessThan(nijk, ivec3(0))) || any(greaterThanEqual(nijk, ivec3(pc.gridRes)))) continue;
+        if (!GRID_NODE_ACTIVE(nijk)) continue;
         uint nid = mortonEncodeI(nijk);
         float m = decodeFixed(readUint(pc.gridMassIdx, nid));
         if (m < 1e-10) continue;
@@ -62,7 +63,7 @@ void main() {
     } else {
         kind = 3u;
         vel = mix(vel, vgrid, drag);
-        vel -= normalize(g) * readFloat(pc.flipGridIdx, FP_BUOY) * pc.dt;
+        if (dot(g, g) > 0.0) vel -= normalize(g) * readFloat(pc.flipGridIdx, FP_BUOY) * pc.dt;
     }
 
     pos += vel * pc.dt;

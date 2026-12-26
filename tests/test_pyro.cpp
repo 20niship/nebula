@@ -15,7 +15,7 @@
 static const std::string SHADERS = SHADER_DIR;
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 1: 浮力 — 高温セルの速度が+Y方向に増加する
+// 1: 浮力 — 高温セルの速度が+Z方向に増加する
 // ═══════════════════════════════════════════════════════════════════════════
 TEST_CASE("Pyro GPU - 1-1: Buoyancy drives net upward velocity") {
   HeadlessCtx ctx;
@@ -48,12 +48,12 @@ TEST_CASE("Pyro GPU - 1-1: Buoyancy drives net upward velocity") {
   std::vector<glm::vec4> vel(NC);
   ctx.readBuffer(engine.getVelocityBuffer(), 0, vel.data(), NC * sizeof(glm::vec4));
 
-  double sumVy = 0.0;
+  double sumVz = 0.0;
   for(auto& v : vel) {
-    CHECK(std::isfinite(v.y));
-    sumVy += v.y;
+    CHECK(std::isfinite(v.z));
+    sumVz += v.z;
   }
-  CHECK(sumVy / double(NC) > 0.0);
+  CHECK(sumVz / double(NC) > 0.0);
 
   engine.cleanup();
   ctx.cleanup();
@@ -74,7 +74,7 @@ TEST_CASE("Pyro GPU - 2-1: Pressure projection keeps interior divergence small")
   engine.numPressureIters  = 30;
 
   auto src             = std::make_shared<SphereEmitter>();
-  src->center          = {5.0f, 2.0f, 5.0f};
+  src->center          = {5.0f, 5.0f, 2.0f};
   src->radius          = 1.5f;
   src->temperatureRate = 6.0f;
   src->step_count      = 0;
@@ -145,9 +145,9 @@ TEST_CASE("Pyro GPU - 3-1: Obstacle SDF zeroes velocity inside solid") {
 
   // 障害物のすぐ下から強い上向きの流れを注入し、障害物へ向かわせる
   auto src             = std::make_shared<SphereEmitter>();
-  src->center          = {5.0f, 2.0f, 5.0f};
+  src->center          = {5.0f, 5.0f, 2.0f};
   src->radius          = 1.0f;
-  src->inflowVelocity  = {0.0f, 6.0f, 0.0f};
+  src->inflowVelocity  = {0.0f, 0.0f, 6.0f};
   src->temperatureRate = 6.0f;
   src->step_count      = 0;
   engine.addEmitter(src);
@@ -272,13 +272,13 @@ TEST_CASE("Pyro GPU - 5-1: Combustion consumes fuel, raises temperature, emits f
 TEST_CASE("Pyro CPU - 6-1: Non-cubic domain derives per-axis gridRes correctly") {
   // gridRes()/totalCells() はホスト側計算のみで init() 不要
   PyroEngine engine;
-  engine.domainSize = {20.0f, 4.0f, 20.0f};
+  engine.domainSize = {20.0f, 20.0f, 4.0f};
   engine.cellSize   = 20.0f / 32.0f; // = 0.625
 
   const glm::uvec3 res = engine.gridRes();
   CHECK(res.x == 32);
-  CHECK(res.y == 7); // ceil(4/0.625) = ceil(6.4) = 7
-  CHECK(res.z == 32);
+  CHECK(res.y == 32);
+  CHECK(res.z == 7); // ceil(4/0.625) = ceil(6.4) = 7
   // 線形配置: バッファ数 = 実セル数 (穴なし)
   CHECK(engine.totalCells() == res.x * res.y * res.z);
 }
@@ -288,14 +288,14 @@ TEST_CASE("Pyro GPU - 6-2: Non-cubic domain simulation stays finite inside the r
   ctx.init();
 
   PyroEngine engine;
-  engine.domainSize = {20.0f, 4.0f, 20.0f}; // 薄いY軸ドメイン
+  engine.domainSize = {20.0f, 20.0f, 4.0f}; // 高さ (Z) の薄いドメイン
   engine.cellSize   = 20.0f / 32.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
   engine.pc_.buoyancyAlpha = 2.0f;
   engine.numPressureIters  = 20;
 
   auto heat             = std::make_shared<SphereEmitter>();
-  heat->center          = {10.0f, 2.0f, 10.0f};
+  heat->center          = {10.0f, 10.0f, 2.0f};
   heat->radius          = 1.0f;
   heat->temperatureRate = 8.0f;
   heat->step_count      = 0;
@@ -314,7 +314,7 @@ TEST_CASE("Pyro GPU - 6-2: Non-cubic domain simulation stays finite inside the r
   ctx.readBuffer(engine.getVelocityBuffer(), 0, vel.data(), NC * sizeof(glm::vec4));
 
   // 実セル範囲内(パディング領域を除く)のみ検証: CLAMP_CELL の per-axis 化により、
-  // 短い Y 軸の境界(y=realRes.y-1)付近でもパディング領域の未定義値が混入しないはず。
+  // 短い Z 軸の境界(z=realRes.z-1)付近でもパディング領域の未定義値が混入しないはず。
   bool allFinite = true;
   float maxAbsV  = 0.0f;
   for(uint32_t z = 0; z < realRes.z; z++)
@@ -332,31 +332,31 @@ TEST_CASE("Pyro GPU - 6-2: Non-cubic domain simulation stays finite inside the r
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 7: 回転する剛体コライダー (y 軸まわりの一定角速度) — SDF の焼き直しと壁面速度
+// 7: 回転する剛体コライダー (z 軸まわりの一定角速度) — SDF の焼き直しと壁面速度
 // ═══════════════════════════════════════════════════════════════════════════
 TEST_CASE("Pyro GPU - 7-1: Rotating collider moves with the angle and imposes wall velocity omega x r") {
   HeadlessCtx ctx;
   ctx.init();
 
   PyroEngine engine;
-  engine.domainSize = {16.0f, 8.0f, 16.0f};
+  engine.domainSize = {16.0f, 16.0f, 8.0f};
   engine.cellSize   = 0.25f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
   engine.numPressureIters = 10;
 
-  // ローカル SDF: 回転中心から (2,3,0) にある半径 1 の球。節点間隔 0.1、範囲 [-4,4]x[0,6]x[-4,4]
-  const glm::uvec3 lres(81, 61, 81);
+  // ローカル SDF: 回転中心から (2,0,3) にある半径 1 の球。節点間隔 0.1、範囲 [-4,4]x[-4,4]x[0,6]
+  const glm::uvec3 lres(81, 81, 61);
   const float lcell = 0.1f;
-  const glm::vec3 lmin(-4.0f, 0.0f, -4.0f);
+  const glm::vec3 lmin(-4.0f, -4.0f, 0.0f);
   std::vector<float> local(size_t(lres.x) * lres.y * lres.z);
   for(uint32_t k = 0; k < lres.z; k++)
     for(uint32_t j = 0; j < lres.y; j++)
-      for(uint32_t i = 0; i < lres.x; i++) local[size_t(i) + lres.x * (j + size_t(lres.y) * k)] = glm::length(lmin + glm::vec3(i, j, k) * lcell - glm::vec3(2.0f, 3.0f, 0.0f)) - 1.0f;
+      for(uint32_t i = 0; i < lres.x; i++) local[size_t(i) + lres.x * (j + size_t(lres.y) * k)] = glm::length(lmin + glm::vec3(i, j, k) * lcell - glm::vec3(2.0f, 0.0f, 3.0f)) - 1.0f;
 
   const float omega = 1.0f, dt = 0.1f;
   PyroEngine::RigidBodyState body;
-  body.position        = {8.0f, 0.0f, 8.0f};
-  body.angularVelocity = {0.0f, omega, 0.0f}; // y 軸まわりの回転
+  body.position        = {8.0f, 8.0f, 0.0f};
+  body.angularVelocity = {0.0f, 0.0f, omega}; // z 軸まわりの回転
   engine.setMovingCollider(local, lres, lcell, lmin, body);
 
   const int steps = 5;
@@ -365,27 +365,27 @@ TEST_CASE("Pyro GPU - 7-1: Rotating collider moves with the angle and imposes wa
     engine.step(cmd, dt);
     ctx.submitCmd(cmd);
   }
-  CHECK(2.0f * std::atan2(engine.colliderState().rotation.y, engine.colliderState().rotation.w) == doctest::Approx(steps * omega * dt).epsilon(1e-4)); // 0.5 rad
+  CHECK(2.0f * std::atan2(engine.colliderState().rotation.z, engine.colliderState().rotation.w) == doctest::Approx(steps * omega * dt).epsilon(1e-4)); // 0.5 rad
 
   // 最後のステップは角度 (steps-1)*omega*dt = 0.4 で焼き直されている
   const float th = (steps - 1) * omega * dt;
-  const glm::vec3 center(8.0f + 2.0f * std::cos(th), 3.0f, 8.0f - 2.0f * std::sin(th)); // R(th) * (2,0,0)
+  const glm::vec3 center(8.0f + 2.0f * std::cos(th), 8.0f + 2.0f * std::sin(th), 3.0f); // R(th) * (2,0,0)
   const glm::ivec3 c = glm::ivec3(center / engine.cellSize);
 
   float sdfHere = 0.0f, sdfOld = 0.0f;
   ctx.readBuffer(engine.getColliderSDFBuffer(), engine.cellIndex(c.x, c.y, c.z) * sizeof(float), &sdfHere, sizeof(float));
-  // 角度 0 の球 (中心 (10,3,8)) の内側 (中心から 0.9) だが、0.4 rad 回った球 (中心から 1.3) の外側になる点
-  const glm::ivec3 c0 = glm::ivec3(glm::vec3(10.9f, 3.0f, 8.0f) / engine.cellSize);
+  // 角度 0 の球 (中心 (10,8,3)) の内側 (中心から 0.9) だが、0.4 rad 回った球 (中心から 1.3) の外側になる点
+  const glm::ivec3 c0 = glm::ivec3(glm::vec3(10.9f, 8.0f, 3.0f) / engine.cellSize);
   ctx.readBuffer(engine.getColliderSDFBuffer(), engine.cellIndex(c0.x, c0.y, c0.z) * sizeof(float), &sdfOld, sizeof(float));
   CHECK(sdfHere < -0.5f); // 球の中心付近 (半径 1)
   CHECK(sdfOld > 0.0f);   // 回転前の位置は外側になっている
 
   glm::vec4 v{};
   ctx.readBuffer(engine.getVelocityBuffer(), engine.cellIndex(c.x, c.y, c.z) * sizeof(glm::vec4), &v, sizeof(v));
-  // 壁面速度 omega * (r.z, 0, -r.x)。r は回転軸からの水平変位 (2cos th, -2 sin th)
+  // 壁面速度 omega * (-r.y, r.x, 0)。r は回転軸からの水平変位 (2cos th, 2 sin th)
   CHECK(v.x == doctest::Approx(omega * (-2.0f * std::sin(th))).epsilon(0.2));
-  CHECK(v.z == doctest::Approx(omega * (-2.0f * std::cos(th))).epsilon(0.2));
-  CHECK(std::abs(v.y) < 0.3f);
+  CHECK(v.y == doctest::Approx(omega * (2.0f * std::cos(th))).epsilon(0.2));
+  CHECK(std::abs(v.z) < 0.3f);
 
   engine.cleanup();
   ctx.cleanup();
@@ -439,7 +439,7 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
   ctx.init();
 
   PyroEngine engine;
-  engine.domainSize = {16.0f, 12.0f, 16.0f};
+  engine.domainSize = {16.0f, 16.0f, 12.0f};
   engine.cellSize   = 0.25f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
   engine.numPressureIters = 10;
@@ -453,10 +453,10 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
     for(uint32_t j = 0; j < lres.y; j++)
       for(uint32_t i = 0; i < lres.x; i++) local[size_t(i) + lres.x * (j + size_t(lres.y) * k)] = glm::length(lmin + glm::vec3(i, j, k) * lcell - glm::vec3(2.0f, 0.0f, 0.0f)) - 0.8f;
 
-  // 斜めの軸 (1,0,1)/sqrt2 まわりに 1 rad/s で回しつつ、(0.5, 0, 0) m/s で並進する
+  // 斜めの軸 (1,1,0)/sqrt2 まわりに 1 rad/s で回しつつ、(0.5, 0, 0) m/s で並進する
   PyroEngine::RigidBodyState s;
-  s.position        = {6.0f, 5.0f, 8.0f};
-  s.angularVelocity = glm::normalize(glm::vec3(1.0f, 0.0f, 1.0f)) * 1.0f;
+  s.position        = {6.0f, 8.0f, 5.0f};
+  s.angularVelocity = glm::normalize(glm::vec3(1.0f, 1.0f, 0.0f)) * 1.0f;
   s.linearVelocity  = {0.5f, 0.0f, 0.0f};
   engine.setMovingCollider(local, lres, lcell, lmin, s, true);
 
@@ -469,7 +469,7 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
   }
   // 最後のステップは (steps-1) 回積分した姿勢・位置で焼き直されている
   const float t = (steps - 1) * dt;
-  const glm::vec3 axis = glm::normalize(glm::vec3(1.0f, 0.0f, 1.0f));
+  const glm::vec3 axis = glm::normalize(glm::vec3(1.0f, 1.0f, 0.0f));
   const glm::quat q    = glm::angleAxis(1.0f * t, axis);
   const glm::vec3 pos  = s.position + s.linearVelocity * t;
   const glm::vec3 center = pos + q * glm::vec3(2.0f, 0.0f, 0.0f); // 球の中心の世界座標
@@ -487,7 +487,7 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
   CHECK(v.x == doctest::Approx(expect.x).epsilon(0.05).scale(1.0));
   CHECK(v.y == doctest::Approx(expect.y).epsilon(0.05).scale(1.0));
   CHECK(v.z == doctest::Approx(expect.z).epsilon(0.05).scale(1.0));
-  CHECK(std::abs(expect.y) > 0.3f); // 斜め軸なので y 成分も出る (y 軸まわりだけの実装では 0)
+  CHECK(std::abs(expect.z) > 0.3f); // 斜め軸なので z 成分も出る (z 軸まわりだけの実装では 0)
 
   // 回転後の姿勢 (クォータニオン) と位置が積分されている
   const auto& st = engine.colliderState();
@@ -562,4 +562,64 @@ void checkPressureMatchesCpuRedBlack(glm::uvec3 res, int iters) {
 
 TEST_CASE("Pyro GPU - 9-1: red-black GS in the colour-major pressure layout matches a CPU reference (odd and even widths)") {
   for(glm::uvec3 res : {glm::uvec3(32, 16, 16), glm::uvec3(31, 16, 17), glm::uvec3(33, 15, 16), glm::uvec3(8, 8, 8)}) checkPressureMatchesCpuRedBlack(res, 12);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 浮力の向きは固定軸ではなく BuoyancyForce::up で決まる
+// ═══════════════════════════════════════════════════════════════════════════
+TEST_CASE("Pyro GPU - Buoyancy follows the force's up vector") {
+  HeadlessCtx ctx;
+  ctx.init();
+
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(10.0f);
+  engine.cellSize   = 10.0f / 16.0f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  engine.pc_.buoyancyAlpha   = 2.0f;
+  engine.pc_.buoyancyBeta    = 0.0f;
+  engine.pc_.vorticityEps    = 0.0f;
+  engine.numPressureIters    = 20;
+  engine.buoyancyForce()->up = {1.0f, 0.0f, 0.0f};
+
+  auto heat             = std::make_shared<SphereEmitter>();
+  heat->center          = {5.0f, 5.0f, 5.0f};
+  heat->radius          = 1.5f;
+  heat->temperatureRate = 8.0f;
+  heat->step_count      = 0;
+  engine.addEmitter(heat);
+
+  for(int i = 0; i < 10; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, 1.0f / 60.0f);
+    ctx.submitCmd(cmd);
+  }
+
+  const uint32_t NC = engine.totalCells();
+  std::vector<glm::vec4> vel(NC);
+  ctx.readBuffer(engine.getVelocityBuffer(), 0, vel.data(), NC * sizeof(glm::vec4));
+  glm::dvec3 sum(0.0);
+  for(auto& v : vel) sum += glm::dvec3(v.x, v.y, v.z);
+  CHECK(sum.x > 0.0);
+  CHECK(sum.x > 10.0 * std::abs(sum.z));
+
+  engine.cleanup();
+  ctx.cleanup();
+}
+
+// cleanup() した同じインスタンスを init() し直せること (colliderSDF の番号などを持ち越さない)
+TEST_CASE("Pyro - the same instance can be re-initialised after cleanup") {
+  HeadlessCtx ctx;
+  ctx.init();
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(1.0f);
+  engine.cellSize   = 1.0f / 16.0f;
+  for(int round = 0; round < 2; round++) {
+    engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
+    engine.setColliderSDF(std::vector<float>(engine.totalCells(), 1.0f));
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, 1.0f / 30.0f);
+    ctx.submitCmd(cmd);
+    engine.cleanup();
+  }
+  ctx.cleanup();
 }

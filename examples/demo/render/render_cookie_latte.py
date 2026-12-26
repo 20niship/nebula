@@ -19,43 +19,43 @@ import cookie_matte as M  # noqa: E402
 src, out, spacing, *targets = sys.argv[sys.argv.index("--") + 1 :]
 
 # demo_cookie_latte.cpp と同じ寸法 [m]
-CX = CZ = 0.08
+CX = CY = 0.08
 FLOOR, RB, RT, RIM, WALL, TABLE = 0.012, 0.031, 0.040, 0.104, 0.004, 0.004
 
 
-def radius(y):
-    return RB + (RT - RB) * min(max((y - FLOOR) / (RIM - FLOOR), 0.0), 1.0)
+def radius(z):
+    return RB + (RT - RB) * min(max((z - FLOOR) / (RIM - FLOOR), 0.0), 1.0)
 
 
 sc = M.init_scene()
 # 光源は器の中心を基準に置く
 for ob in sc.collection.all_objects:
     if ob.type == "LIGHT":
-        ob.location += Vector(C.sim_to_blender((CX, 0.0, CZ)))
-M.table((CX, CZ), TABLE)
-M.backdrop((CX, CZ), TABLE)
+        ob.location += Vector((CX, CY, 0.0))
+M.table((CX, CY), TABLE)
+M.backdrop((CX, CY), TABLE)
 glass = M.glass("glass")
 
 # マグ: 厚い底・口の丸み・内側の面を持つ回転体と、左の取っ手
 outer = [(0, TABLE + 0.0002), (RB + WALL - 0.002, TABLE + 0.0002), (RB + WALL, TABLE + 0.003)]
-outer += [(radius(y) + WALL, y) for y in np.linspace(FLOOR, RIM - 0.002, 12)]
+outer += [(radius(z) + WALL, z) for z in np.linspace(FLOOR, RIM - 0.002, 12)]
 lip = [(RT + WALL * (0.5 + 0.5 * math.cos(t)), RIM - 0.0006 + 0.0016 * math.sin(t)) for t in np.linspace(0.25, math.pi - 0.25, 7)]
-inner = [(radius(y), y) for y in np.linspace(RIM - 0.002, FLOOR + 0.003, 12)] + [(RB - 0.002, FLOOR), (0, FLOOR)]
-M._solid(M.revolve("mug", outer + lip + inner, glass, origin=(CX, 0, CZ)))
-M.tube("handle", [(CX - radius(y) - WALL + 0.0015 - d, y, CZ) for d, y in ((0, 0.086), (0.016, 0.090), (0.027, 0.076), (0.022, 0.052), (0.009, 0.036), (0, 0.033))], 0.0048, glass)
+inner = [(radius(z), z) for z in np.linspace(RIM - 0.002, FLOOR + 0.003, 12)] + [(RB - 0.002, FLOOR), (0, FLOOR)]
+M._solid(M.revolve("mug", outer + lip + inner, glass, origin=(CX, CY, 0)))
+M.tube("handle", [(CX - radius(z) - WALL + 0.0015 - d, CY, z) for d, z in ((0, 0.086), (0.016, 0.090), (0.027, 0.076), (0.022, 0.052), (0.009, 0.036), (0, 0.033))], 0.0048, glass)
 
 # 机の小物: 左に乳棒、右奥にフォーマー、豆と砂糖
 pestle = M.pestle_mesh(0.015, 0.0085, 0.085, glass)
-pestle.location = C.sim_to_blender((CX - 0.092, TABLE + 0.015, CZ - 0.05))
-pestle.rotation_euler = Vector(C.sim_to_blender((-0.75, 0.0, 0.66))).to_track_quat("Z", "Y").to_euler()
+pestle.location = (CX - 0.092, CY + 0.05, TABLE + 0.015)
+pestle.rotation_euler = Vector((-0.75, -0.66, 0.0)).to_track_quat("Z", "Y").to_euler()
 rest = M.group("rest", *M.frother_body(0.075), *M.whisk_ring())
-rest.location = C.sim_to_blender((CX + 0.135, TABLE + 0.012, CZ - 0.015))
+rest.location = (CX + 0.135, CY + 0.015, TABLE + 0.012)
 rest.rotation_mode = "QUATERNION"
-rest.rotation_quaternion = Vector(C.sim_to_blender((-0.45, 0.09, -0.89))).to_track_quat("Z", "Y")
-M.coffee_beans((CX, CZ), TABLE, [(0.0, 0.0, 0.052), (-0.095, -0.05, 0.028), (-0.125, -0.022, 0.028), (0.135, -0.015, 0.02), (0.09, -0.1, 0.03)])
+rest.rotation_quaternion = Vector((-0.45, 0.89, 0.09)).to_track_quat("Z", "Y")
+M.coffee_beans((CX, CY), TABLE, [(0.0, 0.0, 0.052), (-0.095, 0.05, 0.028), (-0.125, 0.022, 0.028), (0.135, 0.015, 0.02), (0.09, 0.1, 0.03)])
 
 colors = {"crumb": (0.17, 0.085, 0.040), "filling": (0.045, 0.019, 0.01)}  # 濡れた欠片は乾いた状態より暗い
-wall = (CX, CZ, FLOOR, RIM, RB, RT)
+wall = (CX, CY, FLOOR, RIM, RB, RT)
 surfaces = {k: M.particle_surface(k, M.matte(k, c, 0.7, bump=0.0006), float(spacing), wall=wall, offset=-0.0003) for k, c in colors.items()}
 # チョコは泡立てたもの (ムース状) として、細かい気泡の凹凸を描画で足す
 surfaces["choco"] = M.particle_surface("choco", M.matte("choco", (0.042, 0.012, 0.004), 0.65, bump=0.0005, bump_scale=1600.0), float(spacing), wall=wall, smooth=3, offset=-0.0004)  # 層の境目は上の層を手前にする
@@ -106,20 +106,20 @@ AZIMUTH = float(os.environ.get("AZIMUTH", "0"))
 
 
 def azimuthal_mean(pos, conc):
-    r = np.hypot(pos[:, 0] - CX, pos[:, 2] - CZ)
-    edge = RB + (RT - RB) * np.clip((pos[:, 1] - FLOOR) / (RIM - FLOOR), 0.0, 1.0)
+    r = np.hypot(pos[:, 0] - CX, pos[:, 1] - CY)
+    edge = RB + (RT - RB) * np.clip((pos[:, 2] - FLOOR) / (RIM - FLOOR), 0.0, 1.0)
     # 半径は壁からの距離で、(高さ 3 mm, 距離 3 mm) の区画を双一次補間する
-    gy = np.clip((pos[:, 1] - FLOOR) / 0.003, 0.0, None)
+    gz = np.clip((pos[:, 2] - FLOOR) / 0.003, 0.0, None)
     gr = np.clip((edge - r) / 0.003, 0.0, None)
-    iy, ir = gy.astype(int), gr.astype(int)
-    fy, fr = gy - iy, gr - ir
-    total, weight = np.zeros((iy.max() + 2, ir.max() + 2)), np.zeros((iy.max() + 2, ir.max() + 2))
-    corners = [(a, b, (fy if a else 1 - fy) * (fr if b else 1 - fr)) for a in (0, 1) for b in (0, 1)]
+    iz, ir = gz.astype(int), gr.astype(int)
+    fz, fr = gz - iz, gr - ir
+    total, weight = np.zeros((iz.max() + 2, ir.max() + 2)), np.zeros((iz.max() + 2, ir.max() + 2))
+    corners = [(a, b, (fz if a else 1 - fz) * (fr if b else 1 - fr)) for a in (0, 1) for b in (0, 1)]
     for a, b, w in corners:
-        np.add.at(total, (iy + a, ir + b), w * conc)
-        np.add.at(weight, (iy + a, ir + b), w)
+        np.add.at(total, (iz + a, ir + b), w * conc)
+        np.add.at(weight, (iz + a, ir + b), w)
     table = total / np.maximum(weight, 1e-9)
-    mean = sum(w * table[iy + a, ir + b] for a, b, w in corners)
+    mean = sum(w * table[iz + a, ir + b] for a, b, w in corners)
     return conc + AZIMUTH * (mean - conc)
 
 
@@ -128,7 +128,7 @@ steel = C.material("steel", (0.55, 0.56, 0.58, 1), 0.25, Metallic=1.0)
 frother = M.group("frother", *M.frother_body(0.088))
 for k in range(4):
     a = math.pi / 2 * k
-    blade = C.box("blade", (0, 0, 0), (0.0065, 0.0045, 0.0013), steel)
+    blade = C.box("blade", (0, 0, 0), (0.0065, 0.0013, 0.0045), steel)
     blade.parent = frother
     blade.location = (0.0075 * math.cos(a), 0.0075 * math.sin(a), 0)
     blade.rotation_euler = (0.7, 0, a)
@@ -148,7 +148,7 @@ for target in targets:
     shot, f, *cam = target.split(":")
     f = int(f)
     dist, elev, ty, pan = CAMERAS[cam[0] if cam else "mid"]
-    M.camera((CX, ty, CZ), dist, elev, pan=pan)
+    M.camera((CX, CY, ty), dist, elev, pan=pan)
     for k, ob in surfaces.items():
         path = f"{src}/{shot}/{k}_{f:05d}"
         if k == "milk":
@@ -173,10 +173,10 @@ for target in targets:
         for i, ob in enumerate(objects):
             ob.hide_render = i >= len(pts)
             if i < len(pts):
-                ob.location = C.sim_to_blender(pts[i].tolist())
+                ob.location = pts[i].tolist()
     x, y, z, angle, active = next(l.split()[1:] for l in open(f"{src}/{shot}/tool.txt") if int(l.split()[0]) == f)
     tool = frother if shot == "froth" else nozzle
-    tool.location = C.sim_to_blender((float(x), float(y), float(z)))
+    tool.location = (float(x), float(y), float(z))
     frother.rotation_euler = (0, 0, float(angle))
     # 撹拌中は置いてあるフォーマーを隠す (同じ 1 本を手に持っている)
     for ob in frother.children:

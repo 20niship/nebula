@@ -97,15 +97,15 @@ def sample_trilinear(field, gx, gy, gz):
 
 
 def setup_rays(vox, axis, width, height):
-    """axis: レイの進行方向 ("x","y","z"); 画像平面は残り2軸。
+    """axis: レイの軸 ("x","y","z"); 画像平面は残り2軸。座標は Z-up。
     戻り値: (dims dict, grid_pos テンプレート (h,w,3), ray_axis index, ds_world)"""
     nx, ny, nz = vox["dims"]
     cell_size = vox["cell_size"]
     dims = {"x": nx, "y": ny, "z": nz}
     axes = {
-        "z": (0, 1, 2),  # image = (X,Y), march over Z (front view)
-        "x": (2, 1, 0),  # image = (Z,Y), march over X (side view)
-        "y": (0, 2, 1),  # image = (X,Z), march over Y (top view)
+        "y": (0, 2, 1),  # image = (X,Z), 手前 (y=0) から +Y へ進む (front view)
+        "x": (1, 2, 0),  # image = (Y,Z), +X 側から -X へ進む (side view)
+        "z": (0, 1, 2),  # image = (X,Y), 上から -Z へ進む (top view)
     }
     ia, ib, ray_axis = axes[axis]
     axis_names = ["x", "y", "z"]
@@ -119,6 +119,12 @@ def setup_rays(vox, axis, width, height):
     grid_pos[..., ib] = vv * (dims[axis_names[ib]] - 1)
 
     return dims, grid_pos, ray_axis, cell_size
+
+
+def march_coord(axis, s, steps):
+    """s 番目のサンプルのレイ軸上の位置 (0..1)。side / top は座標の大きい側から見る。"""
+    t = (s + 0.5) / steps
+    return t if axis == "y" else 1.0 - t
 
 
 def blackbody_color(temp, flame):
@@ -148,7 +154,7 @@ def render(vox, axis, width, height, steps, absorption, exposure):
     # marching軸の実長さ (セル数×cellSize) をレイステップに使う (直方体ドメイン対応)
     ds_world = dims[axis_names[ray_axis]] * cell_size / steps
     for s in range(steps):
-        t = (s + 0.5) / steps
+        t = march_coord(axis, s, steps)
         grid_pos[..., ray_axis] = t * (dims[axis_names[ray_axis]] - 1)
 
         gx, gy, gz = grid_pos[..., 0], grid_pos[..., 1], grid_pos[..., 2]
@@ -199,7 +205,7 @@ def render_heatmap(vox, axis, width, height, steps, threshold, speed_max, cow_co
     step_alpha = 1.0 - (1e-3) ** (1.0 / steps)  # steps回でほぼ完全不透明になる速度の減衰係数
 
     for s in range(steps):
-        t = (s + 0.5) / steps
+        t = march_coord(axis, s, steps)
         grid_pos[..., ray_axis] = t * (dims[axis_names[ray_axis]] - 1)
 
         gx, gy, gz = grid_pos[..., 0], grid_pos[..., 1], grid_pos[..., 2]
@@ -234,7 +240,7 @@ def main():
     ap.add_argument("inputs", nargs="+", help=".pvox file(s) (glob patterns allowed)")
     ap.add_argument("output", nargs="?", help="Output PNG path (single-input mode)")
     ap.add_argument("--out-dir", default=None, help="Output directory (multi-input mode)")
-    ap.add_argument("--axis", choices=["x", "y", "z"], default="z", help="View axis (default: z / front view)")
+    ap.add_argument("--axis", choices=["x", "y", "z"], default="y", help="View axis (default: y / front view, x: side, z: top)")
     ap.add_argument("--width", type=int, default=480)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--steps", type=int, default=96, help="Ray march step count")

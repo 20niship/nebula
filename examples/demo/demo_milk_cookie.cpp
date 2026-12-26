@@ -53,31 +53,31 @@ struct Args : public argparse::Args {
   float& cage_r          = kwarg("cage-r", "mixer cage radius [m] (the jar radius is 0.25)").set_default(0.17f);
   int& slats             = kwarg("slats", "number of slats on the mixer cage").set_default(8);
   float& slat_h          = kwarg("slat-h", "slat half height [m]").set_default(0.08f);
-  float& mix_y           = kwarg("mix-y", "height of the mixer pivot [m]").set_default(0.21f);
+  float& mix_z           = kwarg("mix-z", "height of the mixer pivot [m]").set_default(0.21f);
   int& seed              = kwarg("seed", "random seed (cookie placement)").set_default(3);
 };
 
 // ジャー (円筒容器) の寸法 [m]。ドメインは 1 x 1 x 1。
-static constexpr float kCx = 0.5f, kCz = 0.5f;
+static constexpr float kCx = 0.5f, kCy = 0.5f;
 static constexpr float kJarR = 0.25f;      // 内半径
-static constexpr float kFloorY = 0.05f;    // 底面
-static constexpr float kRimY = 0.62f;      // ジャーの縁 (これより上は壁なし)
+static constexpr float kFloorZ = 0.05f;    // 底面
+static constexpr float kRimZ = 0.62f;      // ジャーの縁 (これより上は壁なし)
 static constexpr float kMilkTop = 0.33f;   // ミルクの初期液面
 
 static constexpr float kShaftR = 0.014f;
 // ミキサーは傾いた軸まわりに回る。ビーターは円周上に並べた薄い板の籠 (中は空洞、板の間は隙間)
-static glm::vec3 kMixO(kCx - 0.02f, 0.21f, kCz);
+static glm::vec3 kMixO(kCx - 0.02f, kCy, 0.21f);
 static float kSlatPitch = 0.61f; // 板のピッチ角 [rad]: 符号で液を押し下げる/押し上げる向きが変わる
 static int kSlats = 6;
 static float kCageR = 0.10f;
-static float kSlatHalf[3] = {0.008f, 0.11f, 0.04f}; // y は --slat-h で上書き
+static float kSlatHalf[3] = {0.008f, 0.04f, 0.11f}; // z は --slat-h で上書き
 static constexpr float kShaftTop = 0.75f;
 struct MixPart { glm::vec3 c, half; glm::quat q; };
 static std::vector<MixPart> slats() {
   std::vector<MixPart> v;
   for(int k = 0; k < kSlats; k++) {
     const float phi = 6.2831853f * float(k) / float(kSlats);
-    v.push_back({glm::vec3(kCageR * std::cos(phi), 0.0f, kCageR * std::sin(phi)), glm::vec3(kSlatHalf[0], kSlatHalf[1], kSlatHalf[2]), glm::angleAxis(-phi + kSlatPitch, glm::vec3(0, 1, 0))});
+    v.push_back({glm::vec3(kCageR * std::cos(phi), kCageR * std::sin(phi), 0.0f), glm::vec3(kSlatHalf[0], kSlatHalf[1], kSlatHalf[2]), glm::angleAxis(phi + kSlatPitch, glm::vec3(0, 0, 1))});
   }
   return v;
 }
@@ -90,16 +90,16 @@ static float matW(uint32_t id) {
 
 // 評価用: 破片の高さ分布と、固体 (クッキー+破片) の最大連結成分の割合 (癒着の指標)
 static void printStats(const std::vector<glm::vec4>& cp, const std::vector<glm::vec4>& mp, uint32_t crumbSlot, const std::vector<glm::vec4>& cv, float spacing) {
-  std::vector<float> ys;
+  std::vector<float> zs;
   for(size_t i = 0; i < cp.size(); i++) {
     uint32_t id;
     std::memcpy(&id, &cv[i].w, 4);
-    if(id == crumbSlot) ys.push_back(cp[i].y);
+    if(id == crumbSlot) zs.push_back(cp[i].z);
   }
-  std::sort(ys.begin(), ys.end());
-  auto q = [&](float t) { return ys.empty() ? 0.0f : ys[size_t(t * float(ys.size() - 1))]; };
-  float top = 0.0f, maxY = 0.0f; // ミルク液面 (上位 2% の高さ) と比べる
-  { std::vector<float> my; for(auto& p : mp) my.push_back(p.y); std::sort(my.begin(), my.end()); top = my.empty() ? 0.0f : my[size_t(0.98f * float(my.size() - 1))]; maxY = my.empty() ? 0.0f : my.back(); }
+  std::sort(zs.begin(), zs.end());
+  auto q = [&](float t) { return zs.empty() ? 0.0f : zs[size_t(t * float(zs.size() - 1))]; };
+  float top = 0.0f, maxZ = 0.0f; // ミルク液面 (上位 2% の高さ) と比べる
+  { std::vector<float> mz; for(auto& p : mp) mz.push_back(p.z); std::sort(mz.begin(), mz.end()); top = mz.empty() ? 0.0f : mz[size_t(0.98f * float(mz.size() - 1))]; maxZ = mz.empty() ? 0.0f : mz.back(); }
   // 連結成分: 3 セル幅の格子に粒子を入れ、26 近傍で flood fill
   const float h = 3.0f * spacing;
   const int n = int(1.0f / h) + 1;
@@ -125,15 +125,15 @@ static void printStats(const std::vector<glm::vec4>& cp, const std::vector<glm::
     }
     best = std::max(best, tot);
   }
-  std::printf("STAT crumbY p10 %.3f p50 %.3f p90 %.3f  milkTop %.3f  milkMax %.3f  largestSolid %.2f\n", q(0.1f), q(0.5f), q(0.9f), top, maxY, cp.empty() ? 0.0f : float(best) / float(cp.size()));
+  std::printf("STAT crumbZ p10 %.3f p50 %.3f p90 %.3f  milkTop %.3f  milkMax %.3f  largestSolid %.2f\n", q(0.1f), q(0.5f), q(0.9f), top, maxZ, cp.empty() ? 0.0f : float(best) / float(cp.size()));
 }
 
 int main(int argc, char* argv[]) {
   auto a = argparse::parse<Args>(argc, argv);
-  kMixO.y = a.mix_y;
+  kMixO.z = a.mix_z;
   kSlatPitch = a.slat_pitch;
   kCageR     = a.cage_r;
-  kSlatHalf[1] = a.slat_h;
+  kSlatHalf[2] = a.slat_h;
   kSlats     = a.slats;
   try {
     const glm::vec3 DOMAIN(1.0f);
@@ -146,7 +146,7 @@ int main(int argc, char* argv[]) {
     // ── 粒子の初期配置 ─────────────────────────────────────────────────────
     std::vector<glm::vec4> pos, vel;
     // ミルク: ジャーの内側を液面まで格子状に満たす (壁・底から半粒子分空ける)。刃と軸の体積には入れない (初期の重なりで粒子が弾き出されるため)
-    const glm::quat qTilt = glm::angleAxis(glm::radians(a.tilt_deg), glm::vec3(0, 0, 1));
+    const glm::quat qTilt = glm::angleAxis(glm::radians(-a.tilt_deg), glm::vec3(0, 1, 0));
     const auto parts      = slats();
     { // 籠がジャー壁に当たらないか: 回転させた板の角の最大半径
       float reach = 0.0f;
@@ -154,25 +154,25 @@ int main(int argc, char* argv[]) {
         for(const auto& pt : parts)
           for(int c = 0; c < 8; c++) {
             const glm::vec3 corner((c & 1 ? 1 : -1) * pt.half.x, (c & 2 ? 1 : -1) * pt.half.y, (c & 4 ? 1 : -1) * pt.half.z);
-            const glm::vec3 w = kMixO + qTilt * (glm::angleAxis(6.2831853f * float(k) / 64.0f, glm::vec3(0, 1, 0)) * (pt.c + pt.q * corner));
-            reach = std::max(reach, std::hypot(w.x - kCx, w.z - kCz));
+            const glm::vec3 w = kMixO + qTilt * (glm::angleAxis(6.2831853f * float(k) / 64.0f, glm::vec3(0, 0, 1)) * (pt.c + pt.q * corner));
+            reach = std::max(reach, std::hypot(w.x - kCx, w.y - kCy));
           }
       std::printf("mixer reach %.3f m (jar radius %.3f)\n", reach, kJarR);
     }
     auto insideBlade = [&](float x, float y, float z) {
       const float m = spacing;
       const glm::vec3 pl = glm::inverse(qTilt) * (glm::vec3(x, y, z) - kMixO);
-      if(std::hypot(pl.x, pl.z) < kShaftR + m && pl.y > kSlatHalf[1] - m) return true;
+      if(std::hypot(pl.x, pl.y) < kShaftR + m && pl.z > kSlatHalf[2] - m) return true;
       for(const auto& pt : parts) {
         const glm::vec3 d = glm::inverse(pt.q) * (pl - pt.c);
         if(std::fabs(d.x) < pt.half.x + m && std::fabs(d.y) < pt.half.y + m && std::fabs(d.z) < pt.half.z + m) return true;
       }
       return false;
     };
-    for(float y = kFloorY + 0.5f * spacing; y < kMilkTop; y += spacing)
-      for(float z = kCz - kJarR; z < kCz + kJarR; z += spacing)
+    for(float z = kFloorZ + 0.5f * spacing; z < kMilkTop; z += spacing)
+      for(float y = kCy - kJarR; y < kCy + kJarR; y += spacing)
         for(float x = kCx - kJarR; x < kCx + kJarR; x += spacing)
-          if(std::hypot(x - kCx, z - kCz) < kJarR - 0.5f * spacing && !insideBlade(x, y, z)) {
+          if(std::hypot(x - kCx, y - kCy) < kJarR - 0.5f * spacing && !insideBlade(x, y, z)) {
             pos.emplace_back(x, y, z, Vp);
             vel.emplace_back(0.0f, 0.0f, 0.0f, matW(0u));
           }
@@ -185,13 +185,13 @@ int main(int argc, char* argv[]) {
     for(int i = 0; i < a.cookies; i++) {
       const float ang = 2.3999632f * float(i) - 0.45f; // 黄金角のらせん: 近い高さの隣同士が水平に離れ、初期に重ならない (重なると過圧縮で降伏する)
       const float rad = std::max(0.0f, 0.235f - cr);
-      const glm::vec3 c(kCx + rad * std::cos(ang), 0.38f + 0.06f * float(i), kCz + rad * std::sin(ang));
-      const glm::quat q = glm::angleAxis(0.6f * (U(rng) - 0.5f), glm::normalize(glm::vec3(U(rng) - 0.5f, 0.2f, U(rng) - 0.5f) + glm::vec3(1e-3f)));
-      for(float ly = -ch; ly < ch; ly += spacing)
-        for(float lz = -cr; lz < cr; lz += spacing)
+      const glm::vec3 c(kCx + rad * std::cos(ang), kCy - rad * std::sin(ang), 0.38f + 0.06f * float(i));
+      const glm::quat q = glm::angleAxis(0.6f * (U(rng) - 0.5f), glm::normalize(glm::vec3(U(rng) - 0.5f, U(rng) - 0.5f, 0.2f) + glm::vec3(1e-3f)));
+      for(float lz = -ch; lz < ch; lz += spacing)
+        for(float ly = -cr; ly < cr; ly += spacing)
           for(float lx = -cr; lx < cr; lx += spacing)
-            if(std::hypot(lx, lz) < cr) {
-              pos.emplace_back(c + q * glm::vec3(lx, ly + 0.5f * spacing, lz), Vp);
+            if(std::hypot(lx, ly) < cr) {
+              pos.emplace_back(c + q * glm::vec3(lx, ly, lz + 0.5f * spacing), Vp);
               vel.emplace_back(0.0f, 0.0f, 0.0f, matW(a.cookie_slots ? 1u + uint32_t(i) : 1u));
             }
     }
@@ -235,7 +235,7 @@ int main(int argc, char* argv[]) {
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
     e.numSubsteps = sub0;
     e.flip_ratio  = a.milk_flip > 0.0f ? 0.5f : 0.0f; // 全体は PIC (APIC は弾性体が発散、FLIP は体積が潰れる (実測))。FLIP 混合はミルクだけ材料ごとに指定する
-    e.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    e.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
     // 最後の slot: 砕けた破片 (粘着力の低い DP)。cookie が降伏すると遷移する
     MaterialParams crumb = cookie;
     crumb.q_cohesion     = a.crumb_cohesion;
@@ -258,14 +258,14 @@ int main(int argc, char* argv[]) {
     const uint32_t res = std::max({G.x, G.y, G.z});
     grid.res           = res;
     grid.cellSize      = cell;
-    grid.localMin      = glm::vec3(0.0f);
+    grid.localMin      = glm::vec3(0.5f * cell); // 値はセル中心で持つ
     grid.data.assign(size_t(res) * res * res, 1e9f);
     for(uint32_t iz = 0; iz < G.z; iz++)
       for(uint32_t iy = 0; iy < G.y; iy++)
         for(uint32_t ix = 0; ix < G.x; ix++) {
           const float x = (ix + 0.5f) * cell, y = (iy + 0.5f) * cell, z = (iz + 0.5f) * cell;
-          float d = y - kFloorY;
-          if(y < kRimY) d = std::min(d, kJarR - std::hypot(x - kCx, z - kCz));
+          float d = z - kFloorZ;
+          if(z < kRimZ) d = std::min(d, kJarR - std::hypot(x - kCx, y - kCy));
           grid.data[(size_t(iz) * res + iy) * res + ix] = d;
         }
     const uint32_t sdfIdx = e.uploadColliderMeshSDF(grid);
@@ -274,17 +274,17 @@ int main(int argc, char* argv[]) {
     auto buildColliders = [&](float bladeAngle, float omega) {
       ColliderSet cols;
       cols.addMeshSDF(sdfIdx, grid, glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), {0, 0, 0}, {0, 0, 0}, 0.0f, 0.2f);
-      cols.addPlane({DOMAIN.x * 0.5f, 0.0f, DOMAIN.z * 0.5f}, {0, 1, 0}, 0.0f, 0.5f);
+      cols.addPlane({DOMAIN.x * 0.5f, DOMAIN.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.5f);
       cols.addPlane({0.0f, DOMAIN.y * 0.5f, DOMAIN.z * 0.5f}, {1, 0, 0}, 0.0f, 0.1f);
       cols.addPlane({DOMAIN.x, DOMAIN.y * 0.5f, DOMAIN.z * 0.5f}, {-1, 0, 0}, 0.0f, 0.1f);
-      cols.addPlane({DOMAIN.x * 0.5f, DOMAIN.y * 0.5f, 0.0f}, {0, 0, 1}, 0.0f, 0.1f);
-      cols.addPlane({DOMAIN.x * 0.5f, DOMAIN.y * 0.5f, DOMAIN.z}, {0, 0, -1}, 0.0f, 0.1f);
+      cols.addPlane({DOMAIN.x * 0.5f, 0.0f, DOMAIN.z * 0.5f}, {0, 1, 0}, 0.0f, 0.1f);
+      cols.addPlane({DOMAIN.x * 0.5f, DOMAIN.y, DOMAIN.z * 0.5f}, {0, -1, 0}, 0.0f, 0.1f);
       // ミキサー: 傾いた軸 (円柱) と、軸まわりに回る板の籠。各部の線速度は軸上の点 kMixO まわりの剛体回転から求める
-      const glm::quat qM = qTilt * glm::angleAxis(bladeAngle, glm::vec3(0, 1, 0));
-      const glm::vec3 w  = omega * (qTilt * glm::vec3(0, 1, 0));
+      const glm::quat qM = qTilt * glm::angleAxis(bladeAngle, glm::vec3(0, 0, 1));
+      const glm::vec3 w  = omega * (qTilt * glm::vec3(0, 0, 1));
       auto vAt = [&](const glm::vec3& pw) { return glm::cross(w, pw - kMixO); };
-      const float shaftHh = 0.5f * (kShaftTop - kSlatHalf[1]);
-      const glm::vec3 sc  = kMixO + qM * glm::vec3(0.0f, kSlatHalf[1] + shaftHh, 0.0f);
+      const float shaftHh = 0.5f * (kShaftTop - kSlatHalf[2]);
+      const glm::vec3 sc  = kMixO + qM * glm::vec3(0.0f, 0.0f, kSlatHalf[2] + shaftHh);
       cols.addCylinder(sc, kShaftR, shaftHh, 0.0f, 0.4f, vAt(sc), qM, w);
       for(const auto& pt : parts) {
         const glm::vec3 cw = kMixO + qM * pt.c;
@@ -297,8 +297,8 @@ int main(int argc, char* argv[]) {
     std::vector<glm::vec4> mp, mv, cp, cv;
     float angle = 0.0f, simT = 0.0f;
     if(FILE* mx = std::fopen((a.out + "/mixer.txt").c_str(), "w")) {
-      std::fprintf(mx, "origin %f %f %f\ntilt %f\nshaft %f %f %f\n", kMixO.x, kMixO.y, kMixO.z, glm::radians(a.tilt_deg), kShaftR, kSlatHalf[1], kShaftTop);
-      for(const auto& pt : parts) std::fprintf(mx, "slat %f %f %f %f %f %f %f\n", pt.c.x, pt.c.y, pt.c.z, pt.half.x, pt.half.y, pt.half.z, 2.0f * std::atan2(pt.q.y, pt.q.w));
+      std::fprintf(mx, "origin %f %f %f\ntilt %f\nshaft %f %f %f\n", kMixO.x, kMixO.y, kMixO.z, glm::radians(a.tilt_deg), kShaftR, kSlatHalf[2], kShaftTop);
+      for(const auto& pt : parts) std::fprintf(mx, "slat %f %f %f %f %f %f %f\n", pt.c.x, pt.c.y, pt.c.z, pt.half.x, pt.half.y, pt.half.z, 2.0f * std::atan2(pt.q.z, pt.q.w));
       std::fclose(mx);
     }
     FILE* bladeLog = std::fopen((a.out + "/blade.txt").c_str(), "w");

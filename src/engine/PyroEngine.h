@@ -85,7 +85,9 @@ public:
   void clearEmitters();
 
   // 任意方向の風・Turbulence・Noise は addForce() で登録する (issue #30)。
-  // 浮力(buoyancyAlpha/Beta)はPyro固有の温度連成物理でありForce化しない。
+  // 浮力は BuoyancyForce として init() で登録済み (係数は pc_.buoyancyAlpha/Beta、向きは buoyancyForce()->up)。
+  // setForces()/clearForces() で外すと浮力も無くなる。
+  const std::shared_ptr<BuoyancyForce>& buoyancyForce() const { return buoyancy_; }
 
   // ── 読み取り (テスト/ダンプ用) ────────────────────────────────────────
   VkBuffer getDensityBuffer() const;
@@ -144,6 +146,7 @@ private:
 
   ComputePipeline kEmit_;
   ComputePipeline kCombustion_;
+  std::shared_ptr<BuoyancyForce> buoyancy_;
   ComputePipeline kForces_;
   ComputePipeline kObstacleBC_;
   ComputePipeline kRotateSDF_;
@@ -184,7 +187,7 @@ private:
   void dispatchPressureGS(VkCommandBuffer cmd, const PyroSimPC& pc);
   void computeBarrier(VkCommandBuffer cmd);
   void dispatchAndBarrier(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc, const char* label);
-  void updateEmitters(float dt); // CPU側でアクティブな Emitter を選別・アップロード
+  void updateEmitters(VkCommandBuffer cmd, float dt); // CPU側でアクティブな Emitter を選別し、更新を cmd に記録
 
   // ステージングバッファ経由の GPU→CPU 同期読み戻し (dumpFrame 専用)
   void readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const;

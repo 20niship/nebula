@@ -47,6 +47,8 @@ std::string argExpr(const ForceVar& var) {
   case ForceVar::FLOAT: ss << "FORCE_DATA_FLOAT(pc.forceBufIdx, fbase, " << var.offset << "u)"; break;
   case ForceVar::VEC3: ss << "FORCE_DATA_VEC3(pc.forceBufIdx, fbase, " << var.offset << "u)"; break;
   case ForceVar::UINT: ss << "FORCE_DATA_UINT(pc.forceBufIdx, fbase, " << var.offset << "u)"; break;
+  case ForceVar::DIR: ss << "FORCE_DATA_DIR(pc.forceBufIdx, fbase, " << var.offset << "u)"; break;
+  case ForceVar::HALF2: ss << "FORCE_DATA_HALF2(pc.forceBufIdx, fbase, " << var.offset << "u)"; break;
   }
   return ss.str();
 }
@@ -70,54 +72,37 @@ std::string ForceShaderCompiler::buildForceFunctions(const std::vector<std::shar
   return ss.str();
 }
 
-std::string ForceShaderCompiler::buildVelocityCallBlock(const std::vector<std::shared_ptr<Force>>& forces) {
-  auto byType = uniqueByType(forces);
+namespace {
+
+// 登録順に Force 1 個ずつの呼び出しを並べる (ループと型の分岐を持たない)。affectMask の判定は
+// ホストシェーダーが FORCE_NO_AFFECT_MASK を定義していれば省く (typeFlag を持たないグリッド用)。
+std::string callBlock(const std::vector<std::shared_ptr<Force>>& forces, const char* prefix, const char* leadingArgs, bool (*has)(const Force&)) {
   std::ostringstream ss;
-  ss << "    {\n";
-  ss << "        vec3 fVel = v.xyz;\n";
-  ss << "        for (uint fi = 0u; fi < pc.forceCount; fi++) {\n";
-  ss << "            uint fbase = fi * 8u;\n";
-  ss << "            uint ftype = FORCE_TYPE_AT(pc.forceBufIdx, fbase);\n";
-  ss << "            uint fmask = FORCE_AFFECT_MASK(pc.forceBufIdx, fbase);\n";
-  ss << "            if (fmask != 0u && ((fmask >> forceTypeFlag) & 1u) == 0u) continue;\n";
-  for(const auto& [type, f] : byType) {
-    if(f->glslApplyVelocity().empty()) continue;
-    ss << "            if (ftype == " << uint32_t(type) << "u) {\n";
-    ss << "                forceApplyVelocity_" << f->glslFunctionSuffix() << "(fVel, forcePos, forceTypeFlag, pc.dt";
-    for(const auto& var : f->variables()) ss << ", " << argExpr(var);
-    ss << ");\n            }\n";
+  for(size_t i = 0; i < forces.size(); i++) {
+    const Force& f = *forces[i];
+    if(!has(f)) continue;
+    ss << "    { // " << f.glslFunctionSuffix() << "\n";
+    ss << "        const uint fbase = " << i * 8 << "u;\n";
+    ss << "#ifndef FORCE_NO_AFFECT_MASK\n";
+    ss << "        uint fmask = FORCE_AFFECT_MASK(pc.forceBufIdx, fbase);\n";
+    ss << "        if (fmask == 0u || ((fmask >> forceTypeFlag) & 1u) != 0u)\n";
+    ss << "#endif\n";
+    ss << "        " << prefix << f.glslFunctionSuffix() << "(" << leadingArgs;
+    for(const auto& var : f.variables()) ss << ", " << argExpr(var);
+    ss << ");\n    }\n";
   }
-  ss << "        }\n";
-  ss << "        v.xyz = fVel;\n";
-  ss << "    }\n";
   return ss.str();
 }
 
-std::string ForceShaderCompiler::buildConstraintCallBlock(const std::vector<std::shared_ptr<Force>>& forces) {
-  auto byType = uniqueByType(forces);
-  bool any    = false;
-  for(const auto& [type, f] : byType)
-    if(!f->glslApplyConstraint().empty()) {
-      any = true;
-      break;
-    }
-  if(!any) return ""; // 既定: 空 (何もしない)
+} // namespace
 
-  std::ostringstream ss;
-  ss << "    for (uint fi = 0u; fi < pc.forceCount; fi++) {\n";
-  ss << "        uint fbase = fi * 8u;\n";
-  ss << "        uint ftype = FORCE_TYPE_AT(pc.forceBufIdx, fbase);\n";
-  ss << "        uint fmask = FORCE_AFFECT_MASK(pc.forceBufIdx, fbase);\n";
-  ss << "        if (fmask != 0u && ((fmask >> forceTypeFlag) & 1u) == 0u) continue;\n";
-  for(const auto& [type, f] : byType) {
-    if(f->glslApplyConstraint().empty()) continue;
-    ss << "        if (ftype == " << uint32_t(type) << "u) {\n";
-    ss << "            forceApplyConstraint_" << f->glslFunctionSuffix() << "(predP, p, v.xyz, forcePos, forceTypeFlag, pc.dt";
-    for(const auto& var : f->variables()) ss << ", " << argExpr(var);
-    ss << ");\n        }\n";
-  }
-  ss << "    }\n";
-  return ss.str();
+std::string ForceShaderCompiler::buildVelocityCallBlock(const std::vector<std::shared_ptr<Force>>& forces) {
+  const std::string calls = callBlock(forces, "forceApplyVelocity_", "fVel, forcePos, forceTypeFlag, pc.dt", [](const Force& f) { return !f.glslApplyVelocity().empty(); });
+  return "    {\n    vec3 fVel = v.xyz;\n" + calls + "    v.xyz = fVel;\n    }\n";
+}
+
+std::string ForceShaderCompiler::buildConstraintCallBlock(const std::vector<std::shared_ptr<Force>>& forces) {
+  return callBlock(forces, "forceApplyConstraint_", "predP, p, v.xyz, forcePos, forceTypeFlag, pc.dt", [](const Force& f) { return !f.glslApplyConstraint().empty(); });
 }
 
 std::string ForceShaderCompiler::replaceMarkerBlock(const std::string& source, const std::string& beginMarker, const std::string& endMarker,

@@ -91,6 +91,9 @@ void MPMEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
 
 void MPMEngine::cleanupDerived() {
   if(separation > 0.0f) kSeparate_.cleanup();
+  concAlloc_ = false;
+  separateIdx_ = separateBuckets_ = phaseIdx_ = 0;
+  substepCount_ = 0;
 }
 
 MaterialParams MPMEngine::defaultMaterial() const {
@@ -113,8 +116,8 @@ void MPMEngine::onInitParticles(const std::string& shaderDir) {
   const float Vp        = sp * sp * sp;
 
   const float cx = domainSize.x * 0.5f;
-  const float cz = domainSize.z * 0.5f;
-  const float cy = domainSize.y * 0.70f;
+  const float cy = domainSize.y * 0.5f;
+  const float cz = domainSize.z * 0.70f; // 高さ (Z-up)
 
   const float halfX = sp * float(gr.x - 1) / 2.0f;
   const float halfY = sp * float(gr.y - 1) / 2.0f;

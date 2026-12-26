@@ -8,10 +8,10 @@
 // 位置をプローブクエリし、近傍の流体粒子数で分類する。
 //
 // kind: 0=死/未使用, 1=spray(空気中), 2=foam(表面), 3=bubble(水中)
-// FoamParams レイアウト (foamParamsIdx, 16 floats):
+// FoamParams レイアウト (foamParamsIdx, 18 floats):
 //   0:kTa 1:kWc 2:taLo 3:taHi 4:wcLo 5:wcHi 6:keLo 7:keHi
 //   8:lifetimeMin 9:lifetimeMax 10:bubbleBuoyancy 11:dragCoeff
-//   12:gravityAccel 13:neighborLo 14:neighborHi 15:surfaceDensityRatio
+//   12-14:gravity 15:neighborLo 16:neighborHi 17:surfaceDensityRatio
 
 layout(local_size_x = 256) in;
 
@@ -35,9 +35,9 @@ void main() {
 
     float dragCoeff       = readFloat(pc.foamParamsIdx, 11u);
     float bubbleBuoyancy  = readFloat(pc.foamParamsIdx, 10u);
-    float gravityAccel    = readFloat(pc.foamParamsIdx, 12u);
-    float neighborLo      = readFloat(pc.foamParamsIdx, 13u);
-    float neighborHi      = readFloat(pc.foamParamsIdx, 14u);
+    vec3  gravity         = vec3(readFloat(pc.foamParamsIdx, 12u), readFloat(pc.foamParamsIdx, 13u), readFloat(pc.foamParamsIdx, 14u));
+    float neighborLo      = readFloat(pc.foamParamsIdx, 15u);
+    float neighborHi      = readFloat(pc.foamParamsIdx, 16u);
 
     // ── 既存の流体ハッシュへ自分の位置でプローブクエリ (pbf_viscosity.comp と同型) ──
     float h  = pc.cellSize;
@@ -89,14 +89,14 @@ void main() {
     // ── タイプ別移流 ──────────────────────────────────────────────────────
     if (kind == 1u) {
         // spray: 弾道運動（重力のみ、周囲流体には追従しない）
-        vel.z += gravityAccel * pc.dt;
+        vel += gravity * pc.dt;
     } else if (kind == 2u) {
         // foam: 表面に留まり周囲流体速度へ追従
         vel = mix(vel, avgV, dragCoeff);
     } else {
         // bubble: 周囲流体速度へ追従しつつ浮力で上昇
         vel = mix(vel, avgV, dragCoeff);
-        vel.z += bubbleBuoyancy * pc.dt;
+        if (dot(gravity, gravity) > 0.0) vel -= normalize(gravity) * bubbleBuoyancy * pc.dt;
     }
 
     pos += vel * pc.dt;

@@ -12,7 +12,7 @@ public:
   float mass    = 1.0f;
 
   // GPU アップロード用データ
-  std::vector<glm::vec4> positions; // 初期位置 (XZ平面、Y=worldMax付近)
+  std::vector<glm::vec4> positions; // 初期位置 (XY平面、Z=originZ)
   std::vector<glm::vec4> invMasses; // .x = invMass (ピン留め=0)
   std::vector<uint32_t> typeFlags;  // 全頂点 typeFlag=2 (Cloth)
 

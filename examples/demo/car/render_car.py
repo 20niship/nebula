@@ -101,15 +101,15 @@ def main():
     ap.add_argument("--smooth", type=float, default=0.8, help="Q 等値面のガウス平滑 [セル]")
     ap.add_argument("--trail-sec", type=float, default=0.12)
     ap.add_argument("--max-streams", type=int, default=3000)
-    ap.add_argument("--cam", type=float, nargs=3, default=[3.5, 2.4, -5.5], help="車の自転軸からの相対位置 [m]")
-    ap.add_argument("--target", type=float, nargs=3, default=[2.0, 0.4, 0.0])
+    ap.add_argument("--cam", type=float, nargs=3, default=[3.5, 5.5, 2.4], help="車の自転軸からの相対位置 [m]")
+    ap.add_argument("--target", type=float, nargs=3, default=[2.0, 0.0, 0.4])
     ap.add_argument("--fov", type=float, default=45.0)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
     sc = np.loadtxt(f"{a.src}/scene.txt")
     dom, pivot, omega, dt, warm = sc[:3], sc[4:6], float(sc[6]), float(sc[7]), int(sc[8])
-    P3 = np.array([pivot[0], 0.0, pivot[1]])
+    P3 = np.array([pivot[0], pivot[1], 0.0])
     TP = TG = None
     if a.vis != "q":
         TP, TG, _ = load_tracers(f"{a.src}/tracers.bin")
@@ -121,20 +121,20 @@ def main():
     col = np.tile(np.array([205, 214, 230], np.uint8), (len(lp), 1))
     wheel = np.zeros(len(lp), bool)
     for wx in (1.35, -1.25):
-        wheel |= (np.hypot(lp[:, 0] - wx, lp[:, 1] - 0.34) < 0.37) & (np.abs(np.abs(lp[:, 2]) - 0.80) < 0.18)
+        wheel |= (np.hypot(lp[:, 0] - wx, lp[:, 2] - 0.34) < 0.37) & (np.abs(np.abs(lp[:, 1]) - 0.80) < 0.18)
     col[wheel] = (45, 48, 56)
-    col[(lp[:, 0] < -1.55) & (lp[:, 1] > 0.88)] = (255, 140, 20)  # ウイング (2 枚 + 端板 + 支柱の上部)
-    col[(lp[:, 0] > 1.75) & (lp[:, 1] < 0.14)] = (255, 90, 90)    # フロントスプリッター
+    col[(lp[:, 0] < -1.55) & (lp[:, 2] > 0.88)] = (255, 140, 20)  # ウイング (2 枚 + 端板 + 支柱の上部)
+    col[(lp[:, 0] > 1.75) & (lp[:, 2] < 0.14)] = (255, 90, 90)    # フロントスプリッター
     car0["rgb"] = col
     qs = sorted(int(n[2:7]) for n in os.listdir(a.src) if n.startswith("q_") and n.endswith(".qvox"))
 
     pl = pv.Plotter(off_screen=True, window_size=tuple(a.res))
     pl.set_background("black")
     pl.add_mesh(pv.Box(bounds=(0, dom[0], 0, dom[1], 0, dom[2])), style="wireframe", color="#3a6a3a", line_width=1)
-    pl.add_mesh(pv.Plane(center=(dom[0] / 2, 0, dom[2] / 2), direction=(0, 1, 0), i_size=dom[0], j_size=dom[2]), color="#10131a")
+    pl.add_mesh(pv.Plane(center=(dom[0] / 2, dom[1] / 2, 0), direction=(0, 0, 1), i_size=dom[0], j_size=dom[1]), color="#10131a")
     pl.camera.position = tuple(P3 + a.cam)
     pl.camera.focal_point = tuple(P3 + a.target)
-    pl.camera.up = (0, 1, 0)
+    pl.camera.up = (0, 0, 1)
     pl.camera.view_angle = a.fov
 
     qcache = {}
@@ -145,7 +145,7 @@ def main():
         t0 = time.time()
         theta = omega * dt * (warm + f + 1)
         c, s = np.cos(theta), np.sin(theta)
-        R = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])  # y 軸まわり (エンジンの Ry と同じ向き)
+        R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])  # z 軸まわり (エンジンの Rz と同じ向き)
         car = car0.copy()
         car.points = (car0.points @ R.T + P3).astype(np.float32)
         actors = [pl.add_mesh(car, scalars="rgb", rgb=True, opacity=0.92, smooth_shading=True, specular=0.4)]

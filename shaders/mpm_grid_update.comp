@@ -183,7 +183,7 @@ void main() {
       } else if(ctype == COLL_BOX) {
         sdf = boxSDF(xi, cpos, cnrm, cq, col_n);
       } else if(ctype == COLL_CYLINDER) {
-        sdf = cylinderSDF(xi, cpos, cr, cnrm.y, cq, col_n);
+        sdf = cylinderSDF(xi, cpos, cr, cnrm.z, cq, col_n);
       } else if(ctype == COLL_CAPSULE) {
         sdf = capsuleSDF(xi, cpos, cnrm, cr, col_n);
       } else if(ctype == COLL_MESH_SDF) {

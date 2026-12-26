@@ -16,7 +16,7 @@ void main() {
 #ifdef NBR_SORTED_BUFFERS
     // ソート済みスロット順にスレッドを割り当て、隣接スレッドが同じ近傍を読んでキャッシュを共有する(pc.edgeCount=有効スロット総数)。
     // posSortedは sdf_collision_velocity が最終位置を書いている。
-    uint kSelf = gl_GlobalInvocationID.x;
+    uint kSelf = LINEAR_INVOCATION_ID;
     if (kSelf >= pc.edgeCount) return;
     vec4 pi4 = readVec4(pc.posSortedIdx, kSelf);
     uint fi  = uint(pi4.w + 0.5);
@@ -24,7 +24,7 @@ void main() {
     uint idx = readUint(pc.sortedIdxIdx, kSelf);
     vec3 pi  = pi4.xyz;
 #else
-    uint i = gl_GlobalInvocationID.x;
+    uint i = LINEAR_INVOCATION_ID;
     if (i >= pc.particleCount) return;
     uint idx = i + pc.fluidStart;
 

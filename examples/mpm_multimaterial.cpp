@@ -69,7 +69,7 @@ private:
 
     engine_.init(base_.ctx.device, base_.ctx.allocator, base_.descriptorPool, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue, SHADER_DIR_STR);
     engine_.numSubsteps = substeps;
-    gravity_            = GravityForce::FromDirection({0.0f, 1.0f, 0.0f}, 9.8f); // Y-up
+    gravity_            = GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f); // Z-up
     engine_.addForce(gravity_);
 
     // slot 0: ゼリー状弾性体 (下半分)
@@ -84,10 +84,10 @@ private:
     const float minDomain = std::min({d.x, d.y, d.z});
     const float sp        = minDomain * 0.40f / side;
     const glm::vec3 fullSize(sp * (side - 1.0f));
-    const glm::vec3 cx(d.x * 0.5f, d.y * 0.70f, d.z * 0.5f);
-    const glm::vec3 halfSize(fullSize.x, fullSize.y * 0.5f, fullSize.z);
-    addSeedEmitter(cx - glm::vec3(0.0f, fullSize.y * 0.25f, 0.0f), halfSize, particleCount / 2u, 0u); // 下半分=弾性体
-    addSeedEmitter(cx + glm::vec3(0.0f, fullSize.y * 0.25f, 0.0f), halfSize, particleCount / 2u, 1u); // 上半分=砂
+    const glm::vec3 cx(d.x * 0.5f, d.y * 0.5f, d.z * 0.70f);
+    const glm::vec3 halfSize(fullSize.x, fullSize.y, fullSize.z * 0.5f);
+    addSeedEmitter(cx - glm::vec3(0.0f, 0.0f, fullSize.z * 0.25f), halfSize, particleCount / 2u, 0u); // 下半分=弾性体
+    addSeedEmitter(cx + glm::vec3(0.0f, 0.0f, fullSize.z * 0.25f), halfSize, particleCount / 2u, 1u); // 上半分=砂
 
     graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
 

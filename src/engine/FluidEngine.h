@@ -149,7 +149,7 @@ public:
     float lifetimeMin = 1.0f, lifetimeMax = 3.0f;       // 寿命 [s]
     float bubbleBuoyancy = 4.0f;                        // bubble の浮力加速度 [m/s²]
     float dragCoeff      = 0.4f;                        // foam/bubble が周囲流体速度へ追従する割合 [0,1]
-    float gravityAccel   = -9.8f;                       // spray に適用する重力加速度 (Z-up, 負値)
+    glm::vec3 gravity{0.0f, 0.0f, -9.8f};               // 重力加速度 [m/s²]。spray はこの向きに落ち、bubble は逆向きに浮く
     float neighborLo = 6.0f, neighborHi = 20.0f;        // 近傍数による分類閾値: spray<Lo<=foam<Hi<=bubble
     float surfaceDensityRatio = 0.95f;                  // 生成ゲート: rho_i/rho0 がこれ未満の粒子のみ対象
   };
@@ -232,6 +232,7 @@ private:
 
   // ── kinematic staging (TC8) ──────────────────────────────────────────────
   static constexpr uint32_t MAX_CONCURRENT_FRAMES       = 2;
+  void releaseBoundarySlots_(uint32_t first, uint32_t last); // 使わなくなった境界スロットを未使用に戻す
   VkBuffer kinStagingBuf_[MAX_CONCURRENT_FRAMES]        = {};
   VmaAllocation kinStagingAlloc_[MAX_CONCURRENT_FRAMES] = {};
   void* kinStagingMapped_[MAX_CONCURRENT_FRAMES]        = {};

@@ -3,6 +3,11 @@
 // MPM の P2G/G2P/グリッド更新は機能フラグの define ごとに実行時コンパイルするので、起動のたびに数百 ms かかる。
 // キー = ソース + define + SHADER_SRC_DIR の全 .glsl の内容 + shaderc の版。どれかが変われば別のキーになる (古い結果は使われない)。
 // 置き場: $NEBULA_SHADER_CACHE_DIR、無ければ $XDG_CACHE_HOME/nebula/spv、無ければ ~/.cache/nebula/spv。NEBULA_SHADER_CACHE=0 で無効
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +18,11 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// shaderc 本体の版は実行時に取れないので、CMake がライブラリ内容のハッシュを渡す
+#ifndef NEBULA_SHADERC_ID
+#define NEBULA_SHADERC_ID "unknown"
+#endif
 
 namespace shadercache {
 
@@ -50,6 +60,14 @@ inline const std::string& includesDigest(const std::string& dir) {
   return digest;
 }
 
+inline unsigned long processId() {
+#ifdef _WIN32
+  return static_cast<unsigned long>(_getpid());
+#else
+  return static_cast<unsigned long>(::getpid());
+#endif
+}
+
 inline bool enabled() {
   const char* e = std::getenv("NEBULA_SHADER_CACHE");
   return !(e && e[0] == '0');
@@ -72,7 +90,7 @@ inline std::string key(const std::string& srcDir, const std::string& name, const
     fnv(*h, name, prime);
     fnv(*h, source, prime);
     fnv(*h, inc, prime);
-    fnv(*h, std::to_string(kind) + ":" + std::to_string(ver) + ":" + std::to_string(rev) + ":perf:vk1.2", prime);
+    fnv(*h, std::to_string(kind) + ":" + std::to_string(ver) + ":" + std::to_string(rev) + ":" NEBULA_SHADERC_ID ":perf:vk1.2", prime);
     for(const auto& [n, v] : defines) {
       fnv(*h, n, prime);
       fnv(*h, v, prime);
@@ -90,11 +108,11 @@ inline bool load(const std::string& k, std::vector<uint32_t>& out) {
   std::ifstream in(d / (k + ".spv"), std::ios::binary | std::ios::ate);
   if(!in) return false;
   const std::streamsize n = in.tellg();
-  if(n <= 0 || n % 4 != 0) return false;
+  if(n < 20 || n % 4 != 0) return false; // SPIR-V のヘッダは 5 語
   out.resize(size_t(n) / 4);
   in.seekg(0);
   in.read(reinterpret_cast<char*>(out.data()), n);
-  return bool(in);
+  return bool(in) && out[0] == 0x07230203u; // SPIR-V の magic。壊れたファイルは使わずに作り直す
 }
 
 inline void store(const std::string& k, const std::vector<uint32_t>& spirv) {
@@ -103,7 +121,7 @@ inline void store(const std::string& k, const std::vector<uint32_t>& spirv) {
   if(d.empty()) return;
   std::error_code ec;
   std::filesystem::create_directories(d, ec);
-  const auto tmp = d / (k + ".tmp" + std::to_string(reinterpret_cast<uintptr_t>(&spirv)));
+  const auto tmp = d / (k + ".tmp" + std::to_string(processId()) + "." + std::to_string(reinterpret_cast<uintptr_t>(&spirv)));
   {
     std::ofstream out(tmp, std::ios::binary);
     if(!out) return;

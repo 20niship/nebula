@@ -7,6 +7,15 @@
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+// 同じコマンドバッファ内の前のサブステップの fill / 読み書きが終わってから消す
+static void barrierBeforeFill(VkCommandBuffer cmd) {
+  VkMemoryBarrier b{};
+  b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+  b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+
 void PhysicsHarness::computeBarrier(VkCommandBuffer cmd) {
   VkMemoryBarrier b{};
   b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -185,6 +194,7 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
 
   // ③ Stretch constraints (if edges exist)
   if(nEdges_ > 0) {
+    barrierBeforeFill(cmd);
     vkCmdFillBuffer(cmd, attrBuf_.getBuffer("lambdas"), 0, VK_WHOLE_SIZE, 0);
     fillBarrier(cmd, attrBuf_.getBuffer("lambdas"));
 
@@ -213,6 +223,7 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
 
   // ④ Self-collision: spatial hash + solve_density
   if(cfg_.selfCollision) {
+    barrierBeforeFill(cmd);
     vkCmdFillBuffer(cmd, attrBuf_.getBuffer("cellCnt"), 0, VK_WHOLE_SIZE, 0);
     fillBarrier(cmd, attrBuf_.getBuffer("cellCnt"));
 

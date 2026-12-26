@@ -28,6 +28,7 @@ add_executable(vulkan_tests
     test_pyro.cpp
     test_attribute_buffer.cpp
     test_domain.cpp
+    test_cloth_softbody.cpp
 )
 
 add_dependencies(vulkan_tests shaders)

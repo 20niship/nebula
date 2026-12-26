@@ -72,7 +72,7 @@ void MPMHarness::init(const HeadlessCtx& ctx, uint32_t gridRes, float worldSize,
 
   // Force (issue #30): makePC() の gravity 引数互換の GravityForce を1個登録する
   forcesIdx_     = attrBuf_.addAttribute("forces", sizeof(ForceGPU), 1);
-  legacyGravity_ = GravityForce::FromDirection({0.0f, 1.0f, 0.0f}, 0.0f); // Y-up; strengthはmakePC()で都度更新
+  legacyGravity_ = GravityForce::FromDirection({0.0f, 0.0f, 1.0f}, 0.0f); // Z-up; strengthはmakePC()で都度更新
 
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
   load(kZeroGrid_, "mpm_zero_grid.comp");

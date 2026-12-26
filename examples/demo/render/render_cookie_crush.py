@@ -19,8 +19,8 @@ import cookie_matte as M  # noqa: E402
 src, out, *frames = sys.argv[sys.argv.index("--") + 1 :]
 
 # demo_cookie_crush.cpp と同じ寸法 [m]
-CX, CZ, FLOOR, R = 0.08, 0.08, 0.02, 0.062
-CY, RIM, HEAD_R, SHAFT_R, SHAFT_L = FLOOR + 0.7 * R, FLOOR + 0.052, 0.015, 0.009, 0.09
+CX, CY, FLOOR, R = 0.08, 0.08, 0.02, 0.062
+ZC, RIM, HEAD_R, SHAFT_R, SHAFT_L = FLOOR + 0.7 * R, FLOOR + 0.052, 0.015, 0.009, 0.09
 spacing = float(open(f"{src}/spacing.txt").read())
 
 
@@ -28,9 +28,9 @@ TABLE = 0.006
 sc = M.init_scene()
 for ob in sc.collection.all_objects:
     if ob.type == "LIGHT":
-        ob.location += Vector(C.sim_to_blender((CX, 0.0, CZ)))
-M.table((CX, CZ), TABLE)
-M.backdrop((CX, CZ), TABLE)
+        ob.location += Vector((CX, CY, 0.0))
+M.table((CX, CY), TABLE)
+M.backdrop((CX, CY), TABLE)
 glass = M.glass("glass")
 
 # 色の濃淡は計算側が粒子ごとに書いた値 (*.shade: 0..160 = 焼きむら, 255 = チョコ片)
@@ -48,34 +48,34 @@ else:
 
 # 器: 厚みのある丸い器と台座。内側の面は計算の器 (球を底で切った形) と同じ
 T = 0.0045
-t0 = math.asin((FLOOR - CY) / R)
-rim = math.asin((RIM - CY) / R)
+t0 = math.asin((FLOOR - ZC) / R)
+rim = math.asin((RIM - ZC) / R)
 ro = R + T
-t1 = math.asin(max((TABLE + 0.008 - CY) / ro, -1.0))
+t1 = math.asin(max((TABLE + 0.008 - ZC) / ro, -1.0))
 profile = [(0, TABLE + 0.0035), (0.019, TABLE + 0.0035), (0.024, TABLE + 0.0002), (0.030, TABLE + 0.0002), (0.0325, TABLE + 0.003)]
-profile += [(ro * math.cos(t), CY + ro * math.sin(t)) for t in np.linspace(t1, rim, 28)]
-rr, ry = (R + T / 2) * math.cos(rim), CY + (R + T / 2) * math.sin(rim)
-profile += [(rr + 0.0016, ry + 0.0022), (rr, ry + 0.0034), (rr - 0.0016, ry + 0.0022)]
-profile += [(R * math.cos(t), CY + R * math.sin(t)) for t in np.linspace(rim, t0, 28)] + [(0, FLOOR)]
-M._solid(M.revolve("bowl", profile, glass, origin=(CX, 0, CZ)))
+profile += [(ro * math.cos(t), ZC + ro * math.sin(t)) for t in np.linspace(t1, rim, 28)]
+rr, rz = (R + T / 2) * math.cos(rim), ZC + (R + T / 2) * math.sin(rim)
+profile += [(rr + 0.0016, rz + 0.0022), (rr, rz + 0.0034), (rr - 0.0016, rz + 0.0022)]
+profile += [(R * math.cos(t), ZC + R * math.sin(t)) for t in np.linspace(rim, t0, 28)] + [(0, FLOOR)]
+M._solid(M.revolve("bowl", profile, glass, origin=(CX, CY, 0)))
 
 pestle = M.pestle_mesh(HEAD_R, SHAFT_R, SHAFT_L, glass)  # 当たり判定 (球とカプセル) と同じ太さ
 # 砕き始める前は、参照と同じく机に置いておく (計算上の乳棒は器の上の離れた位置にあり、何にも触れていない)
 lying = M.pestle_mesh(HEAD_R, SHAFT_R, SHAFT_L, glass)
-lying.location = C.sim_to_blender((CX - 0.12, TABLE + HEAD_R, CZ))
-lying.rotation_euler = Vector(C.sim_to_blender((-0.8, 0.0, 0.55))).to_track_quat("Z", "Y").to_euler()
+lying.location = (CX - 0.12, CY, TABLE + HEAD_R)
+lying.rotation_euler = Vector((-0.8, -0.55, 0.0)).to_track_quat("Z", "Y").to_euler()
 rest = M.group("rest", *M.frother_body(0.075), *M.whisk_ring())
-rest.location = C.sim_to_blender((CX + 0.125, TABLE + 0.012, CZ - 0.06))
+rest.location = (CX + 0.125, CY + 0.06, TABLE + 0.012)
 rest.rotation_mode = "QUATERNION"
-rest.rotation_quaternion = Vector(C.sim_to_blender((-0.5, 0.09, -0.86))).to_track_quat("Z", "Y")
-M.coffee_beans((CX, CZ), TABLE, [(0.0, 0.0, 0.06), (-0.12, 0.0, 0.032), (-0.16, 0.03, 0.035), (0.125, -0.06, 0.02), (0.085, -0.14, 0.03), (-0.255, 0.0, 0.028), (-0.29, 0.02, 0.03)], xmin=-0.36)
+rest.rotation_quaternion = Vector((-0.5, 0.86, 0.09)).to_track_quat("Z", "Y")
+M.coffee_beans((CX, CY), TABLE, [(0.0, 0.0, 0.06), (-0.12, 0.0, 0.032), (-0.16, -0.03, 0.035), (0.125, 0.06, 0.02), (0.085, 0.14, 0.03), (-0.255, 0.0, 0.028), (-0.29, -0.02, 0.03)], xmin=-0.36)
 
 # 参照の画角: (注視点, 距離, 仰角, 画面内のずらし)。frame の範囲で切り替える (1:00 は机を広く、器は右端)
 CAMERAS = [
-    (24, ((CX - 0.165, 0.04, CZ), 0.62, 14.0, (0.0, 0.0))),
-    (72, ((CX, 0.047, CZ), 0.37, 9.0, (0.0, -0.01))),
-    (120, ((CX, 0.055, CZ), 0.72, 11.0, (-0.02, 0.04))),
-    (10**9, ((CX, 0.047, CZ), 0.41, 13.0, (0.0, 0.0))),
+    (24, ((CX - 0.165, CY, 0.04), 0.62, 14.0, (0.0, 0.0))),
+    (72, ((CX, CY, 0.047), 0.37, 9.0, (0.0, -0.01))),
+    (120, ((CX, CY, 0.055), 0.72, 11.0, (-0.02, 0.04))),
+    (10**9, ((CX, CY, 0.047), 0.41, 13.0, (0.0, 0.0))),
 ]
 
 poses = {int(l.split()[0]): np.array(l.split()[1:], float) for l in open(f"{src}/pestle.txt")}
@@ -90,15 +90,15 @@ for f in map(int, frames or sorted(poses)):
         else:
             M.set_particles(ob, path + ".nbp", "shade", np.fromfile(path + ".shade", np.uint8) / 255.0)
     wide = f < CAMERAS[0][0]  # 1:00 だけは机の上を広く見せるので、道具の置き場所を画面内に寄せる
-    lying.location = C.sim_to_blender((CX - (0.255 if wide else 0.12), TABLE + HEAD_R, CZ))
-    rest.location = C.sim_to_blender((CX + (-0.085 if wide else 0.125), TABLE + 0.012, CZ - 0.06))
+    lying.location = (CX - (0.255 if wide else 0.12), CY, TABLE + HEAD_R)
+    rest.location = (CX + (-0.085 if wide else 0.125), CY + 0.06, TABLE + 0.012)
     target, dist, elev, pan = next(c for end, c in CAMERAS if f < end)
     M.camera(target, dist, elev, pan=pan, fstop=3.5)
     h, axis = poses[f][:3], poses[f][3:]
-    waiting = h[1] > RIM + 0.05
-    pestle.location = C.sim_to_blender(h)
+    waiting = h[2] > RIM + 0.05
+    pestle.location = h
     pestle.rotation_mode = "QUATERNION"
-    pestle.rotation_quaternion = Vector(C.sim_to_blender(axis)).to_track_quat("Z", "Y")
+    pestle.rotation_quaternion = Vector(axis).to_track_quat("Z", "Y")
     pestle.hide_render, lying.hide_render = bool(waiting), not waiting
     C.render_still(os.path.abspath(f"{out}/frame_{f:05d}.png"))
     print("rendered", f, flush=True)

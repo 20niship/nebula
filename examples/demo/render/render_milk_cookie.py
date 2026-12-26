@@ -27,8 +27,8 @@ a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 
 # demo_milk_cookie.cpp と同じジャー寸法 [m]
-CX, CZ, JAR_R, FLOOR_Y, RIM_Y, GLASS = 0.5, 0.5, 0.25, 0.05, 0.62, 0.012
-MILK_VOLUME = math.pi * JAR_R**2 * (0.33 - FLOOR_Y)  # 初期ミルクの体積から粒子間隔を逆算する
+CX, CY, JAR_R, FLOOR_Z, RIM_Z, GLASS = 0.5, 0.5, 0.25, 0.05, 0.62, 0.012
+MILK_VOLUME = math.pi * JAR_R**2 * (0.33 - FLOOR_Z)  # 初期ミルクの体積から粒子間隔を逆算する
 
 sc = C.reset_scene(tuple(a.res), a.samples)
 if a.engine == "eevee":
@@ -42,15 +42,15 @@ w.node_tree.nodes["Background"].inputs["Color"].default_value = (0.012, 0.012, 0
 w.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.0
 
 if a.close:
-    cam = C.camera(C.sim_to_blender((CX + 0.4, 1.45, CZ + 1.05)), C.sim_to_blender((CX, 0.25, CZ)), lens=50)
+    cam = C.camera((CX + 0.4, CY - 1.05, 1.45), (CX, CY, 0.25), lens=50)
 else:
-    cam = C.camera(C.sim_to_blender((CX + 0.5, 1.6, CZ + 1.8)), C.sim_to_blender((CX, 0.4, CZ)), lens=40)
+    cam = C.camera((CX + 0.5, CY - 1.8, 1.6), (CX, CY, 0.4), lens=40)
 cam.data.dof.use_dof = True
 cam.data.dof.focus_distance = 2.2
 cam.data.dof.aperture_fstop = 8.0
 
 # 天板 (暗い光沢面) と、ジャーを縁取る照明
-C.box("table", (CX, -0.01, CZ), (60, 0.01, 60), C.material("table", (0.03, 0.025, 0.022, 1), 0.55, Specular_IOR_Level=0.3))
+C.box("table", (CX, CY, -0.01), (60, 60, 0.01), C.material("table", (0.03, 0.025, 0.022, 1), 0.55, Specular_IOR_Level=0.3))
 
 
 def area(name, loc, target, size, energy, color=(1, 1, 1)):
@@ -60,22 +60,22 @@ def area(name, loc, target, size, energy, color=(1, 1, 1)):
     ob.data.energy = energy
     ob.data.color = color
     bpy.context.collection.objects.link(ob)
-    ob.location = C.sim_to_blender(loc)
-    d = np.array(C.sim_to_blender(target)) - np.array(ob.location)
+    ob.location = loc
+    d = np.array(target) - np.array(ob.location)
     ob.rotation_euler = (__import__("mathutils").Vector(d)).to_track_quat("-Z", "Y").to_euler()
 
 
-area("key", (CX - 0.9, 0.95, CZ + 0.7), (CX, 0.3, CZ), (3.0, 3.0), 140, (1.0, 0.93, 0.85))
-area("rim_l", (CX - 0.7, 0.55, CZ - 0.9), (CX, 0.3, CZ), (1.0, 3.0), 160, (0.8, 0.9, 1.0))
-area("rim_r", (CX + 0.8, 0.55, CZ - 0.7), (CX, 0.3, CZ), (1.0, 3.0), 120, (1.0, 0.85, 0.7))
-area("top", (CX, 1.4, CZ + 0.1), (CX, 0.3, CZ), (1.2, 1.2), 30)
+area("key", (CX - 0.9, CY - 0.7, 0.95), (CX, CY, 0.3), (3.0, 3.0), 140, (1.0, 0.93, 0.85))
+area("rim_l", (CX - 0.7, CY + 0.9, 0.55), (CX, CY, 0.3), (1.0, 3.0), 160, (0.8, 0.9, 1.0))
+area("rim_r", (CX + 0.8, CY + 0.7, 0.55), (CX, CY, 0.3), (1.0, 3.0), 120, (1.0, 0.85, 0.7))
+area("top", (CX, CY - 0.1, 1.4), (CX, CY, 0.3), (1.2, 1.2), 30)
 
 
-def revolve(profile, segs=128, cx=CX, cz=CZ):
-    """(r, y) の折れ線を Y 軸まわりに回転した面。"""
+def revolve(profile, segs=128, cx=CX, cy=CY):
+    """(r, z) の折れ線を Z 軸まわりに回転した面。"""
     P = np.asarray(profile, np.float32)
     th = np.linspace(0, 2 * math.pi, segs, endpoint=False)
-    V = np.stack([cx + P[None, :, 0] * np.cos(th)[:, None], np.broadcast_to(P[None, :, 1], (segs, len(P))), cz + P[None, :, 0] * np.sin(th)[:, None]], -1).reshape(-1, 3)
+    V = np.stack([cx + P[None, :, 0] * np.cos(th)[:, None], cy - P[None, :, 0] * np.sin(th)[:, None], np.broadcast_to(P[None, :, 1], (segs, len(P)))], -1).reshape(-1, 3)
     idx = np.arange(segs * len(P)).reshape(segs, len(P))
     F = []
     for j in range(len(P) - 1):
@@ -87,7 +87,7 @@ def revolve(profile, segs=128, cx=CX, cz=CZ):
 
 
 glass = C.material("glass", (0.97, 0.99, 1, 1), 0.03, Transmission_Weight=1.0, IOR=1.47)
-jar_v, jar_f = revolve([(0, 0), (JAR_R + GLASS, 0), (JAR_R + GLASS, RIM_Y), (JAR_R, RIM_Y), (JAR_R, FLOOR_Y), (0, FLOOR_Y)])
+jar_v, jar_f = revolve([(0, 0), (JAR_R + GLASS, 0), (JAR_R + GLASS, RIM_Z), (JAR_R, RIM_Z), (JAR_R, FLOOR_Z), (0, FLOOR_Z)])
 jar = C.mesh_object("jar", jar_v, jar_f, glass)
 bm = bmesh.new()
 bm.from_mesh(jar.data)
@@ -119,19 +119,19 @@ def rotZ(t):
 def mixer_mesh(angle):
     """sim 座標のミキサー (傾いた軸 + 板の籠) の頂点・面。demo_milk_cookie.cpp が書いた mixer.txt の形状を同じ剛体変換で動かす。"""
     O, tilt = MIX["origin"], MIX["tilt"][0]
-    r_sh, y0, y1 = MIX["shaft"]
-    R = rotZ(tilt) @ rotY(angle)
+    r_sh, z0, z1 = MIX["shaft"]
+    R = rotY(-tilt) @ rotZ(angle)
     V, F = [], []
     cube = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
     cf = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
     for sl in MIX["slat"]:
         c, h, yaw = sl[0:3], sl[3:6], sl[6]
-        V.append(O + (R @ (rotY(yaw) @ (cube * h).T + c[:, None])).T)
+        V.append(O + (R @ (rotZ(yaw) @ (cube * h).T + c[:, None])).T)
         F.append(cf + 8 * len(F))
     n = 24
     th = np.linspace(0, 2 * math.pi, n, endpoint=False)
-    ring = np.stack([r_sh * np.cos(th), np.zeros(n), r_sh * np.sin(th)], -1)
-    pts = np.concatenate([ring + [0, y0, 0], ring + [0, y1, 0]])
+    ring = np.stack([r_sh * np.cos(th), -r_sh * np.sin(th), np.zeros(n)], -1)
+    pts = np.concatenate([ring + [0, 0, z0], ring + [0, 0, z1]])
     V.append(O + (R @ pts.T).T)
     base = 8 * len(MIX["slat"])
     for k in range(n):

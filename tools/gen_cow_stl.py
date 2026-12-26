@@ -49,44 +49,44 @@ def box_triangles(center, half_extents):
 
 
 def build_cow(base, scale):
-    """base = 足元中心 (ワールド座標)。牛は +X 方向を向く。"""
+    """base = 足元中心 (ワールド座標)。Z-up で、牛は +X 方向を向く。"""
     bx, by, bz = base
     s = scale
 
     leg_h  = 0.5 * s
-    leg_he = (0.08 * s, 0.25 * s, 0.08 * s)  # half extents
-    body_center_y  = by + leg_h + 0.28 * s
+    leg_he = (0.08 * s, 0.08 * s, 0.25 * s)  # half extents
+    body_center_z  = bz + leg_h + 0.28 * s
     body_he = (0.55 * s, 0.28 * s, 0.28 * s)
-    head_he = (0.18 * s, 0.16 * s, 0.15 * s)
-    horn_he = (0.03 * s, 0.08 * s, 0.03 * s)
-    tail_he = (0.05 * s, 0.05 * s, 0.28 * s)
+    head_he = (0.18 * s, 0.15 * s, 0.16 * s)
+    horn_he = (0.03 * s, 0.03 * s, 0.08 * s)
+    tail_he = (0.05 * s, 0.28 * s, 0.05 * s)
 
     tris = []
 
     # 胴体
-    tris += box_triangles((bx, body_center_y, bz), body_he)
+    tris += box_triangles((bx, by, body_center_z), body_he)
 
     # 脚4本 (前後左右)
     leg_x_off = body_he[0] * 0.6
-    leg_z_off = body_he[2] * 0.7
+    leg_y_off = body_he[1] * 0.7
     for sx in (-1, 1):
-        for sz in (-1, 1):
-            leg_center = (bx + sx * leg_x_off, by + leg_h * 0.5, bz + sz * leg_z_off)
+        for sy in (-1, 1):
+            leg_center = (bx + sx * leg_x_off, by + sy * leg_y_off, bz + leg_h * 0.5)
             tris += box_triangles(leg_center, leg_he)
 
     # 頭 (胴体前方・やや高め)
-    head_center = (bx + body_he[0] + head_he[0] * 0.8, body_center_y + 0.05 * s, bz)
+    head_center = (bx + body_he[0] + head_he[0] * 0.8, by, body_center_z + 0.05 * s)
     tris += box_triangles(head_center, head_he)
 
     # 角2本 (頭の上)
-    for sz in (-1, 1):
+    for sy in (-1, 1):
         horn_center = (head_center[0] - head_he[0] * 0.3,
-                       head_center[1] + head_he[1] + horn_he[1] * 0.8,
-                       bz + sz * head_he[2] * 0.6)
+                       by + sy * head_he[1] * 0.6,
+                       head_center[2] + head_he[2] + horn_he[2] * 0.8)
         tris += box_triangles(horn_center, horn_he)
 
     # 尻尾 (胴体後方)
-    tail_center = (bx - body_he[0] - tail_he[0] * 0.5, body_center_y + 0.1 * s, bz)
+    tail_center = (bx - body_he[0] - tail_he[0] * 0.5, by, body_center_z + 0.1 * s)
     tris += box_triangles(tail_center, tail_he)
 
     return tris
@@ -110,8 +110,8 @@ def main():
 
     parser = argparse.ArgumentParser(description="低ポリ牛 STL 生成 (ブロック体型)")
     parser.add_argument("--cx", type=float, default=5.0, help="足元中心 X [m]")
-    parser.add_argument("--cy", type=float, default=0.0, help="足元中心 Y [m] (地面の高さ)")
-    parser.add_argument("--cz", type=float, default=5.0, help="足元中心 Z [m]")
+    parser.add_argument("--cy", type=float, default=5.0, help="足元中心 Y [m]")
+    parser.add_argument("--cz", type=float, default=0.0, help="足元中心 Z [m] (地面の高さ)")
     parser.add_argument("--scale", type=float, default=2.5, help="全体スケール")
     parser.add_argument("--out", type=str,
                         default=str(root / "assets" / "cow_obstacle.stl"),

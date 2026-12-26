@@ -6,7 +6,7 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     // シンプルなランバート拡散照明
-    vec3 lightDir = normalize(vec3(0.5, 1.0, 0.3));
+    vec3 lightDir = normalize(vec3(0.5, 0.3, 1.0));
     vec3 N        = normalize(inNormal);
     float diff    = max(dot(N, lightDir), 0.0) * 0.7 + 0.3; // ambient 0.3
 

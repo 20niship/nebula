@@ -194,7 +194,7 @@ SIMS = [
         "title": "TC-M: MPM Tire Rolling Sand",
         "env": {},
         "extra_args": [
-            "--sand-nx", "150", "--sand-nz", "150", "--sand-layers", "4",
+            "--sand-nx", "150", "--sand-ny", "150", "--sand-layers", "4",
             "--substeps", "25", "--launch-frame", "20",
         ],
         "params": "N~90K | 転がりタイヤ(解析円柱コライダー) | slip-ratio=10で土巻き上げ",
@@ -208,18 +208,18 @@ SIMS = [
         "env": {}, "extra_args": ["--cell-size", "0.3125"],
         "params": "超高密度爆風 | 低ポリ牛SDF障害物 | 流速ヒートマップ",
         "render_mode": "heatmap",
-        "render_kwargs": {"threshold": 0.5, "speed_max": 8.0, "axis": "z"},
+        "render_kwargs": {"threshold": 0.5, "speed_max": 8.0, "axis": "y"},
     },
     {
         "id": "tc_explosion", "exe": "pyro_explosion", "kind": "pyro",
         "title": "TC-L: Pyro Explosion (Mushroom Cloud)",
         # issue #46フォローアップ: --grid-res(廃止) → --cell-size。domainSize default
-        # (10,14,10、高さ方向に余裕を持たせた直方体) のまま cellSize=14/32 として
+        # (10,10,14、高さ方向に余裕を持たせた直方体) のまま cellSize=14/32 として
         # 旧 grid_res=32,world_size=14 相当の解像度を維持する(直方体対応のデモを兼ねる)。
         "env": {}, "extra_args": ["--cell-size", "0.4375"],
         "params": "地表爆発 | fuel燃焼+強浮力+渦度閉じ込め | smoke/fireボリューム",
         "render_mode": "volume",
-        "render_kwargs": {"absorption": 3.0, "exposure": 1.2, "axis": "z"},
+        "render_kwargs": {"absorption": 3.0, "exposure": 1.2, "axis": "y"},
     },
 ]
 
@@ -419,12 +419,12 @@ def run_pyro_sim(sim: dict, n_frames: int, sim_timeout: float = 0) -> tuple[list
         vox = pyro_raymarch.load_pvox(str(pvox_path))
         if mode == "heatmap":
             img = pyro_raymarch.render_heatmap(
-                vox, render_kwargs.get("axis", "z"), THUMB_W, THUMB_H, 32,
+                vox, render_kwargs.get("axis", "y"), THUMB_W, THUMB_H, 32,
                 render_kwargs.get("threshold", 1.0), render_kwargs.get("speed_max", 6.0),
                 cow_color=(0.55, 0.42, 0.30), background=(0.04, 0.04, 0.06))
         else:
             img = pyro_raymarch.render(
-                vox, render_kwargs.get("axis", "z"), THUMB_W, THUMB_H, 32,
+                vox, render_kwargs.get("axis", "y"), THUMB_W, THUMB_H, 32,
                 render_kwargs.get("absorption", 2.0), render_kwargs.get("exposure", 1.5))
         out_png = sim_dir / f"frame{i + 1:04d}.png"
         Image.fromarray(img, mode="RGB").save(out_png)

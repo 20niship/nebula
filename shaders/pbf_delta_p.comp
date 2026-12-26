@@ -23,7 +23,7 @@ float cohesionKernel(float r, float h) {
 void main() {
 #ifdef NBR_SORTED_BUFFERS
     // ソート済みスロット順にスレッドを割り当て、隣接スレッドが同じ近傍セルを読んでキャッシュを共有する(pc.edgeCount=有効スロット総数)
-    uint kSelf = gl_GlobalInvocationID.x;
+    uint kSelf = LINEAR_INVOCATION_ID;
     if (kSelf >= pc.edgeCount) return;
     vec4 pk   = readVec4(pc.predPSortedIdx, kSelf);
     uint fi   = uint(pk.w + 0.5);
@@ -31,7 +31,7 @@ void main() {
     uint idx  = readUint(pc.sortedIdxIdx, kSelf);
     vec4 pi4  = vec4(pk.xyz, readVec4(pc.predPIdx, idx).w);
 #else
-    uint i = gl_GlobalInvocationID.x;
+    uint i = LINEAR_INVOCATION_ID;
     if (i >= pc.particleCount) return;
     uint idx = i + pc.fluidStart;
 

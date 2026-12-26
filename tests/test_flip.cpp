@@ -28,7 +28,7 @@ struct FlipScene {
     engine.maxParticles         = maxParticles;
     engine.maxDiffuseParticles  = maxDiffuse;
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-    engine.addForce(GravityForce::FromDirection({0.0f, -1.0f, 0.0f}, 9.8f));
+    engine.addForce(GravityForce::FromDirection({0.0f, 0.0f, -1.0f}, 9.8f));
   }
 
   void run(int frames) {
@@ -77,30 +77,30 @@ TEST_CASE("FLIP - hydrostatic pool keeps its volume and settles") {
   s.init(2.0f, cell, 200000);
   // 壁クランプ(1.5セル)内側いっぱいに高さ 0.5 m の水
   const float lo = 1.5f * cell, hi = 2.0f - 1.5f * cell;
-  s.engine.addEmitter(block({lo, lo, lo}, {hi, lo + 0.5f, hi}, {0, 0, 0}, cell));
+  s.engine.addEmitter(block({lo, lo, lo}, {hi, hi, lo + 0.5f}, {0, 0, 0}, cell));
 
   s.run(120);
 
   const auto pos = s.readPos();
   const auto vel = s.readVel();
   REQUIRE(pos.size() > 10000);
-  std::vector<float> ys;
+  std::vector<float> zs;
   float vmean = 0.0f;
   for(size_t i = 0; i < pos.size(); ++i) {
     REQUIRE(std::isfinite(pos[i].x + pos[i].y + pos[i].z));
-    CHECK(pos[i].y >= 0.0f);
-    CHECK(pos[i].y <= 2.0f);
-    ys.push_back(pos[i].y);
+    CHECK(pos[i].z >= 0.0f);
+    CHECK(pos[i].z <= 2.0f);
+    zs.push_back(pos[i].z);
     vmean += glm::length(glm::vec3(vel[i]));
   }
   vmean /= float(pos.size());
-  std::sort(ys.begin(), ys.end());
-  const float top = ys[size_t(ys.size() * 0.98)];
-  float ymean = 0.0f;
-  for(float y : ys) ymean += y;
-  ymean /= float(ys.size());
+  std::sort(zs.begin(), zs.end());
+  const float top = zs[size_t(zs.size() * 0.98)];
+  float zmean = 0.0f;
+  for(float z : zs) zmean += z;
+  zmean /= float(zs.size());
   CHECK(top == doctest::Approx(lo + 0.5f).epsilon(0.1));
-  CHECK(ymean == doctest::Approx(lo + 0.25f).epsilon(0.1));
+  CHECK(zmean == doctest::Approx(lo + 0.25f).epsilon(0.1));
   CHECK(vmean < 0.3f);
   s.cleanup();
 }
@@ -110,12 +110,12 @@ TEST_CASE("FLIP - fluid does not penetrate a sphere collider") {
   FlipScene s;
   const float cell = 2.0f / 32.0f;
   s.init(2.0f, cell, 200000);
-  const glm::vec3 c(1.0f, 0.6f, 1.0f);
+  const glm::vec3 c(1.0f, 1.0f, 0.6f);
   const float r = 0.3f;
   ColliderSet cols;
   cols.addSphere(c, r);
   s.engine.setColliders(cols);
-  s.engine.addEmitter(block({0.7f, 1.0f, 0.7f}, {1.3f, 1.4f, 1.3f}, {0, 0, 0}, cell));
+  s.engine.addEmitter(block({0.7f, 0.7f, 1.0f}, {1.3f, 1.3f, 1.4f}, {0, 0, 0}, cell));
 
   s.run(90);
 
@@ -137,10 +137,9 @@ TEST_CASE("FLIP - foam is generated on impact and suppressed when disabled") {
     s.init(2.0f, cell, 200000, 50000);
     s.engine.foamEnabled = true;
     FLIPEngine::FoamParams fp;
-    fp.gravity = glm::vec3(0.0f, -9.8f, 0.0f); // このテストは Y-up
     if(mode == 1) fp.kTa = fp.kWc = 0.0f;
     s.engine.setFoamParams(fp);
-    s.engine.addEmitter(block({0.5f, 0.8f, 0.5f}, {1.5f, 1.4f, 1.5f}, {0, -8.0f, 0}, cell));
+    s.engine.addEmitter(block({0.5f, 0.5f, 0.8f}, {1.5f, 1.5f, 1.4f}, {0, 0, -8.0f}, cell));
 
     s.run(90);
 
@@ -158,13 +157,10 @@ TEST_CASE("FLIP - dam break stays finite, advances and foams on the obstacle") {
   const float cell = 1.0f / 16;
   s.init(4.0f, cell, 300000, 50000);
   s.engine.foamEnabled = true;
-  FLIPEngine::FoamParams fp;
-  fp.gravity = glm::vec3(0.0f, -9.8f, 0.0f);
-  s.engine.setFoamParams(fp);
   ColliderSet cols;
-  cols.addBox({2.6f, 0.5f, 2.0f}, {0.2f, 0.4f, 0.9f}, 0.0f, 0.0f);
+  cols.addBox({2.6f, 2.0f, 0.5f}, {0.2f, 0.9f, 0.4f}, 0.0f, 0.0f);
   s.engine.setColliders(cols);
-  s.engine.addEmitter(block({0.2f, 0.2f, 0.2f}, {1.0f, 1.6f, 3.8f}, {0, 0, 0}, cell));
+  s.engine.addEmitter(block({0.2f, 0.2f, 0.2f}, {1.0f, 3.8f, 1.6f}, {0, 0, 0}, cell));
 
   float frontStart = 0.0f, frontEnd = 0.0f, vmax = 0.0f;
   for(int f = 0; f < 150; ++f) {
@@ -196,7 +192,7 @@ TEST_CASE("FLIP - moving box collider pushes water without penetration") {
   const float cell = 2.0f / 32.0f;
   s.init(2.0f, cell, 200000);
   const float lo = 1.5f * cell, hi = 2.0f - 1.5f * cell;
-  s.engine.addEmitter(block({lo + 0.5f, lo, lo}, {hi, lo + 0.5f, hi}, {0, 0, 0}, cell));
+  s.engine.addEmitter(block({lo + 0.5f, lo, lo}, {hi, hi, lo + 0.5f}, {0, 0, 0}, cell));
   const glm::vec3 half(2.0f * cell, 1.0f, 1.0f);
   const float speed = 0.5f;
   for(int f = 0; f < 120; ++f) {
@@ -210,7 +206,7 @@ TEST_CASE("FLIP - moving box collider pushes water without penetration") {
   float minX           = 1e9f;
   for(const auto& p : s.readPos()) {
     REQUIRE(std::isfinite(p.x + p.y + p.z));
-    if(p.y > 0.05f) minX = std::min(minX, p.x);
+    if(p.z > 0.05f) minX = std::min(minX, p.x);
   }
   CHECK(minX > boxFront - 0.5f * cell);
   s.cleanup();
@@ -234,4 +230,24 @@ TEST_CASE("FluidStatsLogger prints after the first frame") {
   const auto v = fluidstats_detail::vram(fluidStatsInfo(s.engine, s.dt).allocator);
   CHECK(v.allocMB > 0.0);
   s.cleanup();
+}
+
+// cleanup() した同じインスタンスをもう一度 init() して動かせること (前回のバッファや判定結果を持ち越さない)
+TEST_CASE("FLIP - the same instance can be re-initialised after cleanup") {
+  FlipScene s;
+  const float cell = 2.0f / 32.0f;
+  for(int round = 0; round < 2; round++) {
+    s.engine.pressureWarmStart = true;
+    s.init(2.0f, cell, 20000, 1024);
+    s.engine.clearEmitters();
+    s.engine.addEmitter(block({0.25f, 0.25f, 0.25f}, {1.25f, 1.25f, 0.75f}, {0, 0, 0}, cell));
+    s.run(3);
+    REQUIRE(s.engine.liveParticleCount() > 4096);
+    for(const glm::vec4& p : s.readPos()) {
+      REQUIRE(std::isfinite(p.z));
+      REQUIRE(p.z >= 0.0f);
+      REQUIRE(p.z < 2.0f);
+    }
+    s.cleanup();
+  }
 }

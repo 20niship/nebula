@@ -2,7 +2,7 @@
 """
 山岳地形 STL 生成スクリプト
 
-mpm_avalanche の地形関数と同一の terrainHeight(x, z, W) を使用し、
+mpm_avalanche の地形関数と同一の terrainHeight(x, y, W) を使用し、
 三角形メッシュを STL ファイルとして出力する。
 
 出力: assets/terrain_mpm.stl
@@ -17,13 +17,13 @@ import struct
 from pathlib import Path
 
 
-def terrain_height(x: float, z: float, W: float) -> float:
-    slope   = W * 0.55 * (1.0 - z / W)
+def terrain_height(x: float, y: float, W: float) -> float:
+    slope   = W * 0.55 * (1.0 - y / W)
     ridgeL  = W * 0.10 * math.exp(-((x - W*0.28) / (W*0.06))**2)
     ridgeR  = W * 0.10 * math.exp(-((x - W*0.72) / (W*0.06))**2)
-    couloir = -W * 0.12 * math.exp(-((x - W*0.50) / (W*0.10 + z*0.006))**2)
-    rough   = W * 0.020 * math.sin(x * 4.0) * math.cos(z * 3.0)
-    texture = W * 0.010 * math.sin(x * 9.0 + z * 7.0)
+    couloir = -W * 0.12 * math.exp(-((x - W*0.50) / (W*0.10 + y*0.006))**2)
+    rough   = W * 0.020 * math.sin(x * 4.0) * math.cos(y * 3.0)
+    texture = W * 0.010 * math.sin(x * 9.0 + y * 7.0)
     return max(0.2, slope + ridgeL + ridgeR + couloir + rough + texture)
 
 
@@ -60,24 +60,24 @@ def build_terrain_stl(W: float, res: int) -> list:
     dx = W / res
     # 頂点グリッド生成 (res+1 × res+1)
     verts = []
-    for iz in range(res + 1):
+    for iy in range(res + 1):
         row = []
         for ix in range(res + 1):
             x = ix * dx
-            z = iz * dx
-            y = terrain_height(x, z, W)
+            y = iy * dx
+            z = terrain_height(x, y, W)
             row.append((x, y, z))
         verts.append(row)
 
     triangles = []
 
     # ── サーフェス三角形 ────────────────────────────────────────────────
-    for iz in range(res):
+    for iy in range(res):
         for ix in range(res):
-            p00 = verts[iz  ][ix  ]
-            p10 = verts[iz  ][ix+1]
-            p01 = verts[iz+1][ix  ]
-            p11 = verts[iz+1][ix+1]
+            p00 = verts[iy  ][ix  ]
+            p10 = verts[iy  ][ix+1]
+            p01 = verts[iy+1][ix  ]
+            p11 = verts[iy+1][ix+1]
             # 左下三角
             n = triangle_normal(p00, p10, p01)
             triangles.append((n, p00, p10, p01))
@@ -85,54 +85,54 @@ def build_terrain_stl(W: float, res: int) -> list:
             n = triangle_normal(p10, p11, p01)
             triangles.append((n, p10, p11, p01))
 
-    # ── 底面 (y=0, 法線 -Y) ──────────────────────────────────────────
-    b_nrm = (0.0, -1.0, 0.0)
-    for iz in range(res):
+    # ── 底面 (z=0, 法線 -Z) ──────────────────────────────────────────
+    b_nrm = (0.0, 0.0, -1.0)
+    for iy in range(res):
         for ix in range(res):
-            b00 = (ix     * dx, 0.0, iz     * dx)
-            b10 = ((ix+1) * dx, 0.0, iz     * dx)
-            b01 = (ix     * dx, 0.0, (iz+1) * dx)
-            b11 = ((ix+1) * dx, 0.0, (iz+1) * dx)
+            b00 = (ix     * dx, iy     * dx, 0.0)
+            b10 = ((ix+1) * dx, iy     * dx, 0.0)
+            b01 = (ix     * dx, (iy+1) * dx, 0.0)
+            b11 = ((ix+1) * dx, (iy+1) * dx, 0.0)
             triangles.append((b_nrm, b00, b01, b10))
             triangles.append((b_nrm, b10, b01, b11))
 
     # ── 4 側面 ────────────────────────────────────────────────────────
-    # -Z 面 (iz=0)
+    # -Y 面 (iy=0)
     for ix in range(res):
         t = verts[0][ix  ]
         t2 = verts[0][ix+1]
-        b  = (t [0], 0.0, t [2])
-        b2 = (t2[0], 0.0, t2[2])
-        n  = (0.0, 0.0, -1.0)
+        b  = (t [0], t [1], 0.0)
+        b2 = (t2[0], t2[1], 0.0)
+        n  = (0.0, -1.0, 0.0)
         triangles.append((n, t,  b,  t2))
         triangles.append((n, b,  b2, t2))
 
-    # +Z 面 (iz=res)
+    # +Y 面 (iy=res)
     for ix in range(res):
         t  = verts[res][ix  ]
         t2 = verts[res][ix+1]
-        b  = (t [0], 0.0, t [2])
-        b2 = (t2[0], 0.0, t2[2])
-        n  = (0.0, 0.0, 1.0)
+        b  = (t [0], t [1], 0.0)
+        b2 = (t2[0], t2[1], 0.0)
+        n  = (0.0, 1.0, 0.0)
         triangles.append((n, t2, b2, t ))
         triangles.append((n, b2, b,  t ))
 
     # -X 面 (ix=0)
-    for iz in range(res):
-        t  = verts[iz  ][0]
-        t2 = verts[iz+1][0]
-        b  = (t [0], 0.0, t [2])
-        b2 = (t2[0], 0.0, t2[2])
+    for iy in range(res):
+        t  = verts[iy  ][0]
+        t2 = verts[iy+1][0]
+        b  = (t [0], t [1], 0.0)
+        b2 = (t2[0], t2[1], 0.0)
         n  = (-1.0, 0.0, 0.0)
         triangles.append((n, t2, b2, t ))
         triangles.append((n, b2, b,  t ))
 
     # +X 面 (ix=res)
-    for iz in range(res):
-        t  = verts[iz  ][res]
-        t2 = verts[iz+1][res]
-        b  = (t [0], 0.0, t [2])
-        b2 = (t2[0], 0.0, t2[2])
+    for iy in range(res):
+        t  = verts[iy  ][res]
+        t2 = verts[iy+1][res]
+        b  = (t [0], t [1], 0.0)
+        b2 = (t2[0], t2[1], 0.0)
         n  = (1.0, 0.0, 0.0)
         triangles.append((n, t,  b,  t2))
         triangles.append((n, b,  b2, t2))

@@ -35,7 +35,7 @@ public:
   // フレームごとに dispatch (barrier は呼び出し側で挿入)
   void dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t particleCount);
   // SimPC以外のpush constant構造体(MPMSimPC/PyroSimPC等)を使う場合の汎用dispatch
-  void dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX);
+  void dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX, uint32_t groupCountY = 1);
 
   // 計測用フック: 設定すると dispatchRaw() が dispatch の直後に呼ぶ (nullptr なら何もしない)。
   // name は init() に渡した SPIR-V のファイル名 (例: "hash_count.comp.spv")。

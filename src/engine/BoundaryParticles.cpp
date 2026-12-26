@@ -23,7 +23,7 @@ BoundaryMesh BoundaryParticles::loadOBJ(const std::string& path, float spacing, 
 
   auto transform = [&](float x, float y, float z) -> glm::vec3 {
     glm::vec3 p(x, y, z);
-    if(yup_to_zup) std::swap(p.y, p.z);
+    if(yup_to_zup) p = glm::vec3(x, -z, y); // X 軸まわり +90 度の回転 (y と z の入れ替えは鏡映になり形が裏返る)
     p *= scale;
     p += offset;
     return p;

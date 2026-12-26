@@ -53,17 +53,17 @@ def init_scene():
     nt.links.new(pick.outputs["Result"], bg.inputs["Color"])
     # (位置 (シミュ座標の器の中心からの相対), 大きさ (幅, 高さ), 出力 [W])。ガラスの輪郭は縦長の光の映り込みで出る
     for pos, size, power in (
-        ((-0.35, 0.45, 0.30), (0.25, 0.25), 3.2),  # 主光源 (左上手前)
-        ((0.42, 0.22, 0.10), (0.05, 0.40), 1.2),  # 右の縦長
-        ((-0.45, 0.18, -0.10), (0.04, 0.40), 0.9),  # 左の縦長
-        ((0.15, 0.35, -0.45), (0.30, 0.10), 2.2),  # 後ろからの縁取り
-        ((0.0, 0.70, 0.0), (0.45, 0.45), 1.0),  # 天井
+        ((-0.35, -0.30, 0.45), (0.25, 0.25), 3.2),  # 主光源 (左上手前)
+        ((0.42, -0.10, 0.22), (0.05, 0.40), 1.2),  # 右の縦長
+        ((-0.45, 0.10, 0.18), (0.04, 0.40), 0.9),  # 左の縦長
+        ((0.15, 0.45, 0.35), (0.30, 0.10), 2.2),  # 後ろからの縁取り
+        ((0.0, 0.0, 0.70), (0.45, 0.45), 1.0),  # 天井
     ):
         light = bpy.data.lights.new("area", "AREA")
         light.shape, light.size, light.size_y, light.energy = "RECTANGLE", size[0], size[1], power
         ob = bpy.data.objects.new("area", light)
         sc.collection.objects.link(ob)
-        ob.location = Vector(C.sim_to_blender(pos))
+        ob.location = Vector(pos)
         ob.rotation_euler = (-ob.location + Vector((0, 0, 0.04))).to_track_quat("-Z", "Y").to_euler()
         ob.visible_camera = False
     return sc
@@ -97,12 +97,12 @@ def glass(name, tint=(0.97, 0.98, 0.98)):
 
 
 def camera(target, distance, elevation=10.0, lens=85.0, pan=(0.0, 0.0), fstop=2.8):
-    """target (シミュ座標) を手前 (+z) やや上から見る。pan は画面幅に対する被写体のずらし量 (右と下が正)。"""
+    """target (シミュ座標) を手前 (-y) やや上から見る。pan は画面幅に対する被写体のずらし量 (右と下が正)。"""
     e = math.radians(elevation)
-    loc = (target[0], target[1] + distance * math.sin(e), target[2] + distance * math.cos(e))
-    cam = bpy.context.scene.camera or C.camera(C.sim_to_blender(loc), C.sim_to_blender(target), lens=lens)
-    cam.location = Vector(C.sim_to_blender(loc))
-    cam.rotation_euler = (Vector(C.sim_to_blender(target)) - cam.location).to_track_quat("-Z", "Y").to_euler()
+    loc = (target[0], target[1] - distance * math.cos(e), target[2] + distance * math.sin(e))
+    cam = bpy.context.scene.camera or C.camera(loc, target, lens=lens)
+    cam.location = Vector(loc)
+    cam.rotation_euler = (Vector(target) - cam.location).to_track_quat("-Z", "Y").to_euler()
     cam.data.lens, cam.data.sensor_width = lens, 36.0
     cam.data.shift_x, cam.data.shift_y = -pan[0], pan[1]
     cam.data.dof.use_dof = True
@@ -127,7 +127,7 @@ def tube(name, points, radius, mat, closed=False):
     sp = cu.splines.new("BEZIER")
     sp.bezier_points.add(len(points) - 1)
     for bp, p in zip(sp.bezier_points, points):
-        bp.co = C.sim_to_blender(p)
+        bp.co = p
         bp.handle_left_type = bp.handle_right_type = "AUTO"
     sp.use_cyclic_u = closed
     ob = bpy.data.objects.new(name, cu)
@@ -145,33 +145,33 @@ def group(name, *children):
 
 
 def frother_body(y0):
-    """ミルクフォーマーの本体と軸 (グループの原点 = 先端の輪の中心、+y 向き)。y0 は軸の長さ。"""
+    """ミルクフォーマーの本体と軸 (グループの原点 = 先端の輪の中心、+z 向き)。y0 は軸の長さ。"""
     black = matte("plastic", (0.006, 0.006, 0.007), 0.32)
     steel = C.material("chrome", (0.55, 0.56, 0.58, 1), 0.22, Metallic=1.0)
     prof = [(0, y0), (0.006, y0), (0.008, y0 + 0.008), (0.011, y0 + 0.028), (0.0165, y0 + 0.07), (0.0175, y0 + 0.095), (0.0135, y0 + 0.115), (0, y0 + 0.12)]
     return [_solid(revolve("body", prof, black)), _solid(revolve("shaft", [(0, 0.0), (0.0018, 0.0), (0.0018, y0), (0, y0)], steel))]
 
 
-def whisk_ring(y=0.0):
+def whisk_ring(z=0.0):
     """フォーマー先端のコイル状の輪。"""
     steel = C.material("chrome2", (0.55, 0.56, 0.58, 1), 0.22, Metallic=1.0)
     pts = []
     for i in range(241):
         a = 2 * math.pi * i / 240
         r = 0.011 + 0.0016 * math.cos(22 * a)
-        pts.append((r * math.cos(a), y + 0.0016 * math.sin(22 * a), r * math.sin(a)))
-    return [tube("coil", pts, 0.0007, steel), tube("spoke", [(-0.011, y, 0), (0, y, 0), (0.011, y, 0)], 0.0009, steel)]
+        pts.append((r * math.cos(a), -r * math.sin(a), z + 0.0016 * math.sin(22 * a)))
+    return [tube("coil", pts, 0.0007, steel), tube("spoke", [(-0.011, 0, z), (0, 0, z), (0.011, 0, z)], 0.0009, steel)]
 
 
 def pestle_mesh(head_r, shaft_r, shaft_l, mat):
-    """乳棒。原点 = 先端の球の中心、+y 向き。"""
+    """乳棒。原点 = 先端の球の中心、+z 向き。"""
     prof = [(head_r * math.cos(t), head_r * math.sin(t)) for t in np.linspace(-math.pi / 2, math.radians(48), 20)]
     prof += [(shaft_r, head_r * 0.95), (shaft_r * 0.85, head_r + 0.3 * shaft_l), (shaft_r * 1.15, head_r + shaft_l), (shaft_r * 0.8, head_r + shaft_l + 0.007), (0, head_r + shaft_l + 0.008)]
     return _solid(revolve("pestle", prof, mat))
 
 
 def coffee_beans(center, table, keep_out, seed=3, count=190, xmin=-0.24):
-    """机に散らばる焙煎豆と砂糖の粒。keep_out = [(dx, dz, 半径)] は器と道具の場所。"""
+    """机に散らばる焙煎豆と砂糖の粒。keep_out = [(dx, dy, 半径)] は器と道具の場所。"""
     rng = random.Random(seed)
     nu, nv = 48, 48
     V, F = [], []
@@ -179,12 +179,12 @@ def coffee_beans(center, table, keep_out, seed=3, count=190, xmin=-0.24):
         t = math.pi * (j / nv - 0.5)
         for i in range(nu):
             p = 2 * math.pi * i / nu
-            x, z = 0.0062 * math.cos(t) * math.cos(p), 0.0043 * math.cos(t) * math.sin(p)
-            y = 0.0026 * math.sin(t)
-            if y > 0:  # 平らな面: 高さを抑え、長軸に沿った細い S 字の溝を 1 本入れる
-                y = 0.0012 * (y / 0.0026) ** 0.35
-                g = (z - 0.00045 * math.sin(x * 750)) / 0.00042
-                y -= 0.0011 * math.exp(-g * g) * max(0.0, 1.0 - (x / 0.0058) ** 4)
+            x, y = 0.0062 * math.cos(t) * math.cos(p), -0.0043 * math.cos(t) * math.sin(p)
+            z = 0.0026 * math.sin(t)
+            if z > 0:  # 平らな面: 高さを抑え、長軸に沿った細い S 字の溝を 1 本入れる
+                z = 0.0012 * (z / 0.0026) ** 0.35
+                g = (y + 0.00045 * math.sin(x * 750)) / 0.00042
+                z -= 0.0011 * math.exp(-g * g) * max(0.0, 1.0 - (x / 0.0058) ** 4)
             V.append((x, y, z))
     for j in range(nv):
         for i in range(nu):
@@ -193,64 +193,64 @@ def coffee_beans(center, table, keep_out, seed=3, count=190, xmin=-0.24):
     bean = _solid(C.mesh_object("bean", V, F, matte("bean", (0.034, 0.013, 0.005), 0.42)))
     bean.hide_render = True
 
-    def free(x, z):
-        return all(math.hypot(x - kx, z - kz) > r for kx, kz, r in keep_out)
+    def free(x, y):
+        return all(math.hypot(x - kx, y - ky) > r for kx, ky, r in keep_out)
 
     n = 0
     while n < count:
         # 器の手前と左右に多く、奥はまばら
-        x, z = rng.uniform(xmin, 0.24), rng.triangular(-0.14, 0.19, 0.07)
-        if not free(x, z):
+        x, y = rng.uniform(xmin, 0.24), -rng.triangular(-0.14, 0.19, 0.07)
+        if not free(x, y):
             continue
         ob = bpy.data.objects.new("b", bean.data)
         bpy.context.collection.objects.link(ob)
         flip = rng.random() < 0.3  # 裏返った豆は丸い背が上
-        ob.location = C.sim_to_blender((center[0] + x, table + (0.0013 if flip else 0.0024), center[1] + z))
+        ob.location = (center[0] + x, center[1] + y, table + (0.0013 if flip else 0.0024))
         ob.rotation_euler = (math.pi * flip + rng.uniform(-0.12, 0.12), rng.uniform(-0.12, 0.12), rng.uniform(0, 2 * math.pi))
         s = rng.uniform(0.85, 1.1)
         ob.scale = (s, s, s)
         n += 1
     white = matte("sugar", (0.7, 0.7, 0.72), 0.25)
-    grain = C.mesh_object("grain", [(1, 0, 0), (-0.5, 0, 0.87), (-0.5, 0, -0.87), (0, 1.2, 0)], [(0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0)], white, smooth=False)
+    grain = C.mesh_object("grain", [(1, 0, 0), (-0.5, -0.87, 0), (-0.5, 0.87, 0), (0, 0, 1.2)], [(0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0)], white, smooth=False)
     grain.hide_render = True
     for i in range(2600):
         # 半分は右後ろにこぼれた山、残りは全体に薄く
-        x, z = (rng.gauss(0.075, 0.03), rng.gauss(0.035, 0.022)) if i % 2 else (rng.uniform(xmin, 0.2), rng.uniform(-0.1, 0.16))
-        if not free(x, z):
+        x, y = (rng.gauss(0.075, 0.03), -rng.gauss(0.035, 0.022)) if i % 2 else (rng.uniform(xmin, 0.2), -rng.uniform(-0.1, 0.16))
+        if not free(x, y):
             continue
         ob = bpy.data.objects.new("g", grain.data)
         bpy.context.collection.objects.link(ob)
-        ob.location = C.sim_to_blender((center[0] + x, table, center[1] + z))
+        ob.location = (center[0] + x, center[1] + y, table)
         ob.rotation_euler = (rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(0, 6.3))
         s = rng.uniform(0.00025, 0.00065)
         ob.scale = (s, s, s)
 
 
-def backdrop(center, y):
+def backdrop(center, z):
     """被写界深度でぼける奥の小物 (暗い棚・器・瓶) と、小さな暖色の灯り。"""
     dark = matte("backdrop", (0.02, 0.013, 0.009), 0.35)
-    for dx, dz, prof in (
-        (-0.33, -0.75, [(0, 0), (0.055, 0), (0.062, 0.09), (0.05, 0.1), (0, 0.1)]),
-        (0.20, -0.95, [(0, 0), (0.04, 0), (0.04, 0.16), (0.016, 0.2), (0.016, 0.24), (0, 0.24)]),
-        (0.36, -0.7, [(0, 0), (0.03, 0), (0.075, 0.055), (0, 0.055)]),
-        (-0.08, -1.1, [(0, 0), (0.09, 0), (0.09, 0.07), (0, 0.075)]),
+    for dx, dy, prof in (
+        (-0.33, 0.75, [(0, 0), (0.055, 0), (0.062, 0.09), (0.05, 0.1), (0, 0.1)]),
+        (0.20, 0.95, [(0, 0), (0.04, 0), (0.04, 0.16), (0.016, 0.2), (0.016, 0.24), (0, 0.24)]),
+        (0.36, 0.7, [(0, 0), (0.03, 0), (0.075, 0.055), (0, 0.055)]),
+        (-0.08, 1.1, [(0, 0), (0.09, 0), (0.09, 0.07), (0, 0.075)]),
     ):
-        _solid(revolve("prop", [(r, y + h) for r, h in prof], dark, origin=(center[0] + dx, 0, center[1] + dz), segs=48))
+        _solid(revolve("prop", [(r, z + h) for r, h in prof], dark, origin=(center[0] + dx, center[1] + dy, 0), segs=48))
     warm = C.material("lamp", (0, 0, 0, 1), 1.0, Emission_Color=(1.0, 0.55, 0.25, 1), Emission_Strength=1.0)
-    for dx, h, dz, r in ((-0.24, 0.17, -1.2, 0.018), (0.12, 0.23, -1.4, 0.012), (0.42, 0.13, -1.1, 0.01)):
-        _solid(revolve("lamp", [(r * math.cos(t), y + h + r * math.sin(t)) for t in np.linspace(-math.pi / 2, math.pi / 2, 9)], warm, origin=(center[0] + dx, 0, center[1] + dz), segs=24))
+    for dx, h, dy, r in ((-0.24, 0.17, 1.2, 0.018), (0.12, 0.23, 1.4, 0.012), (0.42, 0.13, 1.1, 0.01)):
+        _solid(revolve("lamp", [(r * math.cos(t), z + h + r * math.sin(t)) for t in np.linspace(-math.pi / 2, math.pi / 2, 9)], warm, origin=(center[0] + dx, center[1] + dy, 0), segs=24))
 
 
-def table(center, y):
+def table(center, z):
     m = C.material("table", (0.0028, 0.0028, 0.0031, 1), 0.27, IOR=1.12)
-    C.box("table", (center[0], y - 0.005, center[1] - 0.6), (1.2, 0.005, 0.9), m)
+    C.box("table", (center[0], center[1] + 0.6, z - 0.005), (1.2, 0.9, 0.005), m)
 
 
 def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None, smooth=0, offset=0.0002):
     voxel, radius = (0.6 * spacing, 0.85 * spacing) if fine else (0.8 * spacing, 1.05 * spacing)  # 表面化の解像度と粒子半径
     """頂点だけの mesh に粒子位置を入れると、表面に変換して描くオブジェクト。
 
-    wall = (cx, cz, 底の高さ, 口の高さ, 底の内半径, 口の内半径) を渡すと、壁から snap 以内の頂点を壁面へ寄せる。
+    wall = (cx, cy, 底の高さ, 口の高さ, 底の内半径, 口の内半径) を渡すと、壁から snap 以内の頂点を壁面へ寄せる。
     壁際の粒子の位置は格子の向きに依存して 0〜2 mm ばらつき (周方向に 4 回対称の周期)、そのままだと表面に縦筋が出るため。
     offset は寄せる先の壁面からのずれ。液体を欠片より少し外に置くと、壁際で 2 つの面が重なって粒状にちらつくのを防げる。
     描画上の処理で、計算結果は変えない。
@@ -290,7 +290,7 @@ def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None, smoot
         ng.links.new(blur.outputs["Value"], setpos.inputs["Position"])
         tail = setpos
     if wall:
-        cx, cz, floor, rim, r0, r1 = wall
+        cx, cy, floor, rim, r0, r1 = wall
         snap, move, pos = n.new("GeometryNodeSetPosition"), None, n.new("GeometryNodeInputPosition")
 
         def op(kind, a, b=None):
@@ -307,14 +307,14 @@ def particle_surface(name, mat, spacing, attr=None, fine=False, wall=None, smoot
 
         sep, comb = n.new("ShaderNodeSeparateXYZ"), n.new("ShaderNodeCombineXYZ")
         ng.links.new(pos.outputs[0], sep.inputs[0])
-        dx, dy = op("SUBTRACT", sep.outputs[0], cx), op("SUBTRACT", sep.outputs[1], -cz)  # Blender の y = -シミュの z
+        dx, dy = op("SUBTRACT", sep.outputs[0], cx), op("SUBTRACT", sep.outputs[1], cy)
         r = op("SQRT", op("ADD", op("MULTIPLY", dx, dx), op("MULTIPLY", dy, dy)))
         h = op("MINIMUM", op("MAXIMUM", op("DIVIDE", op("SUBTRACT", sep.outputs[2], floor), rim - floor), 0.0), 1.0)
         ri = op("ADD", r0, op("MULTIPLY", h, r1 - r0))
         near_wall = op("MULTIPLY", op("GREATER_THAN", r, op("SUBTRACT", ri, 0.0028)), op("LESS_THAN", sep.outputs[2], rim))
         k = op("ADD", 1.0, op("MULTIPLY", near_wall, op("SUBTRACT", op("DIVIDE", op("ADD", ri, offset), r), 1.0)))
         ng.links.new(op("ADD", cx, op("MULTIPLY", dx, k)), comb.inputs[0])
-        ng.links.new(op("ADD", -cz, op("MULTIPLY", dy, k)), comb.inputs[1])
+        ng.links.new(op("ADD", cy, op("MULTIPLY", dy, k)), comb.inputs[1])
         ng.links.new(op("MAXIMUM", sep.outputs[2], floor - 0.0002), comb.inputs[2])
         ng.links.new(tail.outputs[0], snap.inputs["Geometry"])
         ng.links.new(comb.outputs[0], snap.inputs["Position"])
@@ -369,7 +369,7 @@ def ramp_material(name, attr, stops, rough=0.45, speckle=0.0, **kw):
 
 
 def set_particles(ob, path, attr=None, values=None):
-    v = C.to_blender(positions(path)).astype(np.float32)
+    v = positions(path).astype(np.float32)
     ob.data.clear_geometry()
     ob.data.vertices.add(len(v))
     ob.data.vertices.foreach_set("co", v.ravel())
@@ -380,7 +380,7 @@ def set_particles(ob, path, attr=None, values=None):
 
 def revolve(name, profile, mat, origin=(0, 0, 0), segs=128):
     th = np.linspace(0, 2 * math.pi, segs, endpoint=False)
-    V = [(origin[0] + r * math.cos(t), origin[1] + y, origin[2] + r * math.sin(t)) for t in th for r, y in profile]
+    V = [(origin[0] + r * math.cos(t), origin[1] - r * math.sin(t), origin[2] + h) for t in th for r, h in profile]
     m = len(profile)
     F = []
     for i in range(segs):

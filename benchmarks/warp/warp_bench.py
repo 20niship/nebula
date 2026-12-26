@@ -5,7 +5,7 @@
 
 nebula と同じフレーム dt・粒子数・グリッドセル・初期配置・重力にそろえる。ただしソルバのアルゴリズムが違う
 (nebula は陽的 MLS-MPM / 辺+体積拘束 XPBD) ため substeps 等は scenes.py の "newton" キーで別に持つ。
-Newton は Z-up なので nebula の (x, y, z) を (x, z, y) に入れ替え、壁は nebula の粒子クランプ位置
+座標は両方とも Z-up。壁は nebula の粒子クランプ位置
 (WALL_MARGIN) に合わせて原点をずらしている。
 
 stdout に `BENCH_JSON {...}` を engine ごとに 1 行出力する:
@@ -32,14 +32,14 @@ L = S.DOMAIN - 2.0 * M  # 壁の内側の一辺
 
 
 def to_newton(p):
-    """nebula 座標 (Y-up) → Newton 座標 (Z-up, 壁内側が原点)。"""
+    """nebula 座標 → Newton 座標 (どちらも Z-up。壁内側が原点)。"""
     x, y, z = p
-    return (x - M, z - M, y - M)
+    return (x - M, y - M, z - M)
 
 
 def to_nebula(q):
     """Newton 座標の (N, 3) 配列 → nebula 座標系に戻した (N, 3)。"""
-    return np.stack([q[:, 0] + M, q[:, 2] + M, q[:, 1] + M], axis=1)
+    return q[:, :3] + M
 
 
 def add_tank(b):
@@ -68,7 +68,7 @@ class MPMScene:
         lo = to_newton(s["block_min"])
         b.add_particle_grid(
             pos=wp.vec3(lo[0] + sp / 2, lo[1] + sp / 2, lo[2] + sp / 2), rot=wp.quat_identity(), vel=wp.vec3(0.0),
-            dim_x=nx, dim_y=nz, dim_z=ny,  # nebula の y (高さ) が Newton の z
+            dim_x=nx, dim_y=ny, dim_z=nz,
             cell_x=sp, cell_y=sp, cell_z=sp, mass=nw["density"] * sp ** 3, jitter=0.0, radius_mean=sp / 2,
             flags=newton.ParticleFlags.ACTIVE)
         add_tank(b)

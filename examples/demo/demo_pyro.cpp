@@ -190,6 +190,22 @@ struct Visual {
   std::vector<vec3> bodyColors; // 破片の種類ごとの色
 };
 
+// 力 (Force) の設定。0 の項目は力を登録しない
+struct Air {
+  float buoyancy = 0.0335f, buoyancySat = 1200.0f, sootWeight = 0.3f;
+  float turbulence = 0.0f, turbScale = 1.0f, turbEvolve = 1.0f;
+  vec3 wind{0.0f};
+  float windRate = 0.0f, windShear = 0.0f;
+  float swirl = 0.0f, swirlRadius = 1.0f, swirlHeight = 10.0f, swirlInflow = 0.0f, swirlUpdraft = 0.0f, swirlRate = 4.0f;
+  float lift = 0.0f, liftHeight = 0.0f, liftMaxVel = 2.0f;
+};
+
+static PyroConfig shotConfig() {
+  PyroConfig c;
+  c.burnRate = 0.0f; // 燃焼は burnRate を指定した shot だけ
+  return c;
+}
+
 struct Shot {
   std::string name;
   vec3 domain{10.0f};
@@ -197,9 +213,8 @@ struct Shot {
   float duration = 5.0f, timeScale = 1.0f;
   float warmup = 0.0f; // 撮影開始時点で既に燃えている火のために、t=0 の火源だけで先に計算する秒数
   Camera camera;
-  PyroFx fx{};
-  float vorticity   = 4.0f;
-  uint32_t openMask = 1 | 2 | 4 | 8 | 32; // 側面と上面は開放、地面 (-Z) は閉じる
+  PyroConfig cfg = shotConfig();
+  Air air{};
   std::vector<Source> sources;
   std::vector<Obstacle> obstacles;
   std::vector<Emit> particles;
@@ -309,9 +324,9 @@ static Shot groundExplosion() {
   s.domain = {12, 12.375f, 13.5f};
   s.res = 192, s.fps = 30, s.duration = 4.5f, s.substeps = 3, s.timeScale = 1;
   s.camera = {.position = {6, -6.625f, 3.8f}, .target = {6, 6.375f, 3}, .vfov = 50, .width = 1020, .height = 628};
-  s.fx.burnRate = 3.5f, s.fx.ignitionK = 250, s.fx.heatK = 1900, s.fx.maxTempK = 2000, s.fx.sootYield = 1, s.fx.expansion = 0.3f, s.fx.cooling = 0.9f, s.fx.tempDiss = 0.15f, s.fx.densDiss = 1,
-      s.fx.densDissCore = 1, s.fx.sootWeight = 0.3f, s.fx.turbulence = 7, s.fx.turbScale = 0.6f, s.vorticity = 10, s.fx.buoyancy = 0.0024f, s.fx.upres = 2, s.fx.upresTurb = 1, s.fx.upresShell = 1.2f,
-      s.fx.radOpacity = 22, s.fx.radLength = 0.35f;
+  s.cfg.burnRate = 3.5f, s.cfg.ignitionK = 250, s.cfg.heatK = 1900, s.cfg.maxTempK = 2000, s.cfg.sootYield = 1, s.cfg.expansionRate = 0.3f, s.cfg.coolingRate = 0.9f, s.cfg.tempDiss = 0.15f, s.cfg.densDiss = 1,
+      s.cfg.densDissCore = 1, s.air.sootWeight = 0.3f, s.air.turbulence = 7, s.air.turbScale = 0.6f, s.cfg.vorticityEps = 10, s.air.buoyancy = 0.0024f, s.cfg.upres = 2, s.cfg.upresTurb = 1, s.cfg.upresShell = 1.2f,
+      s.cfg.radOpacity = 22, s.cfg.radLength = 0.35f;
   s.sources = {
       {.shape = sphere({6, 6.375f, 1.3f}, 1), .t1 = 0.01f, .density = 0.3f, .fuel = 1.6f, .temperature = 1500, .velocity = {0, 0, 4}, .radial = 3, .noise = 0.35f, .breakup = 0.8f, .noiseScale = 0.6f,
           .seed = 11, .set = true},
@@ -337,9 +352,9 @@ static Shot moabDustRing() {
   s.domain = {40, 40, 32};
   s.res = 192, s.fps = 30, s.duration = 8.4f, s.substeps = 2, s.timeScale = 1;
   s.camera = {.position = {20, -33, 4.5f}, .target = {20, 20, 12}, .vfov = 40, .width = 872, .height = 640};
-  s.fx.burnRate = 3, s.fx.ignitionK = 250, s.fx.heatK = 1800, s.fx.maxTempK = 2000, s.fx.sootYield = 1.3f, s.fx.expansion = 0.15f, s.fx.cooling = 0.5f, s.fx.tempDiss = 0.08f, s.fx.densDiss = 0.18f,
-      s.fx.densDissCore = 1.8f, s.fx.sootWeight = 0.05f, s.fx.turbulence = 1.1f, s.fx.turbScale = 2.8f, s.vorticity = 4.5f, s.fx.buoyancy = 0.0018f, s.fx.stratLapse = 35, s.fx.stratHeight = 9,
-      s.fx.upres = 2, s.fx.upresTurb = 0.8f;
+  s.cfg.burnRate = 3, s.cfg.ignitionK = 250, s.cfg.heatK = 1800, s.cfg.maxTempK = 2000, s.cfg.sootYield = 1.3f, s.cfg.expansionRate = 0.15f, s.cfg.coolingRate = 0.5f, s.cfg.tempDiss = 0.08f, s.cfg.densDiss = 0.18f,
+      s.cfg.densDissCore = 1.8f, s.air.sootWeight = 0.05f, s.air.turbulence = 1.1f, s.air.turbScale = 2.8f, s.cfg.vorticityEps = 4.5f, s.air.buoyancy = 0.0018f, s.cfg.stratLapse = 35, s.cfg.stratHeight = 9,
+      s.cfg.upres = 2, s.cfg.upresTurb = 0.8f;
   s.sources = {
       {.shape = ellipsoid({20, 20, 1.2f}, {6, 4.6f, 1.7f}), .t1 = 0.01f, .density = 0.8f, .fuel = 0.9f, .temperature = 2000, .velocity = {0, 0, 4}, .radial = 6.2f, .noise = 0.5f, .breakup = 0.6f,
           .noiseScale = 1.6f, .seed = 41, .set = true},
@@ -373,9 +388,9 @@ static Shot castleBravo() {
   s.domain = {48, 48, 48};
   s.res = 192, s.fps = 30, s.duration = 6.4f, s.substeps = 3, s.timeScale = 2.5f;
   s.camera = {.position = {24, -56, 6}, .target = {24, 24, 18}, .vfov = 34, .width = 800, .height = 600};
-  s.fx.burnRate = 1, s.fx.heatK = 1700, s.fx.maxTempK = 2000, s.fx.sootYield = 0.5f, s.fx.expansion = 0.3f, s.fx.cooling = 0.006f, s.fx.tempDiss = 0.01f, s.fx.densDiss = 0.004f,
-      s.fx.sootWeight = 0.02f, s.fx.turbulence = 0.3f, s.fx.turbScale = 5, s.vorticity = 1.6f, s.fx.buoyancy = 0.003f, s.fx.stratLapse = 90, s.fx.stratHeight = 17, s.fx.spongeRate = 1,
-      s.fx.upresTurb = 1;
+  s.cfg.burnRate = 1, s.cfg.heatK = 1700, s.cfg.maxTempK = 2000, s.cfg.sootYield = 0.5f, s.cfg.expansionRate = 0.3f, s.cfg.coolingRate = 0.006f, s.cfg.tempDiss = 0.01f, s.cfg.densDiss = 0.004f,
+      s.air.sootWeight = 0.02f, s.air.turbulence = 0.3f, s.air.turbScale = 5, s.cfg.vorticityEps = 1.6f, s.air.buoyancy = 0.003f, s.cfg.stratLapse = 90, s.cfg.stratHeight = 17, s.cfg.spongeRate = 1,
+      s.cfg.upresTurb = 1;
   s.sources = {
       {.shape = sphere({24, 24, 10}, 9.5f), .t1 = 0.01f, .density = 1.2f, .temperature = 2000, .noise = 0.3f, .breakup = 0.5f, .noiseScale = 2.5f, .seed = 51, .set = true},
       {.shape = sphere({24, 24, 8}, 5), .t1 = 0.8f, .density = 1, .temperature = 1900, .expansion = 0.25f, .velocity = {0, 0, 3}, .velRate = 2, .noise = 0.4f, .breakup = 0.6f, .noiseScale = 2,
@@ -409,9 +424,9 @@ static Shot bamCastor() {
   s.domain = {36, 36, 28};
   s.res = 192, s.fps = 30, s.duration = 7.2f, s.substeps = 2, s.timeScale = 1;
   s.camera = {.position = {18, -11, 4.5f}, .target = {18, 18, 8}, .vfov = 46, .width = 800, .height = 600};
-  s.fx.burnRate = 1.6f, s.fx.ignitionK = 250, s.fx.heatK = 1700, s.fx.maxTempK = 1750, s.fx.sootYield = 2, s.fx.expansion = 0.45f, s.fx.cooling = 0.18f, s.fx.tempDiss = 0.15f, s.fx.densDiss = 0.12f,
-      s.fx.densDissCore = 3, s.fx.sootWeight = 0.2f, s.fx.turbulence = 14, s.fx.turbScale = 2, s.vorticity = 12, s.fx.buoyancy = 0.012f, s.fx.upresTurb = 1.2f, s.fx.upresShell = 0.4f,
-      s.fx.radOpacity = 1.5f, s.fx.radLength = 1.5f;
+  s.cfg.burnRate = 1.6f, s.cfg.ignitionK = 250, s.cfg.heatK = 1700, s.cfg.maxTempK = 1750, s.cfg.sootYield = 2, s.cfg.expansionRate = 0.45f, s.cfg.coolingRate = 0.18f, s.cfg.tempDiss = 0.15f, s.cfg.densDiss = 0.12f,
+      s.cfg.densDissCore = 3, s.air.sootWeight = 0.2f, s.air.turbulence = 14, s.air.turbScale = 2, s.cfg.vorticityEps = 12, s.air.buoyancy = 0.012f, s.cfg.upresTurb = 1.2f, s.cfg.upresShell = 0.4f,
+      s.cfg.radOpacity = 1.5f, s.cfg.radLength = 1.5f;
   s.sources = {
       {.shape = sphere({18, 18, 3}, 3.5f), .t1 = 0.01f, .density = 0.4f, .fuel = 2.5f, .temperature = 1700, .velocity = {0, 0, 4}, .radial = 13, .noise = 0.5f, .breakup = 0.5f, .noiseScale = 2,
           .seed = 61, .set = true},
@@ -472,9 +487,9 @@ static Shot slowmoPetrol() {
   s.domain = {9, 9, 7.5f};
   s.res = 192, s.fps = 30, s.duration = 4, s.substeps = 2, s.timeScale = 0.3f;
   s.camera = {.position = {4.5f, 0.8f, 3.3f}, .target = {4.5f, 4.5f, 1}, .vfov = 44, .width = 960, .height = 540};
-  s.fx.burnRate = 6, s.fx.ignitionK = 250, s.fx.heatK = 1900, s.fx.maxTempK = 2000, s.fx.sootYield = 0.8f, s.fx.expansion = 0.3f, s.fx.cooling = 2.2f, s.fx.tempDiss = 0.6f, s.fx.densDiss = 0.08f,
-      s.fx.densDissCore = 3, s.fx.sootWeight = 0.5f, s.fx.turbulence = 10, s.fx.turbScale = 0.5f, s.vorticity = 10, s.fx.buoyancy = 0.012f, s.fx.upres = 2, s.fx.upresTurb = 1, s.fx.upresShell = 0.8f,
-      s.fx.radOpacity = 14, s.fx.radLength = 0.3f;
+  s.cfg.burnRate = 6, s.cfg.ignitionK = 250, s.cfg.heatK = 1900, s.cfg.maxTempK = 2000, s.cfg.sootYield = 0.8f, s.cfg.expansionRate = 0.3f, s.cfg.coolingRate = 2.2f, s.cfg.tempDiss = 0.6f, s.cfg.densDiss = 0.08f,
+      s.cfg.densDissCore = 3, s.air.sootWeight = 0.5f, s.air.turbulence = 10, s.air.turbScale = 0.5f, s.cfg.vorticityEps = 10, s.air.buoyancy = 0.012f, s.cfg.upres = 2, s.cfg.upresTurb = 1, s.cfg.upresShell = 0.8f,
+      s.cfg.radOpacity = 14, s.cfg.radLength = 0.3f;
   s.sources = {
       {.shape = sphere({4.5f, 4.5f, 0.7f}, 0.8f), .t1 = 0.01f, .density = 0.3f, .fuel = 0.6f, .temperature = 2000, .velocity = {0, 0, 3}, .radial = 7, .noise = 0.6f, .breakup = 0.6f,
           .noiseScale = 0.25f, .seed = 71, .set = true},
@@ -520,9 +535,9 @@ static Shot arffFuelFire() {
   s.domain = {18, 12, 9};
   s.res = 192, s.fps = 30, s.duration = 9.5f, s.substeps = 2, s.timeScale = 1;
   s.camera = {.position = {8, -13, 1.3f}, .target = {8, 4, 1.93f}, .vfov = 30, .width = 960, .height = 540};
-  s.fx.burnRate = 3, s.fx.ignitionK = 250, s.fx.heatK = 1900, s.fx.maxTempK = 2000, s.fx.sootYield = 0.11f, s.fx.expansion = 0.3f, s.fx.cooling = 1, s.fx.tempDiss = 0.15f, s.fx.densDiss = 0.8f,
-      s.fx.densDissCore = 3, s.fx.sootWeight = 0.5f, s.fx.turbulence = 22, s.fx.turbScale = 1.1f, s.vorticity = 20, s.fx.buoyancy = 0.011f, s.fx.wind = {0.5f, 0, 0}, s.fx.mixing = 0.95f,
-      s.fx.flameDecay = 9, s.fx.flameGain = 10, s.fx.spongeCells = 6, s.fx.turbEvolve = 2, s.fx.upres = 2, s.fx.upresTurb = 1.6f, s.fx.upresRate = 5, s.fx.macCormack = false, s.fx.windRate = 0.5f;
+  s.cfg.burnRate = 3, s.cfg.ignitionK = 250, s.cfg.heatK = 1900, s.cfg.maxTempK = 2000, s.cfg.sootYield = 0.11f, s.cfg.expansionRate = 0.3f, s.cfg.coolingRate = 1, s.cfg.tempDiss = 0.15f, s.cfg.densDiss = 0.8f,
+      s.cfg.densDissCore = 3, s.air.sootWeight = 0.5f, s.air.turbulence = 22, s.air.turbScale = 1.1f, s.cfg.vorticityEps = 20, s.air.buoyancy = 0.011f, s.air.wind = {0.5f, 0, 0}, s.cfg.mixing = 0.95f,
+      s.cfg.flameDecay = 9, s.cfg.flameGain = 10, s.cfg.spongeCells = 6, s.air.turbEvolve = 2, s.cfg.upres = 2, s.cfg.upresTurb = 1.6f, s.cfg.upresRate = 5, s.cfg.macCormack = false, s.air.windRate = 0.5f;
   s.sources = {
       {.shape = ellipsoid({13.5f, 8, 0.2f}, {1.04f, 0.96f, 0.3f}), .t0 = 1.4f, .fuel = 2.1f, .temperature = 1100, .velocity = {0, 0, 0.6f}, .velRate = 3, .noise = 0.5f, .breakup = 0.95f,
           .noiseScale = 0.8f, .seed = 81, .churn = 4, .flicker = 0.4f, .fadeIn = 1},
@@ -613,9 +628,9 @@ static Shot roomFlashover() {
   s.domain = {6, 5, 3.6f};
   s.res = 144, s.fps = 30, s.duration = 8.5f, s.substeps = 2, s.timeScale = 1, s.outputEvery = 2, s.warmup = 1.5f;
   s.camera = {.position = {3, -8, 1.25f}, .target = {3, 1, 1.74f}, .vfov = 26, .width = 760, .height = 560};
-  s.fx.burnRate = 3, s.fx.ignitionK = 250, s.fx.heatK = 1900, s.fx.maxTempK = 2000, s.fx.sootYield = 0.45f, s.fx.expansion = 0.15f, s.fx.cooling = 0.5f, s.fx.tempDiss = 0.15f, s.fx.densDiss = 0.06f,
-      s.fx.densDissCore = 3, s.fx.sootWeight = 0.5f, s.fx.turbulence = 4, s.fx.turbScale = 0.45f, s.vorticity = 8, s.fx.buoyancy = 0.014f, s.fx.spongeCells = 3, s.fx.mixing = 0.7f,
-      s.fx.flameDecay = 12, s.fx.flameGain = 8, s.fx.macCormack = false, s.fx.upres = 2, s.fx.upresTurb = 1.6f, s.fx.upresRate = 5;
+  s.cfg.burnRate = 3, s.cfg.ignitionK = 250, s.cfg.heatK = 1900, s.cfg.maxTempK = 2000, s.cfg.sootYield = 0.45f, s.cfg.expansionRate = 0.15f, s.cfg.coolingRate = 0.5f, s.cfg.tempDiss = 0.15f, s.cfg.densDiss = 0.06f,
+      s.cfg.densDissCore = 3, s.air.sootWeight = 0.5f, s.air.turbulence = 4, s.air.turbScale = 0.45f, s.cfg.vorticityEps = 8, s.air.buoyancy = 0.014f, s.cfg.spongeCells = 3, s.cfg.mixing = 0.7f,
+      s.cfg.flameDecay = 12, s.cfg.flameGain = 8, s.cfg.macCormack = false, s.cfg.upres = 2, s.cfg.upresTurb = 1.6f, s.cfg.upresRate = 5;
   s.sources = {
       {.shape = box({3, 2.8f, 2.75f}, {2.2f, 1.6f, 0.28f}), .t1 = 0.04f, .density = 0.9f, .temperature = 180, .noise = 0.5f, .breakup = 0.7f, .noiseScale = 0.6f, .seed = 7, .set = true},
       {.shape = ellipsoid({4.65f, 3.15f, 0.65f}, {0.42f, 0.4f, 0.35f}), .fuel = 5, .temperature = 1100, .velocity = {0, 0, 0.8f}, .velRate = 2, .noise = 0.5f, .breakup = 0.9f, .noiseScale = 0.25f,
@@ -690,9 +705,9 @@ static Shot prescribedBurn() {
   s.domain = {10, 8.333333f, 4};
   s.res = 192, s.fps = 30, s.duration = 7.5f, s.substeps = 2, s.timeScale = 1, s.warmup = 1;
   s.camera = {.position = {5, -1.666667f, 1.7f}, .target = {5, 3.333333f, 0.886f}, .vfov = 40, .width = 960, .height = 540};
-  s.fx.burnRate = 6, s.fx.ignitionK = 250, s.fx.heatK = 1900, s.fx.maxTempK = 2000, s.fx.sootYield = 0.4f, s.fx.expansion = 0, s.fx.cooling = 5, s.fx.tempDiss = 0.15f, s.fx.densDiss = 0.35f,
-      s.fx.densDissCore = 3, s.fx.sootWeight = 0.5f, s.fx.turbulence = 10, s.fx.turbScale = 0.2f, s.vorticity = 10, s.fx.buoyancy = 0.004f, s.fx.wind = {0.55f, 0.15f, 0}, s.fx.windShear = 1.5f,
-      s.fx.mixing = 0.7f, s.fx.flameDecay = 16, s.fx.flameGain = 10, s.fx.turbEvolve = 2, s.fx.windRate = 0.8f, s.fx.spongeCells = 4, s.fx.upres = 2, s.fx.upresTurb = 1.6f, s.fx.upresRate = 5;
+  s.cfg.burnRate = 6, s.cfg.ignitionK = 250, s.cfg.heatK = 1900, s.cfg.maxTempK = 2000, s.cfg.sootYield = 0.4f, s.cfg.expansionRate = 0, s.cfg.coolingRate = 5, s.cfg.tempDiss = 0.15f, s.cfg.densDiss = 0.35f,
+      s.cfg.densDissCore = 3, s.air.sootWeight = 0.5f, s.air.turbulence = 10, s.air.turbScale = 0.2f, s.cfg.vorticityEps = 10, s.air.buoyancy = 0.004f, s.air.wind = {0.55f, 0.15f, 0}, s.air.windShear = 1.5f,
+      s.cfg.mixing = 0.7f, s.cfg.flameDecay = 16, s.cfg.flameGain = 10, s.air.turbEvolve = 2, s.air.windRate = 0.8f, s.cfg.spongeCells = 4, s.cfg.upres = 2, s.cfg.upresTurb = 1.6f, s.cfg.upresRate = 5;
   s.sources = {
       {.shape = ellipsoid({3.041f, 2.050333f, 0.07f}, {0.073f, 0.059f, 0.06f}), .fuel = 1.83f, .temperature = 900, .velocity = {0.2f, 0.04f, 0.25f}, .velRate = 2, .noise = 0.6f, .breakup = 0.95f,
           .noiseScale = 0.09f, .seed = 100, .churn = 6, .flicker = 0.75f},
@@ -831,8 +846,8 @@ static Shot buildingImplosion() {
   s.domain = {40, 40, 32};
   s.res = 192, s.fps = 30, s.duration = 7.5f, s.substeps = 2, s.timeScale = 1;
   s.camera = {.position = {12, -20, 17}, .target = {13.5f, 22, 10.4f}, .vfov = 36, .width = 864, .height = 576};
-  s.fx.burnRate = 0, s.fx.cooling = 0, s.fx.tempDiss = 0.3f, s.fx.densDiss = 0.24f, s.fx.densDissCore = 2, s.fx.sootWeight = 1.25f, s.fx.turbulence = 5.5f, s.fx.turbScale = 1.2f, s.vorticity = 12,
-      s.fx.buoyancy = 0.033f, s.fx.wind = {-2.4f, -0.7f, 0}, s.fx.windRate = 0.18f;
+  s.cfg.burnRate = 0, s.cfg.coolingRate = 0, s.cfg.tempDiss = 0.3f, s.cfg.densDiss = 0.24f, s.cfg.densDissCore = 2, s.air.sootWeight = 1.25f, s.air.turbulence = 5.5f, s.air.turbScale = 1.2f, s.cfg.vorticityEps = 12,
+      s.air.buoyancy = 0.033f, s.air.wind = {-2.4f, -0.7f, 0}, s.air.windRate = 0.18f;
   s.sources = {
       {.shape = box({22, 24, 1.5f}, {5.5f, 5.5f, 1.4f}), .t0 = 0.05f, .t1 = 0.5f, .density = 3, .temperature = 10, .expansion = 1.6f, .velocity = {-1.5f, -2, 0.5f}, .radial = 9, .noise = 0.7f,
           .breakup = 0.8f, .noiseScale = 1.8f, .seed = 141, .churn = 2},
@@ -925,8 +940,8 @@ static Shot haboob() {
   s.domain = {84, 66.5f, 44};
   s.res = 192, s.fps = 30, s.duration = 7.5f, s.substeps = 1, s.timeScale = 1;
   s.camera = {.position = {42, -29.5f, 9}, .target = {42, 34.5f, 17}, .vfov = 36, .width = 960, .height = 540};
-  s.fx.burnRate = 0, s.fx.cooling = 0, s.fx.tempDiss = 0.3f, s.fx.densDiss = 0.012f, s.fx.densDissCore = 3, s.fx.sootWeight = 0.02f, s.fx.turbulence = 1, s.fx.turbScale = 7, s.vorticity = 1.2f,
-      s.fx.buoyancy = 0.03f, s.fx.wind = {0, -2.8f, 0}, s.fx.windRate = 0.25f, s.fx.spongeCells = 3;
+  s.cfg.burnRate = 0, s.cfg.coolingRate = 0, s.cfg.tempDiss = 0.3f, s.cfg.densDiss = 0.012f, s.cfg.densDissCore = 3, s.air.sootWeight = 0.02f, s.air.turbulence = 1, s.air.turbScale = 7, s.cfg.vorticityEps = 1.2f,
+      s.air.buoyancy = 0.03f, s.air.wind = {0, -2.8f, 0}, s.air.windRate = 0.25f, s.cfg.spongeCells = 3;
   s.sources = {
       {.shape = ellipsoid({6, 60.7f, 13.2f}, {14, 7.2f, 24}), .t1 = 0.01f, .density = 0.65f, .velocity = {0, -3.22f, 0.3f}, .noise = 0.15f, .breakup = 0.08f, .noiseScale = 9, .seed = 151,
           .set = true},
@@ -1003,8 +1018,8 @@ static Shot coolingTowers() {
   s.domain = {60, 60, 45};
   s.res = 192, s.fps = 30, s.duration = 7.5f, s.substeps = 2, s.timeScale = 1;
   s.camera = {.position = {30, -40, 1.75f}, .target = {30, 30, 10.3f}, .vfov = 34, .width = 960, .height = 540};
-  s.fx.burnRate = 0, s.fx.cooling = 0, s.fx.tempDiss = 0.25f, s.fx.densDiss = 0.07f, s.fx.densDissCore = 3, s.fx.sootWeight = 0.45f, s.fx.turbulence = 4.5f, s.fx.turbScale = 3, s.vorticity = 9,
-      s.fx.buoyancy = 0.033f, s.fx.wind = {3, -0.3f, 0}, s.fx.windRate = 0.25f;
+  s.cfg.burnRate = 0, s.cfg.coolingRate = 0, s.cfg.tempDiss = 0.25f, s.cfg.densDiss = 0.07f, s.cfg.densDissCore = 3, s.air.sootWeight = 0.45f, s.air.turbulence = 4.5f, s.air.turbScale = 3, s.cfg.vorticityEps = 9,
+      s.air.buoyancy = 0.033f, s.air.wind = {3, -0.3f, 0}, s.air.windRate = 0.25f;
   s.sources = {
       {.shape = ring({18.7f, 40, 1.3f}, {4.8f, 1.6f, 1.4f}), .t0 = 0.9f, .t1 = 4.1f, .density = 3.6f, .temperature = 2, .expansion = 0.8f, .velocity = {0.4f, -0.2f, 0.5f}, .radial = 9, .noise = 0.6f,
           .breakup = 0.8f, .noiseScale = 2.2f, .seed = 120, .churn = 0.8f, .fadeOut = 1},
@@ -1179,8 +1194,8 @@ static Shot buildingBlast() {
   s.domain = {22, 22, 17};
   s.res = 192, s.fps = 30, s.duration = 5, s.substeps = 2, s.timeScale = 0.4f;
   s.camera = {.position = {11, -5, 3.2f}, .target = {11, 12, 4.6f}, .vfov = 36, .width = 960, .height = 540};
-  s.fx.burnRate = 4, s.fx.ignitionK = 250, s.fx.heatK = 1900, s.fx.maxTempK = 2000, s.fx.sootYield = 1.1f, s.fx.expansion = 0.4f, s.fx.cooling = 0.55f, s.fx.tempDiss = 0.15f, s.fx.densDiss = 0.14f,
-      s.fx.densDissCore = 3, s.fx.sootWeight = 0.5f, s.fx.turbulence = 11, s.fx.turbScale = 1.4f, s.vorticity = 8, s.fx.buoyancy = 0.012f;
+  s.cfg.burnRate = 4, s.cfg.ignitionK = 250, s.cfg.heatK = 1900, s.cfg.maxTempK = 2000, s.cfg.sootYield = 1.1f, s.cfg.expansionRate = 0.4f, s.cfg.coolingRate = 0.55f, s.cfg.tempDiss = 0.15f, s.cfg.densDiss = 0.14f,
+      s.cfg.densDissCore = 3, s.air.sootWeight = 0.5f, s.air.turbulence = 11, s.air.turbScale = 1.4f, s.cfg.vorticityEps = 8, s.air.buoyancy = 0.012f;
   s.sources = {
       {.shape = box({7, 13, 1.6f}, {1.1f, 0.5f, 1.3f}), .t1 = 0.14f, .fuel = 2, .temperature = 1500, .velocity = {0, -6, 0.5f}, .velRate = 10, .noise = 0.3f, .seed = 191},
       {.shape = box({15.2f, 12.7f, 1.8f}, {1.2f, 0.4f, 1.5f}), .t0 = 0.2f, .t1 = 0.42f, .fuel = 0.9f, .temperature = 1600, .velocity = {2, -9, 0.5f}, .velRate = 10, .noise = 0.4f, .breakup = 0.6f,
@@ -1313,35 +1328,28 @@ constexpr uint32_t SEED = 7; // 液滴・破片・粒子の乱数
 
 /// --set key=value
 static void setValue(Shot& s, const std::string& key, float v) {
-  static const std::pair<const char*, float PyroFx::*> FLOATS[] = {
-      {"burn_rate", &PyroFx::burnRate}, {"ignition_k", &PyroFx::ignitionK}, {"heat_k", &PyroFx::heatK}, {"max_temp_k", &PyroFx::maxTempK},
-      {"soot_yield", &PyroFx::sootYield}, {"expansion", &PyroFx::expansion}, {"flame_gain", &PyroFx::flameGain}, {"flame_decay", &PyroFx::flameDecay},
-      {"mixing", &PyroFx::mixing}, {"buoyancy", &PyroFx::buoyancy}, {"buoyancy_sat_k", &PyroFx::buoyancySatK}, {"soot_weight", &PyroFx::sootWeight},
-      {"cooling", &PyroFx::cooling}, {"cooling_soot", &PyroFx::coolingSoot}, {"temp_diss", &PyroFx::tempDiss}, {"dens_diss", &PyroFx::densDiss},
-      {"dens_diss_core", &PyroFx::densDissCore}, {"fuel_diss", &PyroFx::fuelDiss}, {"turbulence", &PyroFx::turbulence}, {"turb_scale", &PyroFx::turbScale},
-      {"turb_evolve", &PyroFx::turbEvolve}, {"wind_rate", &PyroFx::windRate}, {"wind_shear", &PyroFx::windShear}, {"swirl", &PyroFx::swirl},
-      {"swirl_radius", &PyroFx::swirlRadius}, {"swirl_height", &PyroFx::swirlHeight}, {"swirl_inflow", &PyroFx::swirlInflow}, {"swirl_updraft", &PyroFx::swirlUpdraft},
-      {"swirl_rate", &PyroFx::swirlRate}, {"lift", &PyroFx::lift}, {"lift_height", &PyroFx::liftHeight}, {"lift_max_vel", &PyroFx::liftMaxVel},
-      {"sponge_rate", &PyroFx::spongeRate}, {"strat_lapse", &PyroFx::stratLapse}, {"strat_height", &PyroFx::stratHeight}, {"upres_turb", &PyroFx::upresTurb},
-      {"upres_rate", &PyroFx::upresRate}, {"upres_shell", &PyroFx::upresShell}, {"rad_opacity", &PyroFx::radOpacity}, {"rad_length", &PyroFx::radLength},
-      {"confinement_max", &PyroFx::confinementMax}, {"max_speed", &PyroFx::maxSpeed},
-  };
-  for(const auto& [name, field] : FLOATS)
+  static const std::pair<const char*, float PyroConfig::*> CONFIG[] = {{"burn_rate", &PyroConfig::burnRate}, {"ignition_k", &PyroConfig::ignitionK}, {"heat_k", &PyroConfig::heatK}, {"max_temp_k", &PyroConfig::maxTempK}, {"soot_yield", &PyroConfig::sootYield}, {"expansion", &PyroConfig::expansionRate}, {"flame_gain", &PyroConfig::flameGain}, {"flame_decay", &PyroConfig::flameDecay}, {"mixing", &PyroConfig::mixing}, {"cooling", &PyroConfig::coolingRate}, {"cooling_soot", &PyroConfig::coolingSoot}, {"temp_diss", &PyroConfig::tempDiss}, {"dens_diss", &PyroConfig::densDiss}, {"dens_diss_core", &PyroConfig::densDissCore}, {"fuel_diss", &PyroConfig::fuelDiss}, {"sponge_rate", &PyroConfig::spongeRate}, {"strat_lapse", &PyroConfig::stratLapse}, {"strat_height", &PyroConfig::stratHeight}, {"upres_turb", &PyroConfig::upresTurb}, {"upres_rate", &PyroConfig::upresRate}, {"upres_shell", &PyroConfig::upresShell}, {"rad_opacity", &PyroConfig::radOpacity}, {"rad_length", &PyroConfig::radLength}, {"confinement_max", &PyroConfig::confinementMax}, {"max_speed", &PyroConfig::maxSpeed}, {"vorticity", &PyroConfig::vorticityEps}};
+  static const std::pair<const char*, float Air::*> AIR[] = {{"buoyancy", &Air::buoyancy}, {"buoyancy_sat_k", &Air::buoyancySat}, {"soot_weight", &Air::sootWeight}, {"turbulence", &Air::turbulence}, {"turb_scale", &Air::turbScale}, {"turb_evolve", &Air::turbEvolve}, {"wind_rate", &Air::windRate}, {"wind_shear", &Air::windShear}, {"swirl", &Air::swirl}, {"swirl_radius", &Air::swirlRadius}, {"swirl_height", &Air::swirlHeight}, {"swirl_inflow", &Air::swirlInflow}, {"swirl_updraft", &Air::swirlUpdraft}, {"swirl_rate", &Air::swirlRate}, {"lift", &Air::lift}, {"lift_height", &Air::liftHeight}, {"lift_max_vel", &Air::liftMaxVel}};
+  for(const auto& [name, field] : CONFIG)
     if(key == name) {
-      s.fx.*field = v;
+      s.cfg.*field = v;
+      return;
+    }
+  for(const auto& [name, field] : AIR)
+    if(key == name) {
+      s.air.*field = v;
       return;
     }
   if(key == "duration") s.duration = v;
   else if(key == "fps") s.fps = int(v);
   else if(key == "time_scale") s.timeScale = v;
   else if(key == "substeps") s.substeps = int(v);
-  else if(key == "vorticity") s.vorticity = v;
-  else if(key == "sponge_cells") s.fx.spongeCells = int(v);
-  else if(key == "mg_cycles") s.fx.mgCycles = int(v);
-  else if(key == "upres") s.fx.upres = int(v);
+  else if(key == "sponge_cells") s.cfg.spongeCells = int(v);
+  else if(key == "mg_cycles") s.cfg.mgCycles = int(v);
+  else if(key == "upres") s.cfg.upres = int(v);
   else if(key == "upres_every") s.upresEvery = int(v);
-  else if(key == "maccormack") s.fx.macCormack = v != 0.0f;
-  else if(key == "multigrid") s.fx.multigrid = v != 0.0f;
+  else if(key == "maccormack") s.cfg.macCormack = v != 0.0f;
+  else if(key == "multigrid") s.cfg.multigrid = v != 0.0f;
   else throw std::runtime_error("--set: 未知の項目 " + key);
 }
 
@@ -1354,7 +1362,7 @@ struct Args : public argparse::Args {
   int& frames            = kwarg("frames", "出力フレーム数 (0 = shot の duration*fps)").set_default(0);
   int& substeps          = kwarg("substeps", "1 出力フレームあたりのステップ数 (0 = shot の値)").set_default(0);
   int& output_every      = kwarg("output-every", "何フレームごとに書き出すか").set_default(1);
-  std::string& set       = kwarg("set", "shot の値の上書き 'key=value,...' (PyroFx の項目 (snake_case)、vorticity、duration/fps/time_scale/substeps)").set_default(std::string(""));
+  std::string& set       = kwarg("set", "shot の値の上書き 'key=value,...' (PyroConfig と力の項目 (snake_case)、vorticity、duration/fps/time_scale/substeps)").set_default(std::string(""));
   bool& no_maccormack    = flag("no-maccormack", "移流をセミラグランジュにする");
   bool& no_multigrid     = flag("no-multigrid", "圧力解法を Red-Black GS にする");
   int& pressure_iters    = kwarg("pressure-iters", "--no-multigrid のときの sweep 回数").set_default(40);
@@ -1585,22 +1593,49 @@ int main(int argc, char* argv[]) {
     const glm::uvec3 cells = glm::uvec3(glm::ceil(domain / cell / 8.0f - 1e-3f)) * 8u;
     engine.cellSize        = cell;
     engine.domainSize      = glm::vec3(cells) * cell * (1.0f - 1e-6f);
-    engine.fx.enabled      = true;
     // 2 倍解像度のスカラー出力は確保前に決める (速度の出力とは併用しない)
-    PyroFx fx  = shot.fx;
-    fx.enabled = true;
-    if(args.velocity || args.no_upres) fx.upres = 1;
+    PyroConfig cfg = shot.cfg;
+    if(args.velocity || args.no_upres) cfg.upres = 1;
     // 高解像度場は出力にしか使わないので、既定では 1 出力フレームに 1 回だけ移流する
-    fx.upresEvery    = shot.upresEvery > 0 ? shot.upresEvery : substeps;
-    fx.swirlCenter   = domain * glm::vec3(0.5f, 0.5f, 0.0f);
-    fx.macCormack    = !args.no_maccormack && fx.macCormack;
-    fx.multigrid     = !args.no_multigrid && fx.multigrid;
-    if(args.no_turbulence) fx.turbulence = 0.0f;
-    engine.fx = fx;
+    cfg.upresEvery = shot.upresEvery > 0 ? shot.upresEvery : substeps;
+    cfg.macCormack = !args.no_maccormack && cfg.macCormack;
+    cfg.multigrid  = !args.no_multigrid && cfg.multigrid;
+    cfg.combustion = cfg.burnRate > 0.0f;
+    cfg.cooling    = cfg.coolingRate > 0.0f;
+    cfg.radEscape  = cfg.radOpacity > 0.0f;
+    cfg.stratify   = cfg.stratLapse != 0.0f;
+    cfg.pressureIters = args.pressure_iters;
+    if(args.no_vorticity) cfg.vorticityEps = 0.0f;
+    cfg.vorticity = cfg.vorticityEps > 0.0f;
+    engine.config = cfg;
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR);
-    engine.numPressureIters     = args.pressure_iters;
-    engine.pc_.vorticityEps     = args.no_vorticity ? 0.0f : shot.vorticity;
-    engine.pc_.openBoundaryMask = shot.openMask;
+
+    // 力: 浮力 (登録済み) の係数と、乱流・風・旋回・揚力
+    const Air& air                        = shot.air;
+    engine.buoyancyForce()->alpha         = air.buoyancy;
+    engine.buoyancyForce()->beta          = air.sootWeight;
+    engine.buoyancyForce()->saturation    = air.buoyancySat;
+    if(air.turbulence > 0.0f && !args.no_turbulence) {
+      auto f      = std::make_shared<SmokeTurbulenceForce>();
+      f->strength = air.turbulence, f->scale = air.turbScale, f->evolve = air.turbEvolve;
+      engine.addForce(f);
+    }
+    if(air.windRate > 0.0f) {
+      auto f      = std::make_shared<WindDragForce>();
+      f->velocity = air.wind, f->rate = air.windRate, f->shearHeight = air.windShear;
+      engine.addForce(f);
+    }
+    if(air.swirl != 0.0f) {
+      auto f    = std::make_shared<SwirlForce>();
+      f->center = domain * glm::vec3(0.5f, 0.5f, 0.0f);
+      f->speed = air.swirl, f->radius = air.swirlRadius, f->height = air.swirlHeight, f->inflow = air.swirlInflow, f->updraft = air.swirlUpdraft, f->rate = air.swirlRate;
+      engine.addForce(f);
+    }
+    if(air.lift > 0.0f) {
+      auto f   = std::make_shared<LiftForce>();
+      f->accel = air.lift, f->height = air.liftHeight, f->maxVel = air.liftMaxVel;
+      engine.addForce(f);
+    }
 
     std::vector<TimedSource> sources;
     for(const Source& j : shot.sources) sources.push_back(timedSource(j));
@@ -1968,7 +2003,7 @@ int main(int argc, char* argv[]) {
                   " \"ms_per_step_median\":%.3f,\"ms_per_step_mean\":%.3f,\"sim_seconds\":%.3f,\"write_seconds\":%.3f,\"sdf_seconds\":%.3f,\"particle_seconds\":%.3f,\"lagr_step_seconds\":%.3f,\"lagr_write_seconds\":%.3f,\"total_seconds\":%.3f,\n"
                   " \"gpu_buffer_mb\":%.1f,\"ram_peak_mb\":%.1f,\"output_mb\":%.1f,\"maccormack\":%d,\"multigrid\":%d,\"pressure_residual\":%.5f,\"divergence_rms\":%.5f}\n",
                   name.c_str(), n.x, n.y, n.z, cell, frames, substeps, stepMs.size(), stepMs.empty() ? 0.0 : stepMs[stepMs.size() / 2], stepMs.empty() ? 0.0 : simSeconds * 1e3 / double(stepMs.size()), simSeconds, writeSeconds, sdfSeconds,
-                  particleSeconds, lagrStepSec, lagrWriteSec, total, double(vmaStats.total.statistics.allocationBytes - stagingBytes) / 1048576.0, ru.ru_maxrss / 1024.0, bytesWritten / 1048576.0, int(fx.macCormack), int(fx.multigrid), residual, divRms);
+                  particleSeconds, lagrStepSec, lagrWriteSec, total, double(vmaStats.total.statistics.allocationBytes - stagingBytes) / 1048576.0, ru.ru_maxrss / 1024.0, bytesWritten / 1048576.0, int(cfg.macCormack), int(cfg.multigrid), residual, divRms);
     std::ofstream(out + "/stats.json") << buf;
     std::printf("%s", buf);
 

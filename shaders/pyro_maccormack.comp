@@ -1,7 +1,7 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : enable
 #extension GL_GOOGLE_include_directive : enable
-#include "pyro_fx_common.glsl"
+#include "pyro_pass_common.glsl"
 
 // MacCormack 補正。A = 移流前、B = セミラグランジュ結果 (pyro_advect.comp)、C = 出力。
 // C = B + (A - backward(B)) / 2 を、逆追跡点を囲む A の 8 点の min/max に制限する (はみ出したら B)。
@@ -83,7 +83,9 @@ void main() {
     } \
     writeFloat(C_, id, res); }
 
+#ifdef SCALARS
     SCALAR(pc.densA, pc.densB, pc.densC)
     SCALAR(pc.tempA, pc.tempB, pc.tempC)
     SCALAR(pc.fuelA, pc.fuelB, pc.fuelC)
+#endif
 }

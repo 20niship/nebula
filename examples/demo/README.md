@@ -9,7 +9,7 @@ nebula で時間をかけてシミュレーションし、結果を Blender (`bp
 | 2. 海岸の波 (issue #137) | `demo_seashore` | `FLIPEngine` (非圧縮 FLIP + 泡) | 既定 約 610 万粒子 (`--spacing 0.055` で約 1000 万) + 泡 最大 400 万 | 水面等値面 + 泡の小球インスタンス + 岩 usdc (Cycles, 横動画) |
 | 3. 回転する車の風洞 | `demo_car_wind` | `PyroEngine` (オイラー格子, 回転コライダー) | 既定 1024×512×256 格子 (風下×幅×高さ, セル 1.17 cm, 領域 12×6×3 m) / 全長 4.4 m の手続き生成スポーツカー | Q 基準の渦の等値面を速度で着色 + 車メッシュ (PyVista) |
 | 4. ミルクとクッキーの撹拌 | `demo_milk_cookie` | `MPMEngine` (流体 + Von Mises 固体の 2 材料, APIC) | 既定 約 90 万粒子 (`--spacing 0.0018` で約 1000 万) / 円筒ジャー + 回転する十字の刃 | ミルクとクッキーの合成密度の等値面 + クッキー混合率の頂点色 (Cycles) |
-| 5. 爆発・火災・粉塵 (13 shot) | `demo_pyro` | `PyroEngine` + `PyroFx` (MacCormack, マルチグリッド圧力, 燃焼・放射冷却) | 既定は最長軸 192 セル (`--res` で変更) | 体積 (密度・黒体発光) + 手続き生成の背景 (Blender Cycles) |
+| 5. 爆発・火災・粉塵 (13 shot) | `demo_pyro` | `PyroEngine` (MacCormack, マルチグリッド圧力, 燃焼・放射冷却) | 既定は最長軸 192 セル (`--res` で変更) | 体積 (密度・黒体発光) + 手続き生成の背景 (Blender Cycles) |
 
 ## 使い方
 
@@ -78,7 +78,7 @@ uv run car/render_car.py out/car --frames 0 480 --out out/car_png   # --vis q / 
 ```
 
 - 車は `PyroEngine::setMovingCollider` の剛体コライダー (位置・姿勢・線速度・角速度を持つ `RigidBodyState`)。車のローカル SDF を毎サブステップ GPU でトリリニア補間して現在の姿勢に焼き直し、固体セルと表面付近に壁面速度 `v = linVel + ω×(p − pos)` を課す。回転軸は任意で、並進も同時に扱える (このデモは鉛直軸まわりの自転のみ)。`autoAdvance=false` にして毎ステップ `setColliderState()` で姿勢を与えれば任意の運動にもなる。静止コライダー (都市風デモなど) の挙動は変えていない。
-- 格子は 1024×512×256 (風下×幅×高さ)。車は高さ方向に薄く、自転すると幅方向に約 4.8 m 掃くので、高さに 256・幅に 512 を割り当てる (高さに 512 を割り当てるとセルは 2 cm 止まり)。Pyro のバッファは Morton 符号の最大値 + 1 セル (この格子で約 2.35 億セル) で、軸の長さが 2^n でも x>=y>=z でなければ符号に穴が空く。速度場しか使わないので `PyroEngine::channels = kChVelocityOnly` で密度・温度・燃料・炎・渦度のバッファを持たず、1 セル 88 byte が 44 byte になる (約 10.3GB。全チャンネルだと約 20.7GB で載らない)。
+- 格子は 1024×512×256 (風下×幅×高さ)。車は高さ方向に薄く、自転すると幅方向に約 4.8 m 掃くので、高さに 256・幅に 512 を割り当てる (高さに 512 を割り当てるとセルは 2 cm 止まり)。Pyro のバッファは Morton 符号の最大値 + 1 セル (この格子で約 2.35 億セル) で、軸の長さが 2^n でも x>=y>=z でなければ符号に穴が空く。速度場しか使わないので `PyroConfig::scalars = false` などで密度・温度・燃料・炎・渦度のバッファを持たず、1 セル 88 byte が 44 byte になる (約 10.3GB。全部の場を持つと約 20.7GB で載らない)。
 - 可視化は既定で **Q 基準の等値面** (FluidX3D の渦構造と同じ。速度勾配テンソルの Q = ½(|Ω|² − |S|²) > 0 が渦)。`demo_car_wind` が毎ステップ (`--q-every`, 既定 1 = 全フレーム) Q が閾値 (`--q-thresh`, 既定 (風速/車高)² の 2.0 倍) 以上の流体セルだけをスパースに `q_*.qvox` へ書き出す (1 枚約 26 MB、480 フレームで約 12 GB。車の表面 3 セル以内と地面は壁の勾配で荒れるので除く)。Blender 側で等値面メッシュ (marching cubes) を作り、速度で青→緑→赤に着色して発光させる。`--q-boost` で書き出し閾値の何倍以上を面にするか決める (大きいほど細い渦管だけ)。流線 (`--vis streamlines`) は車体に被って見づらいので既定にしていない。
 - `--vis streamlines` は毎フレーム引き直した流線ではなく、トレーサ粒子を格子速度に乗せて流した軌跡 (`tracers.bin`) を描く (後流の渦で瞬間流線が毎フレーム別物になりちらつくため)。
 - 車の SDF は節点間隔 1 cm (`car/make_car.py --cell`)。ウイングのスロットは既定 8 cm = 約 7 セル。
@@ -88,7 +88,7 @@ uv run car/render_car.py out/car --frames 0 480 --out out/car_png   # --vis q / 
 座標はすべて Z-up。旧 Y-up 版で作ったアセット (`car.sdf`, `terrain.npz`, `scene.sdf`, 岩の `npz`, `dem_patch.f32`) は作り直すこと。
 
 - `.nbp` (`NbpDump.h`): 粒子フレーム。位置は領域 AABB に対する `uint16` 量子化 (1000 万粒子で 1 フレーム約 70MB) + 速さ `uint8`。`render/nbp.py` が読む。
-- `.pvox` (`PyroEngine::dumpFrame`): Pyro の格子データ (全チャンネル。大きな格子では 1 枚数百 MB)。
+- `.pvox` (`PyroEngine::dumpFrame`): Pyro の格子データ (持っている全部の場。大きな格子では 1 枚数百 MB)。
 - `tracers.bin` / `q_*.qvox` (`demo_car_wind`): トレーサ粒子の軌跡と、Q 基準が閾値以上のセルのスパース出力 (「回転する車の風洞」の節を参照)。`tracers.bin` は `"TRC1" | u32 steps | u32 M | f32 dt | f32 domain[3] | steps × M × { f32 xyz, u32 gen }` (`gen` は湧き直すと増える)。
 - `obstacles.txt` / `terrain.f32`: Blender 側でシーンを再現するための樹木と岩・地形高さ。
 
@@ -96,7 +96,7 @@ uv run car/render_car.py out/car --frames 0 480 --out out/car_png   # --vis q / 
 
 ### Pyro (回転する車の風洞)
 - 圧力ソルバ (Gauss-Seidel) は大域的な圧力場の収束が遅い (N² 反復) ため、最初の 45 ステップだけ領域全体を一様流に寄せ、車の周りの局所補正だけ解かせる。以降は上流のファン (エミッタ) が風速を維持する。
-- Pyro のバッファは「Morton 符号の最大値 + 1」セル。従来は 2^n の立方体 (`cubeRes^3`) を確保しており、512³ は約 12GB で載らなかった。軸の長さが 2^n で x>=y>=z でも、`1024×256×256` のように x だけ 1 ビット以上長いと符号に穴が空く (この格子で 1.68 億セル)。`PyroEngine::channels` で使わないチャンネルを持たなければ 1 セル 88 byte が 44 byte になる。
+- Pyro のバッファは「Morton 符号の最大値 + 1」セル。従来は 2^n の立方体 (`cubeRes^3`) を確保しており、512³ は約 12GB で載らなかった。軸の長さが 2^n で x>=y>=z でも、`1024×256×256` のように x だけ 1 ビット以上長いと符号に穴が空く (この格子で 1.68 億セル)。`PyroConfig` で使わない場を持たなければ 1 セル 88 byte が 44 byte になる。
 
 ### 2. 雪崩
 - 雪は Drucker-Prager (摩擦 M=0.3, 凝集 100 Pa) で、斜面 (約 31°) に積もった厚さ 3〜4.5 m の層。地形コライダの摩擦を小さく (0.1) して滑り出させる。
@@ -148,7 +148,7 @@ preview は速さ優先の Cycles 設定 (8 サンプル + デノイズ、体積
 | オプション | 効果 |
 |---|---|
 | `--res N` / `--res-scale S` / `--substeps N` / `--frames N` | 解像度と時間刻み、フレーム数 |
-| `--set key=value,...` | shot の値の上書き (`PyroFx` の項目、`vorticity`、`duration`、`time_scale` など) |
+| `--set key=value,...` | shot の値の上書き (`PyroConfig` と力の項目 (snake_case)、`vorticity`、`duration`、`time_scale` など) |
 | `--no-maccormack` | 移流をセミラグランジュにする (速いが細部がなまる) |
 | `--no-multigrid` (`--pressure-iters N`) | 圧力を Red-Black GS にする |
 | `--no-turbulence` / `--no-vorticity` / `--no-particles` | 乱流・渦度閉じ込め・粒子を切る |
@@ -162,14 +162,14 @@ preview は速さ優先の Cycles 設定 (8 サンプル + デノイズ、体積
 shot の `lagrangian` に書くと有効になる。
 液滴は計算と描画の両方が重いので、`parcelRes` (密度格子の解像度) と `parcelSubsteps` (1 フレームの刻み数) で調整する。
 
-`fx.upres = 2` の shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。
+`upres = 2` の shot は、密度・温度・炎を 2 倍解像度で移流して出力する (渦度に比例する格子以下の乱流を足し、大きな構造は元の計算に合わせる)。
 計算は元の解像度のままで、GPU メモリ (約 1 GB)・計算時間・出力サイズが増える。`upres_turb` (細かい渦の強さ)、`upres_every` (何サブステップごとに進めるか。既定は 1 出力フレームに 1 回)、
 `upres_shell` (表面の放射冷却) で調整する。`--velocity` と併用すると無効になる。描画の刻み幅はボクセルの大きさに合わせて自動で広げる。
 
 出力は shot ごとに `frame_%04d.pyv` (空でない 8^3 タイルだけを half float で保存)、`particles_%04d.bin`、`shot.json`、`stats.json` (ms/step・GPU バッファ・RAM・出力サイズ)。
 描画時間は `render_stats_<quality>.json` に残る。1 shot の出力は解像度とフレーム数により数百 MB から数 GB になる。
 
-物理は `PyroEngine` の拡張経路 (`fx.enabled=true`, `src/core/PyroFx.h`) で、既存の `pyro_basic` などが使う既定の経路は変更していない。
+物理は `PyroEngine` (`pyro_basic` などと共通)。機能の on/off は `PyroConfig` (`src/core/PyroConfig.h`)、浮力・乱流・風・旋回・揚力は `Force` (`src/core/Force.h`) で指定する。
 
 - 温度は環境温度からの超過 [K]。燃料の一次反応から発熱・煤・体積膨張 (圧力投影の発散源)・炎を同時に作り、T^4 則の放射冷却をかける。
 - 爆風は速度の直接指定に加えて、ソースの `expansion` (発散源 [1/s]) で膨張させる。

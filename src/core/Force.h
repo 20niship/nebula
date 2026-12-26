@@ -147,29 +147,29 @@ void forceApplyVelocity_gravity(inout vec3 v, vec3 forcePos, uint forceTypeFlag,
 };
 
 // ── BuoyancyForce: 温度と密度による浮力 (Boussinesq 近似) ────────────────────
-// up 方向の加速度 = alpha * (T - ambient) - beta * density。
+// up 方向の加速度 = alpha * T/(1+T/saturation) - beta * min(density, 4)。T は環境温度からの超過分。
 // 温度場と密度場を持つ Engine (PyroEngine) でのみ効き、他の Engine では何もしない
 // (force_common.glsl の forceHasThermal が false のまま)。
 struct BuoyancyForce final : public Force {
   glm::vec3 up{0.0f, 0.0f, 1.0f}; // 浮く向き (重力の逆)
-  float alpha   = 1.2f;           // 温度浮力係数
-  float beta    = 0.4f;           // 密度による重さの係数
-  float ambient = 0.0f;           // 環境温度
+  float alpha      = 0.0335f;     // g / 環境の絶対温度 [m/s^2/K]
+  float beta       = 0.3f;        // 密度 1 あたりの下向き加速度 [m/s^2]
+  float saturation = 1200.0f;     // 浮力の飽和温度 [K]
 
   ForceType type() const override { return ForceType::BUOYANCY; }
   const char* glslFunctionSuffix() const override { return "buoyancy"; }
 
-  std::vector<ForceVar> variables() const override { return {{"up", ForceVar::VEC3, 0}, {"alpha", ForceVar::FLOAT, 3}, {"beta", ForceVar::FLOAT, 4}, {"ambient", ForceVar::FLOAT, 5}}; }
+  std::vector<ForceVar> variables() const override { return {{"up", ForceVar::VEC3, 0}, {"alpha", ForceVar::FLOAT, 3}, {"beta", ForceVar::FLOAT, 4}, {"saturation", ForceVar::FLOAT, 5}}; }
   void packData(float* out) const override {
     packVec3(out, 0, up);
     packFloat(out, 3, alpha);
     packFloat(out, 4, beta);
-    packFloat(out, 5, ambient);
+    packFloat(out, 5, saturation);
   }
   std::string glslApplyVelocity() const override {
     return R"(
-void forceApplyVelocity_buoyancy(inout vec3 v, vec3 forcePos, uint forceTypeFlag, float dt, vec3 up, float alpha, float beta, float ambient) {
-    if (forceHasThermal) v += up * (dt * (alpha * (forceTemperature - ambient) - beta * forceDensity));
+void forceApplyVelocity_buoyancy(inout vec3 v, vec3 forcePos, uint forceTypeFlag, float dt, vec3 up, float alpha, float beta, float saturation) {
+    if (forceHasThermal) v += up * (dt * (alpha * forceTemperature / (1.0 + max(forceTemperature, 0.0) / saturation) - beta * min(forceDensity, 4.0)));
 }
 )";
   }

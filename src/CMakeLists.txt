@@ -18,7 +18,6 @@ add_library(nebula STATIC
     engine/FragmentSolver.cpp
     engine/FLIPEngine.cpp
     engine/PyroEngine.cpp
-    engine/PyroEngineFx.cpp
     App.cpp
 )
 

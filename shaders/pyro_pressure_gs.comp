@@ -51,7 +51,8 @@ void main() {
         const uint zs = halfN * pc.gridRes.y;
         pZp = readFloat(pc.pressureIdxA, rowBase + zs + g.x);
         pZm = readFloat(pc.pressureIdxA, rowBase - zs + g.x);
-        if (pc.colliderSDFIdx != 0u) {
+#ifdef COLLIDER
+        {
             const uint gid = pyroCellIndex(ijk);
             const uint sy = pc.gridRes.x, sz = pc.gridRes.x * pc.gridRes.y;
             if (readFloat(pc.colliderSDFIdx, gid + 1u) < 0.0) pXp = pSelf;
@@ -61,6 +62,7 @@ void main() {
             if (readFloat(pc.colliderSDFIdx, gid + sz) < 0.0) pZp = pSelf;
             if (readFloat(pc.colliderSDFIdx, gid - sz) < 0.0) pZm = pSelf;
         }
+#endif
     } else {
         pXp = PRESSURE_NEIGHBOR(ijk.x + 1, ijk.y, ijk.z, pSelf);
         pXm = PRESSURE_NEIGHBOR(ijk.x - 1, ijk.y, ijk.z, pSelf);

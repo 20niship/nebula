@@ -1,82 +1,98 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : enable
-#include "pyro_common.glsl"
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_pass_common.glsl"
 
-// Pyro エミッタ: pc.emittersIdx に並んだ EmitterGPU (CPU側で現在アクティブな
-// エミッタのみに絞り込み済み) をループし、形状内のセルへ density/temperature/fuel を
-// 加算、velocity は inflowVelocity へブレンドする。
-// A バッファ (現在値) へインプレースで読み書きする (B は使わない)。
-// dispatch: (totalCells + 255) / 256
+// Emitter 1 個を、その AABB のセルだけに適用する (A バッファへインプレース)。
+// #define: EMIT_SHAPE (EmitterShape: 0 AABB, 1 SPHERE, 2 ELLIPSE=楕円柱, 3 RING, 4 ELLIPSOID), SCALARS, EXPANSION (EMIT_EXPANSION),
+//          EMIT_SET (値の上書き), EMIT_VELOCITY, EMIT_NOISE (形の凹凸), EMIT_BREAKUP (濃度の斑)
+#ifndef EMIT_SHAPE
+#define EMIT_SHAPE 1
+#endif
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
 
-layout(local_size_x = 256) in;
+layout(push_constant) uniform PC {
+    uint velIdx, densIdx, tempIdx, fuelIdx;
+    uint expIdx, pad0, pad1, pad2;
+    uvec4 res;          // xyz: 格子
+    ivec4 offset;       // AABB の最小セル
+    uvec4 extent;       // AABB のセル数
+    vec4 centerCell;    // xyz: 中心 [m], w: cellSize
+    vec4 sizeDt;        // xyz: 寸法, w: dt
+    vec4 values;        // density, temperature, fuel, expansion
+    vec4 velRadial;     // xyz: 目標速度, w: 放射速度
+    vec4 noiseParams;   // velRate, noise, breakup, noiseScale
+    vec4 seedPad;       // x: seed
+} pc;
 
 void main() {
-    uint gid = gl_GlobalInvocationID.x;
-    uint totalCells = pc.hashCells;
-    if (gid >= totalCells) return;
-    if (pc.emitterCount == 0u) return;
+    if (any(greaterThanEqual(gl_GlobalInvocationID, pc.extent.xyz))) return;
+    ivec3 c = pc.offset.xyz + ivec3(gl_GlobalInvocationID);
+    if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(pc.res.xyz)))) return;
+    float h = pc.centerCell.w;
+    vec3 p = (vec3(c) + 0.5) * h;
+    vec3 d = p - pc.centerCell.xyz;
+    vec3 sz = max(pc.sizeDt.xyz, vec3(1e-4));
+    float seed = pc.seedPad.x;
+    float ns = max(pc.noiseParams.w, 1e-3);
 
-    ivec3 ijk = pyroCellCoord(gid);
-    vec3  xi  = (vec3(ijk) + 0.5) * pc.cellSize + pc.worldMin;
+    // 正規化距離 dn (1 が表面)
+#if EMIT_SHAPE == 0
+    float dn = max(max(abs(d.x) / sz.x, abs(d.y) / sz.y), abs(d.z) / sz.z);
+#elif EMIT_SHAPE == 1
+    float dn = length(d) / sz.x;
+#elif EMIT_SHAPE == 2
+    float dn = max(length(d.xy / sz.xy), abs(d.z) / sz.z);
+#elif EMIT_SHAPE == 3
+    float dn = length(vec2((length(d.xy) - sz.x) / sz.y, d.z / sz.z));
+#else
+    float dn = length(d / sz);
+#endif
+#ifdef EMIT_NOISE
+    dn *= 1.0 + pc.noiseParams.y * 2.0 * (pyroFbm(p / ns + seed) - 0.5);
+#endif
+    float w = 1.0 - smoothstep(0.7, 1.15, dn);
+    if (w <= 0.0) return;
+    float wv = w;
+#ifdef EMIT_BREAKUP
+    wv *= mix(1.0, smoothstep(0.3, 0.7, pyroFbm(p / (ns * 0.55) + seed * 1.7 + 19.0)) * 1.6, pc.noiseParams.z);
+#endif
 
-    float densityAdd     = 0.0;
-    float temperatureAdd = 0.0;
-    float fuelAdd        = 0.0;
-    vec3  inflowBlend    = vec3(0.0);
-    float inflowWeight   = 0.0;
-
-    // MoltenVK: buffers[] は main() でのみ展開可能なためループも main() 直下に置く
-    for (uint si = 0u; si < pc.emitterCount; si++) {
-        uint  base  = si * 16u;
-        uint  shape = readUint(pc.emittersIdx, base);
-        vec3  c     = vec3(readFloat(pc.emittersIdx, base + 1u),
-                            readFloat(pc.emittersIdx, base + 2u),
-                            readFloat(pc.emittersIdx, base + 3u));
-        vec3  sz    = vec3(readFloat(pc.emittersIdx, base + 4u),
-                            readFloat(pc.emittersIdx, base + 5u),
-                            readFloat(pc.emittersIdx, base + 6u));
-        float dRate = readFloat(pc.emittersIdx, base + 7u);
-        vec3  iv    = vec3(readFloat(pc.emittersIdx, base + 8u),
-                            readFloat(pc.emittersIdx, base + 9u),
-                            readFloat(pc.emittersIdx, base + 10u));
-        float tRate = readFloat(pc.emittersIdx, base + 11u);
-        float fRate = readFloat(pc.emittersIdx, base + 12u);
-
-        vec3  d = xi - c;
-        bool  inside;
-        if (shape == EMITTER_SHAPE_SPHERE) {
-            inside = dot(d, d) <= sz.x * sz.x;
-        } else if (shape == EMITTER_SHAPE_ELLIPSE) {
-            float e = (d.x * d.x) / (sz.x * sz.x) + (d.y * d.y) / (sz.y * sz.y); // XY 平面の楕円 × Z 半高さ
-            inside = (e <= 1.0) && (abs(d.z) <= sz.z);
-        } else if (shape == 3u) { // RING: sz = (大半径, 管の半径, 半高)
-            vec2 q = vec2((length(d.xy) - sz.x) / sz.y, d.z / sz.z);
-            inside = dot(q, q) <= 1.0;
-        } else if (shape == 4u) { // ELLIPSOID
-            vec3 q = d / sz;
-            inside = dot(q, q) <= 1.0;
-        } else {
-            // EMITTER_SHAPE_AABB
-            inside = abs(d.x) <= sz.x && abs(d.y) <= sz.y && abs(d.z) <= sz.z;
-        }
-
-        if (inside) {
-            densityAdd     += dRate * pc.dt;
-            temperatureAdd += tRate * pc.dt;
-            fuelAdd        += fRate * pc.dt;
-            inflowBlend    += iv;
-            inflowWeight   += 1.0;
-        }
-    }
-
-    if (inflowWeight > 0.0) {
-        if (CHANNEL_ON(CH_DENSITY))     writeFloat(pc.densityIdxA,     gid, readFloat(pc.densityIdxA,     gid) + densityAdd);
-        if (CHANNEL_ON(CH_TEMPERATURE)) writeFloat(pc.temperatureIdxA, gid, readFloat(pc.temperatureIdxA, gid) + temperatureAdd);
-        if (CHANNEL_ON(CH_FUEL))        writeFloat(pc.fuelIdxA,        gid, readFloat(pc.fuelIdxA,        gid) + fuelAdd);
-
-        vec3  vTarget = inflowBlend / inflowWeight;
-        vec3  v       = readVec4(pc.velIdxA, gid).xyz;
-        float blend   = clamp(pc.dt * 5.0, 0.0, 1.0);
-        writeVec4(pc.velIdxA, gid, vec4(mix(v, vTarget, blend), 0.0));
-    }
+    uint id = CELL(c, pc.res.xyz);
+    float dt = pc.sizeDt.w;
+#ifdef SCALARS
+    float dens = readFloat(pc.densIdx, id), temp = readFloat(pc.tempIdx, id), fuel = readFloat(pc.fuelIdx, id);
+#ifdef EMIT_SET
+    dens = max(dens, pc.values.x * wv);
+    temp = max(temp, pc.values.y * w * (0.75 + 0.25 * wv));
+    fuel = max(fuel, pc.values.z * wv);
+#else
+    dens += pc.values.x * wv * dt;
+    temp = max(temp, min(temp + pc.values.y * wv * dt * 8.0, pc.values.y * w)); // 温度は目標値へ
+    fuel += pc.values.z * wv * dt;
+#endif
+    writeFloat(pc.densIdx, id, dens);
+    writeFloat(pc.tempIdx, id, temp);
+    writeFloat(pc.fuelIdx, id, fuel);
+#endif
+#ifdef EMIT_EXPANSION
+    writeFloat(pc.expIdx, id, readFloat(pc.expIdx, id) + pc.values.w * w);
+#endif
+#ifdef EMIT_VELOCITY
+#if EMIT_SHAPE == 3
+    vec3 dir = vec3(d.x, d.y, 0.0);
+#else
+    vec3 dir = d;
+#endif
+    float l = length(dir);
+    dir = l > 1e-4 ? dir / l : vec3(0, 0, 1);
+    vec3 target = pc.velRadial.xyz + dir * pc.velRadial.w * (0.6 + 0.8 * pyroFbm(p / ns + seed + 41.0));
+#ifdef EMIT_SET
+    float a = clamp(w, 0.0, 1.0);
+#else
+    float a = 1.0 - exp(-pc.noiseParams.x * w * dt);
+#endif
+    vec3 v = readVec4(pc.velIdx, id).xyz;
+    writeVec4(pc.velIdx, id, vec4(mix(v, target, a), 0.0));
+#endif
 }

@@ -1,32 +1,32 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
 #include "pyro_common.glsl"
 #include "force_common.glsl"
 #include "force_noise.glsl"
 
-// 浮力・風・乱流などはすべて Force システム (src/core/Force.h) で加える。このシェーダーは
-// 速度の向きを仮定しない。浮力は BuoyancyForce (PyroEngine が既定で登録) が
-// ここで設定する温度・密度を使って計算する。A バッファへインプレースで適用する。
-// 渦度閉じ込めは pyro_curl.comp / pyro_vorticity_force.comp で別途行う。
-// dispatch: (totalCells + 255) / 256
+// 浮力・風・乱流・旋回などはすべて Force システム (src/core/Force.h) で加える。このシェーダーは
+// 速度の向きを仮定しない。続けて渦度閉じ込め (VORTICITY、curl は pyro_curl.comp) と速度の上限 (MAX_SPEED)。
+// A バッファへインプレースで適用する。dispatch: (totalCells + 255) / 256
 
 layout(local_size_x = 256) in;
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    uint totalCells = pc.hashCells;
-    if (gid >= totalCells) return;
+    if (gid >= pc.cells) return;
 
     vec4 v = readVec4(pc.velIdxA, gid);
-    if (CHANNEL_ON(CH_TEMPERATURE) && CHANNEL_ON(CH_DENSITY)) {  // 浮力は温度と密度の両方が有効なときだけ
-        forceHasThermal  = true;
-        forceTemperature = readFloat(pc.temperatureIdxA, gid);
-        forceDensity     = readFloat(pc.densityIdxA, gid);
-    }
+#ifdef SCALARS
+    forceHasThermal  = true;
+    forceTemperature = readFloat(pc.temperatureIdxA, gid);
+    forceDensity     = readFloat(pc.densityIdxA, gid);
+    forceActivity    = clamp(forceDensity * 2.0 + forceTemperature / 400.0 + readFloat(pc.flameIdx, gid), 0.0, 1.0); // 煙・炎のある度合い
+#endif
+    forceNoiseBuf = pc.noiseIdx;
 
     ivec3 ijk = pyroCellCoord(gid);
     vec3 forcePos = (vec3(ijk) + 0.5) * pc.cellSize + pc.worldMin;
-    uint forceTypeFlag = 0u; // Pyroグリッドセルにtypeflagはないため常時全Force適用
+    uint forceTypeFlag = 0u; // Pyroグリッドセルにtypeflagはないため常時全Force適用 (FORCE_NO_AFFECT_MASK)
 
     // FORCE_AUTOGEN_BEGIN
     // Engine::addForce/removeForce/setForces() 実行時に ForceShaderCompiler が
@@ -37,5 +37,27 @@ void main() {
     // FORCE_AUTOGEN_POST マーカー(位置制約)はここには存在しない。
     // FORCE_AUTOGEN_END
 
-    writeVec4(pc.velIdxA, gid, v);
+#ifdef VORTICITY
+    // 渦度閉じ込め。移流の散逸が小さい MacCormack では無制限だとエネルギーを注入し続けて発散するので、
+    // (場があれば) 煙・炎のある所にだけ作用させ、加速度に上限を設ける。
+    if (forceActivity > 0.01 && all(greaterThan(ijk, ivec3(0))) && all(lessThan(ijk, ivec3(pc.gridRes) - 1))) {
+        uint sy = pc.gridRes.x, sz = pc.gridRes.x * pc.gridRes.y;
+        vec3 g = vec3(length(readVec4(pc.curlIdx, gid + 1u).xyz) - length(readVec4(pc.curlIdx, gid - 1u).xyz),
+                      length(readVec4(pc.curlIdx, gid + sy).xyz) - length(readVec4(pc.curlIdx, gid - sy).xyz),
+                      length(readVec4(pc.curlIdx, gid + sz).xyz) - length(readVec4(pc.curlIdx, gid - sz).xyz));
+        float l = length(g);
+        if (l > 1e-6) {
+            vec3 f = pc.vorticityEps * pc.cellSize * cross(g / l, readVec4(pc.curlIdx, gid).xyz) * forceActivity;
+            float fl = length(f);
+            if (fl > pc.confinementMax) f *= pc.confinementMax / fl;
+            v.xyz += f * pc.dt;
+        }
+    }
+#endif
+#ifdef MAX_SPEED
+    float speed = length(v.xyz);
+    if (speed > pc.maxSpeed) v.xyz *= pc.maxSpeed / speed;
+#endif
+
+    writeVec4(pc.velIdxA, gid, vec4(v.xyz, 0.0));
 }

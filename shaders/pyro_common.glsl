@@ -4,67 +4,38 @@
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 
-// ── PyroSimPC Push Constants (248 bytes) ───────────────────────────────────
-// issue #46フォローアップ: 直方体ドメイン対応。worldMin/worldMax を vec3 化し、各軸独立の
-// gridRes(uvec3) を追加した。旧 gridRes(スカラー、Morton dispatch用の立方体解像度) は
-// hashCells に改名 (mpm_common.glsl と同一の命名・用法。値は cubeRes^3)。
+// ── PyroSimPC Push Constants (src/core/PyroSimPC.h と同じ並び) ──
+// 機能の有無は #define で決める: SCALARS (密度・温度・燃料・炎), COLLIDER (障害物 SDF), MOVING_COLLIDER (剛体), EXPANSION (発散源)
 layout(push_constant) uniform PC {
-    uint  velIdxA;         // 0   vec4×CELLS (xyz=速度)
-    uint  velIdxB;         // 4
-    uint  densityIdxA;     // 8   float×CELLS
-    uint  densityIdxB;     // 12
-    uint  temperatureIdxA; // 16  float×CELLS
-    uint  temperatureIdxB; // 20
-    uint  fuelIdxA;        // 24  float×CELLS
-    uint  fuelIdxB;        // 28
-    uint  flameIdx;        // 32  float×CELLS
-    uint  pressureIdxA;    // 36  float×2·ny·nz·ceil(nx/2) (色優先レイアウト pyroRBIndex。Red-Black Gauss-Seidel、in-place更新)
-    uint  gsColor;         // 40  Red-Black反復の色 (0=red/1=black、旧pressureIdxBを転用)
-    uint  divergenceIdx;   // 44  float×2·ny·nz·ceil(nx/2) (色優先レイアウト pyroRBIndex)
-    uint  colliderSDFIdx;  // 48  float×CELLS (線形 SDF, 0=無効)
-    uint  emittersIdx;     // 52  EmitterGPU×emitterCount (0=無効)
-    uint  hashCells;       // 56  dispatch 用の総セル数 (= nx*ny*nz)
-    uint  emitterCount;    // 60
+    uint  velIdxA, velIdxB, densityIdxA, densityIdxB;                 // 0
+    uint  temperatureIdxA, temperatureIdxB, fuelIdxA, fuelIdxB;       // 16
+    uint  flameIdx;                                                   // 32
+    uint  pressureIdxA;    // 36  float×2·ny·nz·ceil(nx/2) (色優先レイアウト pyroRBIndex)
+    uint  gsColor;         // 40  Red-Black反復の色 (0=red/1=black)
+    uint  divergenceIdx;   // 44  float×2·ny·nz·ceil(nx/2)
+    uint  colliderSDFIdx;  // 48  float×CELLS (線形 SDF)
+    uint  expIdx;          // 52  float×CELLS 発散源
+    uint  noiseIdx;        // 56  curl noise
+    uint  cells;           // 60  = nx*ny*nz
     uvec3 gridRes;         // 64  各軸の実セル数 (nx,ny,nz)
     float dt;              // 76
     vec3  worldMin;        // 80  ドメイン下限座標 [m]
     float cellSize;        // 92
-    vec3  worldMax;        // 96  ドメイン上限座標 [m]
-    float buoyancyAlpha;   // 108
-    float buoyancyBeta;    // 112
-    float ambientTemp;     // 116
-    float vorticityEps;    // 120
-    float densityDissipation; // 124
-    float tempDissipation;    // 128
-    float ignitionTemp;       // 132
-    float burnRate;           // 136
-    float heatRelease;        // 140
-    float smokeYieldPerFuel;  // 144
-    float flameBrightness;    // 148
-    uint  curlIdx;            // 152 vec4×CELLS 渦度スクラッチ
-    uint  forceBufIdx;        // 156 Force配列(ForceGPU×forceCount)のbindless index (issue #30)
-    uint  forceCount;         // 160 有効なForce数
-    uint  openBoundaryMask;   // 164 開境界ビット (bit0..5 = -x,+x,-y,+y,-z,+z)。領域外の圧力を 0 とする
-    float bodyPosX;           // 168 移動コライダー: 剛体原点の世界座標 (角速度の回転中心)
-    float bodyPosY;           // 172
-    float bodyPosZ;           // 176
-    float bodyQuatX;          // 180 剛体ローカル -> 世界 の回転 (x,y,z,w)
-    float bodyQuatY;          // 184
-    float bodyQuatZ;          // 188
-    float bodyQuatW;          // 192
-    float bodyLinVelX;        // 196 線速度 (世界座標系)
-    float bodyLinVelY;        // 200
-    float bodyLinVelZ;        // 204
-    float bodyAngVelX;        // 208 角速度 (世界座標系, 原点まわり)
-    float bodyAngVelY;        // 212
-    float bodyAngVelZ;        // 216
-    uint  rotSdfIdx;          // 220 ローカル SDF (線形, x 最速)。0=無効
-    uint  rotResPacked;       // 224 節点数 (x | y<<10 | z<<20)
-    float rotCell;            // 228 節点間隔
-    float rotMinX;            // 232 ローカル SDF 原点 (剛体ローカル座標)
-    float rotMinY;            // 236
-    float rotMinZ;            // 240
-    uint  channelMask;        // 244 有効チャンネル (bit0 密度, bit1 温度, bit2 燃料, bit3 炎, bit4 渦度スクラッチ)。無効なバッファは 1 要素のダミー
+    uint  curlIdx;         // 96  vec4×CELLS 渦度
+    uint  forceBufIdx;     // 100 ForceGPU の bindless index
+    uint  forceCount;      // 104
+    uint  openBoundaryMask;// 108 開境界ビット (bit0..5 = -x,+x,-y,+y,-z,+z)。領域外の圧力を 0 とする
+    float vorticityEps;    // 112
+    float confinementMax;  // 116
+    float maxSpeed;        // 120
+    float bodyPosX, bodyPosY, bodyPosZ;                               // 124 移動コライダー: 剛体原点
+    float bodyQuatX, bodyQuatY, bodyQuatZ, bodyQuatW;                 // 136 剛体ローカル -> 世界
+    float bodyLinVelX, bodyLinVelY, bodyLinVelZ;                      // 152
+    float bodyAngVelX, bodyAngVelY, bodyAngVelZ;                      // 164
+    uint  rotSdfIdx;       // 176 ローカル SDF (線形, x 最速)
+    uint  rotResPacked;    // 180 節点数 (x | y<<10 | z<<20)
+    float rotCell;         // 184 節点間隔
+    float rotMinX, rotMinY, rotMinZ;                                  // 188 ローカル SDF 原点
 } pc;
 
 // ── Buffer read/write マクロ (MoltenVK: buffers[] は main() でのみ展開) ────
@@ -85,11 +56,6 @@ layout(push_constant) uniform PC {
 #define writeUint(bufIdx, i, v)  buffers[(bufIdx)].data[(i)] = (v)
 #define readFloat(bufIdx, i)     uintBitsToFloat(buffers[(bufIdx)].data[(i)])
 #define writeFloat(bufIdx, i, v) buffers[(bufIdx)].data[(i)] = floatBitsToUint(v)
-
-// ── Emitter 形状定数 (Emitter.h の EmitterShape と一致) ────────────────────
-#define EMITTER_SHAPE_AABB    0u
-#define EMITTER_SHAPE_SPHERE  1u
-#define EMITTER_SHAPE_ELLIPSE 2u
 
 // ── セル添字: 線形 (x 最速) = x + nx*(y + ny*z)。Morton の穴 (確保セル>実セル) を無くすため線形配置 ──
 uint pyroCellIndex(ivec3 c) {
@@ -129,14 +95,12 @@ uint pyroRBIndex(ivec3 c) {
 #define SAMPLE_VEC3_CLAMPED(bufIdx, ix_, iy_, iz_) \
     readVec4((bufIdx), pyroCellIndex(CLAMP_CELL((ix_), (iy_), (iz_)))).xyz
 
-// セル (ix,iy,iz) (クランプ後) が障害物内部 (SDF<0) かどうか。SDF 未設定なら常に false。
-#define CELL_IS_SOLID(ix_, iy_, iz_) ( pc.colliderSDFIdx != 0u && \
-    readFloat(pc.colliderSDFIdx, pyroCellIndex(CLAMP_CELL((ix_), (iy_), (iz_)))) < 0.0 )
-
-#define CH_DENSITY 1u
-#define CH_TEMPERATURE 2u
-#define CH_FUEL 4u
-#define CHANNEL_ON(bit_) ((pc.channelMask & (bit_)) != 0u)
+// セル (ix,iy,iz) (クランプ後) が障害物内部 (SDF<0) かどうか
+#ifdef COLLIDER
+#define CELL_IS_SOLID(ix_, iy_, iz_) ( readFloat(pc.colliderSDFIdx, pyroCellIndex(CLAMP_CELL((ix_), (iy_), (iz_)))) < 0.0 )
+#else
+#define CELL_IS_SOLID(ix_, iy_, iz_) false
+#endif
 
 // 移動コライダー (剛体) の状態
 vec3 pyroBodyPos()    { return vec3(pc.bodyPosX, pc.bodyPosY, pc.bodyPosZ); }
@@ -149,13 +113,17 @@ vec3 pyroQuatRotate(vec4 q, vec3 v) {
     return v + q.w * t + cross(q.xyz, t);
 }
 // 移動コライダー表面 (点 p) の速度 v = linVel + angVel x (p - pos)。地面 (最下段の固体行) は静止。移動コライダーが無ければ 0。
+// 固体隣接セル (クランプ後) の壁面速度。移動コライダーがなければ自セル速度 (Neumann/ミラー近似)。
+#ifdef MOVING_COLLIDER
 vec3 pyroSolidVel(vec3 p) {
-    if (pc.rotSdfIdx == 0u || p.z < 1.5 * pc.cellSize) return vec3(0.0);
+    if (p.z < 1.5 * pc.cellSize) return vec3(0.0);
     return pyroBodyLinVel() + cross(pyroBodyAngVel(), p - pyroBodyPos());
 }
-// 固体隣接セル (クランプ後) の壁面速度。移動コライダーがあれば壁面速度、なければ自セル速度 (従来の Neumann/ミラー近似)。
-#define SOLID_NBR_VEL(ix_, iy_, iz_, vSelf_) ( pc.rotSdfIdx != 0u ? \
-    pyroSolidVel((vec3(CLAMP_CELL((ix_), (iy_), (iz_))) + 0.5) * pc.cellSize + pc.worldMin) : (vSelf_) )
+#define SOLID_NBR_VEL(ix_, iy_, iz_, vSelf_) pyroSolidVel((vec3(CLAMP_CELL((ix_), (iy_), (iz_))) + 0.5) * pc.cellSize + pc.worldMin)
+#else
+vec3 pyroSolidVel(vec3 p) { return vec3(0.0); }
+#define SOLID_NBR_VEL(ix_, iy_, iz_, vSelf_) (vSelf_)
+#endif
 
 // 圧力ステンシルの隣接セル値。開境界の外側は 0、障害物は自セル圧力 (Neumann)、それ以外はクランプ参照。
 #define PRESSURE_OPEN_OUT(ix_, iy_, iz_, m_) ( \

@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "pyro_common.glsl"
 
+// 発散源 (EXPANSION) は Emitter と燃焼が expIdx に書いたものをここで足して 0 に戻す。
+
 // Stable Fluids (Stam) 流儀の速度発散計算。
 // div = -0.5*h * ( (vx(i+1)-vx(i-1)) + (vy(j+1)-vy(j-1)) + (vz(k+1)-vz(k-1)) )
 // 障害物内部 (SDF<0) の近傍セルは自セルの速度で代用する (Neumann/ミラー境界近似)。移動コライダー (pc.rotSdfIdx != 0) なら壁面速度 linVel + angVel×(p-pos) を使う。
@@ -12,10 +14,15 @@ layout(local_size_x = 256) in;
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    uint totalCells = pc.hashCells;
+    uint totalCells = pc.cells;
     if (gid >= totalCells) return;
 
     ivec3 ijk = pyroCellCoord(gid);
+
+#ifdef EXPANSION
+    float source = readFloat(pc.expIdx, gid);
+    writeFloat(pc.expIdx, gid, 0.0);
+#endif
 
     if (CELL_IS_SOLID(ijk.x, ijk.y, ijk.z)) {
         writeFloat(pc.divergenceIdx, pyroRBIndex(ijk), 0.0);
@@ -33,5 +40,8 @@ void main() {
 
     float h   = pc.cellSize;
     float div = -0.5 * h * ((vXp.x - vXm.x) + (vYp.y - vYm.y) + (vZp.z - vZm.z));
+#ifdef EXPANSION
+    div += h * h * source;
+#endif
     writeFloat(pc.divergenceIdx, pyroRBIndex(ijk), div);
 }

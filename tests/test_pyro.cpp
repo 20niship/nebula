@@ -732,3 +732,45 @@ TEST_CASE("Pyro - buffer-changing flags cannot change after init") {
   engine.cleanup();
   ctx.cleanup();
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MacCormack 移流が障害物の壁面で速度を増やし続けないこと
+// ═══════════════════════════════════════════════════════════════════════════
+TEST_CASE("Pyro GPU - MacCormack stays bounded when a blast hits a collider") {
+  HeadlessCtx ctx;
+  ctx.init();
+
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(10.0f);
+  engine.cellSize   = 10.0f / 64.0f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+
+  // 脚などの細い部分がある低ポリの牛 (examples/pyro_cow_blast と同じ配置)
+  const auto cow = loadBinarySTL(std::string(ASSET_DIR) + "/cow_obstacle.stl");
+  engine.setColliderSDF(buildMeshSDF(cow, engine.gridRes(), engine.totalCells(), engine.cellSize, false));
+
+  auto blast            = std::make_shared<AABBEmitter>();
+  blast->center         = {0.8f, 5.0f, 2.0f};
+  blast->size           = {1.0f, 3.0f, 3.0f};
+  blast->inflowVelocity = {18.0f, 0.0f, 0.0f};
+  blast->velRate        = 20.0f;
+  blast->densityRate    = 60.0f;
+  blast->step_count     = 6;
+  engine.addEmitter(blast);
+
+  for(int i = 0; i < 180; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, 1.0f / 60.0f);
+    ctx.submitCmd(cmd);
+  }
+
+  std::vector<glm::vec4> vel(engine.totalCells());
+  ctx.readBuffer(engine.getVelocityBuffer(), 0, vel.data(), vel.size() * sizeof(glm::vec4));
+  float maxSpeed = 0.0f;
+  for(const auto& v : vel) maxSpeed = std::max(maxSpeed, glm::length(glm::vec3(v)));
+  INFO("max speed " << maxSpeed);
+  CHECK(maxSpeed < 36.0f); // 入力した初速の 2 倍を超えない
+
+  engine.cleanup();
+  ctx.cleanup();
+}

@@ -64,7 +64,8 @@ struct CombustPC {
 };
 struct AdvectPC {
   uint32_t velA, velB, velC, densA, densB, densC, tempA, tempB, tempC, fuelA, fuelB, fuelC, cells;
-  float dt, cellSize, pad;
+  float dt, cellSize;
+  uint32_t sdfIdx;
   glm::uvec4 res;
 };
 struct PostPC {
@@ -598,13 +599,12 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
   if(hasCollider_) dispatchGrid(cmd, pipeline("pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
 
   // ⑤ 移流 (A→B)。MacCormack は補正結果を作業用 C に書いて B と入れ替える
-  const ShaderDefines scalars = with({}, "SCALARS", locked_.scalars);
   dispatchGrid(cmd, pipeline("pyro_advect.comp", with(solid, "SCALARS", locked_.scalars)), pc, "advect");
   const int next = 1 - cur_;
   if(locked_.macCormack) {
     AdvectPC p{pc.velIdxA, pc.velIdxB, velC_, pc.densityIdxA, pc.densityIdxB, densityC_, pc.temperatureIdxA, pc.temperatureIdxB, temperatureC_,
-               pc.fuelIdxA, pc.fuelIdxB, fuelC_, pc.cells, dt, cellSize, 0.0f, glm::uvec4(pc.gridRes, 0u)};
-    dispatch(cmd, pipeline("pyro_maccormack.comp", scalars), &p, sizeof(p), {nGroups(), 1u, 1u}, "maccormack");
+               pc.fuelIdxA, pc.fuelIdxB, fuelC_, pc.cells, dt, cellSize, pc.colliderSDFIdx, glm::uvec4(pc.gridRes, 0u)};
+    dispatch(cmd, pipeline("pyro_maccormack.comp", with(solid, "SCALARS", locked_.scalars)), &p, sizeof(p), {nGroups(), 1u, 1u}, "maccormack");
     std::swap(velIdx_[next], velC_), std::swap(velName_[next], velCName_);
     std::swap(densityIdx_[next], densityC_), std::swap(densityName_[next], densityCName_);
     std::swap(temperatureIdx_[next], temperatureC_), std::swap(temperatureName_[next], temperatureCName_);

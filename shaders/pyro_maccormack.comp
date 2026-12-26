@@ -5,6 +5,7 @@
 
 // MacCormack 補正。A = 移流前、B = セミラグランジュ結果 (pyro_advect.comp)、C = 出力。
 // C = B + (A - backward(B)) / 2 を、逆追跡点を囲む A の 8 点の min/max に制限する (はみ出したら B)。
+// COLLIDER: 参照する点が固体にかかるセルは補正しない (固体内の値が誤差に混ざり、壁面で速度が増え続けるため)。
 layout(local_size_x = 256) in;
 
 layout(push_constant) uniform PC {
@@ -12,7 +13,8 @@ layout(push_constant) uniform PC {
     uint densB, densC, tempA, tempB;
     uint tempC, fuelA, fuelB, fuelC;
     uint cells;
-    float dt, cellSize, pad;
+    float dt, cellSize;
+    uint sdfIdx;
     uvec4 res;
 } pc;
 
@@ -54,6 +56,11 @@ void main() {
     bool ok = all(greaterThanEqual(gb, vec3(0.0))) && all(lessThanEqual(gb, vec3(pc.res.xyz) - 1.0)) &&
               all(greaterThanEqual(gfw, vec3(0.0))) && all(lessThanEqual(gfw, vec3(pc.res.xyz) - 1.0));
     Tri tb = tri(gb), tf = tri(gfw);
+#ifdef COLLIDER
+    bool wall = readFloat(pc.sdfIdx, id) < pc.cellSize;
+    for (int k = 0; k < 8; k++) wall = wall || readFloat(pc.sdfIdx, tb.i[k]) < 0.0 || readFloat(pc.sdfIdx, tf.i[k]) < 0.0;
+    ok = ok && !wall;
+#endif
 
     // 速度
     {

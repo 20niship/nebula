@@ -58,16 +58,12 @@ int main(int argc, char* argv[]) {
     engine.enableGpuProfiling(ctx.physicalDevice);
 #endif
 
-    engine.numSubsteps      = args.substeps;
-    engine.numPressureIters = args.pressure_iters;
-    engine.pc_.vorticityEps = args.vorticity_eps;
-    // 爆風は運動量が主体で熱源ではないため浮力はごく弱めに (吹き飛ばされた後にわずかに立ち上る程度)
-    engine.pc_.buoyancyAlpha = 0.3f;
-    engine.pc_.buoyancyBeta  = 0.0f;
-    engine.pc_.ambientTemp   = 0.0f;
-    // 乱流構造が長く見えるよう減衰を抑える (fire/fuelは使わない)
-    engine.pc_.densityDissipation = 0.01f;
-    engine.pc_.tempDissipation    = 0.2f;
+    engine.config.substeps      = args.substeps;
+    engine.config.pressureIters = args.pressure_iters;
+    engine.config.vorticityEps  = args.vorticity_eps;
+    // 爆風は運動量が主体で熱源も燃料も使わない。乱流構造が長く見えるよう減衰を抑える
+    engine.config.combustion = false;
+    engine.config.densDiss   = 0.01f;
 
     const glm::vec3 W = engine.domainSize;
 
@@ -78,15 +74,14 @@ int main(int argc, char* argv[]) {
     engine.setColliderSDF(buildMeshSDF(cowTris, engine.gridRes(), engine.totalCells(), engine.cellSize));
 
     // ── 超高密度・高速の爆風バースト (-X 側から牛へ向けて) ──────────────────
-    // AABBEmitter::size は全辺長 (pack() が内部で半分にする) のため、旧
+    // AABBEmitter::size は全辺長 (extent() は半分を返す) のため、旧
     // PyroSource(AABB) の半辺長 (W*0.05, W*0.15, W*0.15) を2倍して指定する。
     auto blast             = std::make_shared<AABBEmitter>();
     blast->center          = {W.x * 0.08f, W.y * 0.5f, W.z * 0.20f};
     blast->size            = glm::vec3(W.x * 0.10f, W.y * 0.30f, W.z * 0.30f);
     blast->inflowVelocity  = {args.blast_speed, 0.0f, 0.0f};
     blast->densityRate     = args.blast_density;
-    blast->temperatureRate = 0.0f;              // fire なし
-    blast->fuelRate        = 0.0f;              // fire なし
+    blast->velRate         = 20.0f;
     blast->step_count      = args.blast_frames; // 短時間バーストのみ
     engine.addEmitter(blast);
 

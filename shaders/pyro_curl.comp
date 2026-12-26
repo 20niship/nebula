@@ -10,9 +10,8 @@ layout(local_size_x = 256) in;
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    uint totalCells = pc.hashCells;
+    uint totalCells = pc.cells;
     if (gid >= totalCells) return;
-    if (pc.curlIdx == 0u) return;
 
     ivec3 ijk = pyroCellCoord(gid);
     float invH2 = 0.5 / pc.cellSize;

@@ -11,6 +11,8 @@
 bool  forceHasThermal  = false;
 float forceTemperature = 0.0;
 float forceDensity     = 0.0;
+float forceActivity    = 1.0; // 煙・炎のある度合い (SmokeTurbulenceForce が参照)
+uint  forceNoiseBuf    = 0u;  // curl noise (NN^3 の vec4) の bindless index。0 なら無し
 
 // ForceGPU (32 bytes = 8 words, src/core/Force.h と同一レイアウト) の読み取り
 // マクロ。base = fi * 8u (fi = 配列内インデックス)。
@@ -26,5 +28,16 @@ float forceDensity     = 0.0;
 #define FORCE_DATA_VEC3(bufIdx, base, o)  vec3(FORCE_DATA_FLOAT(bufIdx, base, o), \
                                                 FORCE_DATA_FLOAT(bufIdx, base, (o) + 1u), \
                                                 FORCE_DATA_FLOAT(bufIdx, base, (o) + 2u))
+
+// ForceVar::DIR / HALF2 の展開
+#define FORCE_DATA_DIR(bufIdx, base, o)   forceOctDecode(unpackSnorm2x16(FORCE_DATA_UINT(bufIdx, base, o)))
+#define FORCE_DATA_HALF2(bufIdx, base, o) unpackHalf2x16(FORCE_DATA_UINT(bufIdx, base, o))
+vec3 forceOctDecode(vec2 e) {
+    vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    float t = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+}
 
 #endif // FORCE_COMMON_GLSL

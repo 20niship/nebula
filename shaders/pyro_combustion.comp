@@ -1,40 +1,60 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : enable
-#include "pyro_common.glsl"
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_pass_common.glsl"
 
-// 燃焼反応: fuel>0 かつ temperature>ignitionTemp のセルで燃料を消費し、
-// 温度上昇・密度生成 (煙)・発光 (flame, 可視化用メタデータ) を行う。
-// A バッファへインプレースで適用する。
-// dispatch: (totalCells + 255) / 256
-
+// 燃料の一次反応。発熱・煤・体積膨張 (発散源)・炎 (発光) を同じ燃焼量から作るので互いに整合する。
+// #define: COMBUST_MIXING (混合律速), EXPANSION (体積膨張を発散源へ)
 layout(local_size_x = 256) in;
 
-// flame (発光) の減衰速度 [1/s]。燃焼が続く限り毎フレーム再供給されるため
-// PyroSimPC には持たせず、可視化用パラメータとしてここに固定する。
-#define FLAME_DECAY_RATE 8.0
+layout(push_constant) uniform PC {
+    uint densIdx, tempIdx, fuelIdx, flameIdx;
+    uint expIdx, cells;
+    float dt, burnRate;
+    float ignitionK, heatK, maxTempK, sootYield;
+    float expansion, flameGain, flameDecay, mixing;
+    uvec4 res; // xyz: 格子 (mixing > 0 のとき近傍の燃料を読む)
+} pc;
 
 void main() {
-    uint gid = gl_GlobalInvocationID.x;
-    uint totalCells = pc.hashCells;
-    if (gid >= totalCells) return;
-
-    float fuel  = readFloat(pc.fuelIdxA, gid);
-    float temp  = readFloat(pc.temperatureIdxA, gid);
-    float flame = readFloat(pc.flameIdx, gid) * exp(-FLAME_DECAY_RATE * pc.dt);
-
-    if (fuel > 0.0 && temp > pc.ignitionTemp) {
-        float burn = min(fuel, pc.burnRate * pc.dt);
-        fuel -= burn;
-        temp += burn * pc.heatRelease;
-        flame += burn * pc.flameBrightness;
-
-        float dens = readFloat(pc.densityIdxA, gid);
-        dens += burn * pc.smokeYieldPerFuel;
-
-        writeFloat(pc.fuelIdxA,        gid, fuel);
-        writeFloat(pc.temperatureIdxA, gid, temp);
-        writeFloat(pc.densityIdxA,     gid, dens);
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.cells) return;
+    float flame = readFloat(pc.flameIdx, id) * exp(-pc.flameDecay * pc.dt);
+    float fuel = readFloat(pc.fuelIdx, id);
+    if (fuel > 1e-5) {
+        float temp = readFloat(pc.tempIdx, id);
+        float gate = smoothstep(pc.ignitionK * 0.8, pc.ignitionK * 1.2, temp);
+        if (gate > 0.0) {
+            float rate = pc.burnRate * gate;
+#ifdef COMBUST_MIXING
+            {
+                // 非予混合燃焼の簡易モデル: 反応は燃料と空気が混ざる界面 (燃料の勾配が大きい所) で進み、
+                // 燃料過多の塊の内部は酸素が足りず燃え残る (スカラー散逸率に比例する flamelet 近似)。
+                // 炎が薄い面と舌状の筋になり、塊ごと光らなくなる。
+                // 2 セル離れた 6 近傍の中心差分を、近傍の最大値で正規化する。自セルの値を使うと
+                // 「燃料の少ないセルほど速く燃える」正帰還で格子スケールの斑点が出るので使わない。
+                ivec3 c = ivec3(id % pc.res.x, (id / pc.res.x) % pc.res.y, id / (pc.res.x * pc.res.y));
+                uvec3 res = pc.res.xyz;
+                uvec3 lo = uvec3(max(c - 2, ivec3(0))), hi = min(uvec3(c + 2), res - 1u), u = uvec3(c);
+                float xm = readFloat(pc.fuelIdx, CELL(uvec3(lo.x, u.y, u.z), res)), xp = readFloat(pc.fuelIdx, CELL(uvec3(hi.x, u.y, u.z), res));
+                float ym = readFloat(pc.fuelIdx, CELL(uvec3(u.x, lo.y, u.z), res)), yp = readFloat(pc.fuelIdx, CELL(uvec3(u.x, hi.y, u.z), res));
+                float zm = readFloat(pc.fuelIdx, CELL(uvec3(u.x, u.y, lo.z), res)), zp = readFloat(pc.fuelIdx, CELL(uvec3(u.x, u.y, hi.z), res));
+                float peak = max(max(max(xm, xp), max(ym, yp)), max(zm, zp));
+                float chi = length(vec3(xp - xm, yp - ym, zp - zm)) / (peak + 0.02);
+                rate *= mix(1.0, clamp(chi * chi * 3.0, 0.08, 2.0), pc.mixing);
+            }
+#endif
+            float burn = fuel * (1.0 - exp(-rate * pc.dt));
+            fuel -= burn;
+            temp = min(temp + burn * pc.heatK, max(temp, pc.maxTempK));
+            writeFloat(pc.fuelIdx, id, fuel);
+            writeFloat(pc.tempIdx, id, temp);
+            writeFloat(pc.densIdx, id, readFloat(pc.densIdx, id) + burn * pc.sootYield);
+#ifdef EXPANSION
+            writeFloat(pc.expIdx, id, readFloat(pc.expIdx, id) + pc.expansion * burn / pc.dt);
+#endif
+            flame = min(flame + burn * pc.flameGain, 4.0);
+        }
     }
-
-    writeFloat(pc.flameIdx, gid, flame);
+    writeFloat(pc.flameIdx, id, flame);
 }

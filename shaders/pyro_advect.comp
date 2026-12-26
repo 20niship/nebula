@@ -12,7 +12,7 @@ layout(local_size_x = 256) in;
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    uint totalCells = pc.hashCells;
+    uint totalCells = pc.cells;
     if (gid >= totalCells) return;
 
     ivec3 ijk = pyroCellCoord(gid);
@@ -33,22 +33,13 @@ void main() {
     TRILERP_VEC3(pc.velIdxA, gBack, vNew);
     writeVec4(pc.velIdxB, gid, vec4(vNew, 0.0));
 
-    // 無効なチャンネル (メモリ節約のため 1 要素のダミー) は読み書きしない
-    if (CHANNEL_ON(CH_DENSITY)) {
-        float densNew;
-        TRILERP_FLOAT(pc.densityIdxA, gBack, densNew);
-        densNew *= exp(-pc.densityDissipation * pc.dt);
-        writeFloat(pc.densityIdxB, gid, max(densNew, 0.0));
-    }
-    if (CHANNEL_ON(CH_TEMPERATURE)) {
-        float tempNew;
-        TRILERP_FLOAT(pc.temperatureIdxA, gBack, tempNew);
-        tempNew = pc.ambientTemp + (tempNew - pc.ambientTemp) * exp(-pc.tempDissipation * pc.dt);
-        writeFloat(pc.temperatureIdxB, gid, tempNew);
-    }
-    if (CHANNEL_ON(CH_FUEL)) {
-        float fuelNew;
-        TRILERP_FLOAT(pc.fuelIdxA, gBack, fuelNew);
-        writeFloat(pc.fuelIdxB, gid, max(fuelNew, 0.0));
-    }
+#ifdef SCALARS
+    float densNew, tempNew, fuelNew;
+    TRILERP_FLOAT(pc.densityIdxA, gBack, densNew);
+    TRILERP_FLOAT(pc.temperatureIdxA, gBack, tempNew);
+    TRILERP_FLOAT(pc.fuelIdxA, gBack, fuelNew);
+    writeFloat(pc.densityIdxB, gid, max(densNew, 0.0));
+    writeFloat(pc.temperatureIdxB, gid, tempNew);
+    writeFloat(pc.fuelIdxB, gid, max(fuelNew, 0.0));
+#endif
 }

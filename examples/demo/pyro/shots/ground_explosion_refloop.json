@@ -1,32 +1,12 @@
 {
  "category": "A",
- "domain": [
-  12,
-  13.5,
-  12
- ],
+ "domain": [12, 12.375, 13.5],
  "res": 192,
  "fps": 30,
  "duration": 4.5,
  "substeps": 3,
  "time_scale": 1.0,
- "camera": {
-  "position": [
-   6,
-   3.8,
-   19
-  ],
-  "target": [
-   6,
-   3.0,
-   6
-  ],
-  "vfov": 50,
-  "resolution": [
-   1020,
-   628
-  ]
- },
+ "camera": {"position": [6, -6.625, 3.8], "target": [6, 6.375, 3], "vfov": 50, "resolution": [1020, 628]},
  "physics": {
   "burn_rate": 3.5,
   "ignition_k": 250,
@@ -52,16 +32,8 @@
  "sources": [
   {
    "shape": "sphere",
-   "center": [
-    6,
-    1.3,
-    6
-   ],
-   "size": [
-    1.0,
-    1.0,
-    1.0
-   ],
+   "center": [6, 6.375, 1.3],
+   "size": [1.0, 1.0, 1.0],
    "set": 1,
    "t0": 0.0,
    "t1": 0.01,
@@ -69,11 +41,7 @@
    "temperature": 1500,
    "density": 0.3,
    "radial": 3.0,
-   "velocity": [
-    0,
-    4.0,
-    0
-   ],
+   "velocity": [0, 0, 4],
    "noise": 0.35,
    "breakup": 0.8,
    "noise_scale": 0.6,
@@ -81,26 +49,14 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    6,
-    1.0,
-    6
-   ],
-   "size": [
-    0.8,
-    0.8,
-    0.8
-   ],
+   "center": [6, 6.375, 1],
+   "size": [0.8, 0.8, 0.8],
    "t0": 0,
    "t1": 0.6,
    "fuel": 3.5,
    "temperature": 1400,
    "expansion": 1.2,
-   "velocity": [
-    0,
-    6,
-    0
-   ],
+   "velocity": [0, 0, 6],
    "noise": 0.5,
    "breakup": 0.9,
    "noise_scale": 0.45,
@@ -109,27 +65,15 @@
   },
   {
    "shape": "cylinder",
-   "center": [
-    6,
-    0.25,
-    6
-   ],
-   "size": [
-    0.25,
-    0.3,
-    0.25
-   ],
+   "center": [6, 6.375, 0.25],
+   "size": [0.25, 0.25, 0.3],
    "t0": 0.3,
    "t1": 0.9,
    "fade_out": 0.5,
    "fuel": 0.45,
    "temperature": 1000,
    "density": 0.8,
-   "velocity": [
-    0,
-    3.0,
-    0
-   ],
+   "velocity": [0, 0, 3],
    "noise": 0.5,
    "breakup": 0.8,
    "noise_scale": 0.4,

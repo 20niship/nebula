@@ -1,10 +1,6 @@
 {
  "category": "D",
- "domain": [
-  40,
-  32,
-  36
- ],
+ "domain": [40, 36, 32],
  "res": 160,
  "parcel_res": 128,
  "fps": 30,
@@ -12,23 +8,7 @@
  "parcel_substeps": 2,
  "substeps": 2,
  "time_scale": 1.0,
- "camera": {
-  "position": [
-   18,
-   3,
-   58
-  ],
-  "target": [
-   18,
-   9.8,
-   18
-  ],
-  "vfov": 30,
-  "resolution": [
-   960,
-   540
-  ]
- },
+ "camera": {"position": [18, -22, 3], "target": [18, 18, 9.8], "vfov": 30, "resolution": [960, 540]},
  "physics": {
   "burn_rate": 5.0,
   "ignition_k": 250,
@@ -54,12 +34,8 @@
  "sources": [
   {
    "shape": "ellipsoid",
-   "center": [
-    15,
-    2.2,
-    18
-   ],
-   "size": [6.8, 3.0, 5.0],
+   "center": [15, 18, 2.2],
+   "size": [6.8, 5.0, 3.0],
    "set": 1,
    "t0": 0.0,
    "t1": 0.01,
@@ -67,26 +43,49 @@
    "temperature": 2000,
    "density": 0.45,
    "radial": 17,
-   "velocity": [
-    0,
-    9,
-    0
-   ],
+   "velocity": [0, 0, 9],
    "noise": 0.45,
    "breakup": 0.55,
    "noise_scale": 2.0,
    "seed": 171
   },
-  {"shape": "ellipsoid", "center": [15, 5.2, 18], "size": [3.4, 3.0, 2.8], "set": 1, "t0": 0.0, "t1": 0.01, "fuel": 1.6, "temperature": 1900, "density": 0.08, "radial": 6, "velocity": [0, 11, 0], "noise": 0.5, "breakup": 0.6, "noise_scale": 1.6, "seed": 177},
-  {"shape": "box", "center": [15, 1.0, 19], "size": [3.2, 0.7, 1.6], "t0": 0.35, "t1": 0.95, "fade_out": 0.3, "fuel": 0.7, "temperature": 1400, "density": 0.0, "noise": 0.5, "breakup": 0.85, "noise_scale": 1.0, "churn": 3, "seed": 178},
   {
    "shape": "ellipsoid",
-   "center": [
-    15,
-    2.0,
-    18
-   ],
-   "size": [4.4, 2.6, 3.8],
+   "center": [15, 18, 5.2],
+   "size": [3.4, 2.8, 3.0],
+   "set": 1,
+   "t0": 0.0,
+   "t1": 0.01,
+   "fuel": 1.6,
+   "temperature": 1900,
+   "density": 0.08,
+   "radial": 6,
+   "velocity": [0, 0, 11],
+   "noise": 0.5,
+   "breakup": 0.6,
+   "noise_scale": 1.6,
+   "seed": 177
+  },
+  {
+   "shape": "box",
+   "center": [15, 17, 1],
+   "size": [3.2, 1.6, 0.7],
+   "t0": 0.35,
+   "t1": 0.95,
+   "fade_out": 0.3,
+   "fuel": 0.7,
+   "temperature": 1400,
+   "density": 0.0,
+   "noise": 0.5,
+   "breakup": 0.85,
+   "noise_scale": 1.0,
+   "churn": 3,
+   "seed": 178
+  },
+  {
+   "shape": "ellipsoid",
+   "center": [15, 18, 2],
+   "size": [4.4, 3.8, 2.6],
    "t0": 0,
    "t1": 0.35,
    "fuel": 3.0,
@@ -94,7 +93,7 @@
    "density": 0.5,
    "expansion": 1.8,
    "radial": 7,
-   "velocity": [0, 22, 0],
+   "velocity": [0, 0, 22],
    "noise": 0.6,
    "breakup": 0.7,
    "noise_scale": 1.8,
@@ -103,16 +102,8 @@
   },
   {
    "shape": "ring",
-   "center": [
-    15,
-    0.9,
-    18
-   ],
-   "size": [
-    4.5,
-    1.2,
-    2.0
-   ],
+   "center": [15, 18, 0.9],
+   "size": [4.5, 2.0, 1.2],
    "t0": 0.02,
    "t1": 0.3,
    "fuel": 1.2,
@@ -126,26 +117,14 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    15,
-    4.0,
-    18
-   ],
-   "size": [
-    2.0,
-    2.0,
-    2.0
-   ],
+   "center": [15, 18, 4],
+   "size": [2.0, 2.0, 2.0],
    "t0": 0.3,
    "t1": 1.0,
    "fade_out": 0.3,
    "density": 0.12,
    "temperature": 700,
-   "velocity": [
-    0,
-    14,
-    0
-   ],
+   "velocity": [0, 0, 14],
    "vel_rate": 3,
    "noise": 0.5,
    "breakup": 0.7,
@@ -155,62 +134,10 @@
   }
  ],
  "obstacles": [
-  {
-   "shape": "box",
-   "center": [
-    23.3,
-    2.6,
-    13
-   ],
-   "size": [
-    2.8,
-    5.2,
-    4.5
-   ],
-   "look": "none"
-  },
-  {
-   "shape": "box",
-   "center": [
-    26.6,
-    2.6,
-    13
-   ],
-   "size": [
-    2.8,
-    5.2,
-    4.5
-   ],
-   "look": "none"
-  },
-  {
-   "shape": "box",
-   "center": [
-    30.0,
-    1.2,
-    15
-   ],
-   "size": [
-    2.2,
-    2.4,
-    3
-   ],
-   "look": "none"
-  },
-  {
-   "shape": "box",
-   "center": [
-    34.0,
-    1.9,
-    20
-   ],
-   "size": [
-    5.0,
-    3.8,
-    4
-   ],
-   "look": "none"
-  }
+  {"shape": "box", "center": [23.3, 23, 2.6], "size": [2.8, 4.5, 5.2], "look": "none"},
+  {"shape": "box", "center": [26.6, 23, 2.6], "size": [2.8, 4.5, 5.2], "look": "none"},
+  {"shape": "box", "center": [30, 21, 1.2], "size": [2.2, 3, 2.4], "look": "none"},
+  {"shape": "box", "center": [34, 16, 1.9], "size": [5.0, 4, 3.8], "look": "none"}
  ],
  "parcels": [
   {
@@ -224,35 +151,17 @@
      "duration": 1.2,
      "count": 200000,
      "jets": 300,
-     "origin": [
-      15,
-      0.3,
-      18
-     ],
-     "origin_size": [
-      2.0,
-      0.3,
-      2.0
-     ],
-     "dir": [
-      0,
-      1,
-      0
-     ],
+     "origin": [15, 18, 0.3],
+     "origin_size": [2.0, 2.0, 0.3],
+     "dir": [0, 0, 1],
      "spread": 0.3,
-     "speed": [
-      8,
-      22
-     ],
+     "speed": [8, 22],
      "jitter": 0.2,
      "thickness": 0.08,
      "along": 0.8,
      "blob": 0.5,
      "drag": 0.09,
-     "life": [
-      4,
-      8
-     ],
+     "life": [4, 8],
      "weight": 0.45
     },
     {
@@ -261,22 +170,11 @@
      "duration": 4.5,
      "count": 500000,
      "jets": 1200,
-     "origin": [
-      15,
-      0.3,
-      18
-     ],
-     "origin_size": [1.7, 0.4, 1.7],
-     "dir": [
-      0,
-      1,
-      0
-     ],
+     "origin": [15, 18, 0.3],
+     "origin_size": [1.7, 1.7, 0.4],
+     "dir": [0, 0, 1],
      "spread": 0.09,
-     "speed": [
-      6,
-      15
-     ],
+     "speed": [6, 15],
      "jitter": 0.2,
      "thickness": 0.05,
      "along": 0.6,
@@ -298,29 +196,15 @@
      "duration": 0.4,
      "count": 350000,
      "jets": 1500,
-     "origin": [
-      15,
-      0.1,
-      18
-     ],
-     "origin_size": [
-      3.5,
-      0.8,
-      3.5
-     ],
-     "speed": [
-      6,
-      26
-     ],
+     "origin": [15, 18, 0.1],
+     "origin_size": [3.5, 3.5, 0.8],
+     "speed": [6, 26],
      "up": 0.09,
      "thickness": 0.08,
      "along": 0.9,
      "blob": 0.6,
      "drag": 0.13,
-     "life": [
-      4,
-      8
-     ],
+     "life": [4, 8],
      "weight": 0.07
     },
     {
@@ -329,20 +213,9 @@
      "duration": 2.5,
      "count": 150000,
      "jets": 900,
-     "origin": [
-      15,
-      0.1,
-      18
-     ],
-     "origin_size": [
-      2.0,
-      0.6,
-      2.0
-     ],
-     "speed": [
-      2,
-      11
-     ],
+     "origin": [15, 18, 0.1],
+     "origin_size": [2.0, 2.0, 0.6],
+     "speed": [2, 11],
      "up": 0.05,
      "thickness": 0.1,
      "along": 0.9,
@@ -359,11 +232,7 @@
    "type": "debris",
    "count": 350,
    "t": 0.02,
-   "center": [
-    15,
-    1.5,
-    18
-   ],
+   "center": [15, 18, 1.5],
    "radius": 1.5,
    "speed_min": 6,
    "speed_max": 30,

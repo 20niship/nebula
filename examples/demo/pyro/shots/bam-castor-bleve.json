@@ -1,32 +1,12 @@
 {
  "category": "A",
- "domain": [
-  36,
-  28,
-  36
- ],
+ "domain": [36, 36, 28],
  "res": 192,
  "fps": 30,
  "duration": 7.2,
  "substeps": 2,
  "time_scale": 1.0,
- "camera": {
-  "position": [
-   18,
-   4.5,
-   47
-  ],
-  "target": [
-   18,
-   8,
-   18
-  ],
-  "vfov": 46,
-  "resolution": [
-   800,
-   600
-  ]
- },
+ "camera": {"position": [18, -11, 4.5], "target": [18, 18, 8], "vfov": 46, "resolution": [800, 600]},
  "physics": {
   "burn_rate": 1.6,
   "ignition_k": 250,
@@ -52,16 +32,8 @@
  "sources": [
   {
    "shape": "sphere",
-   "center": [
-    18,
-    3,
-    18
-   ],
-   "size": [
-    3.5,
-    3.5,
-    3.5
-   ],
+   "center": [18, 18, 3],
+   "size": [3.5, 3.5, 3.5],
    "set": 1,
    "t0": 0.0,
    "t1": 0.01,
@@ -69,11 +41,7 @@
    "temperature": 1700,
    "density": 0.4,
    "radial": 13,
-   "velocity": [
-    0,
-    4.0,
-    0
-   ],
+   "velocity": [0, 0, 4],
    "noise": 0.5,
    "breakup": 0.5,
    "noise_scale": 2.0,
@@ -81,16 +49,8 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    18,
-    3,
-    18
-   ],
-   "size": [
-    3.5,
-    3.0,
-    3.5
-   ],
+   "center": [18, 18, 3],
+   "size": [3.5, 3.5, 3.0],
    "t0": 0,
    "t1": 1.6,
    "fade_out": 0.8,
@@ -98,11 +58,7 @@
    "temperature": 1500,
    "expansion": 1.5,
    "radial": 8,
-   "velocity": [
-    0,
-    5,
-    0
-   ],
+   "velocity": [0, 0, 5],
    "vel_rate": 3,
    "noise": 0.7,
    "breakup": 0.8,
@@ -112,26 +68,14 @@
   },
   {
    "shape": "box",
-   "center": [
-    18,
-    0.4,
-    18
-   ],
-   "size": [
-    4,
-    0.4,
-    2.5
-   ],
+   "center": [18, 18, 0.4],
+   "size": [4, 2.5, 0.4],
    "t0": 0,
    "t1": 8,
    "fuel": 1.0,
    "temperature": 900,
    "density": 0.6,
-   "velocity": [
-    0,
-    3,
-    0
-   ],
+   "velocity": [0, 0, 3],
    "noise": 0.3,
    "breakup": 0.8,
    "noise_scale": 0.8,
@@ -140,27 +84,15 @@
   },
   {
    "shape": "ellipsoid",
-   "center": [
-    18,
-    2.5,
-    23
-   ],
-   "size": [
-    6,
-    2.5,
-    4
-   ],
+   "center": [18, 13, 2.5],
+   "size": [6, 4, 2.5],
    "t0": 0.4,
    "t1": 2.4,
    "fade_out": 1.5,
    "fuel": 1.3,
    "temperature": 1300,
    "expansion": 0.6,
-   "velocity": [
-    0,
-    2,
-    6
-   ],
+   "velocity": [0, -6, 2],
    "vel_rate": 2,
    "noise": 0.7,
    "breakup": 0.8,
@@ -170,25 +102,13 @@
   },
   {
    "shape": "box",
-   "center": [
-    18,
-    0.8,
-    20
-   ],
-   "size": [
-    6,
-    0.8,
-    3
-   ],
+   "center": [18, 16, 0.8],
+   "size": [6, 3, 0.8],
    "t0": 1.5,
    "t1": 7.2,
    "density": 0.25,
    "temperature": 500,
-   "velocity": [
-    0,
-    2.5,
-    1.0
-   ],
+   "velocity": [0, -1, 2.5],
    "vel_rate": 1,
    "noise": 0.6,
    "breakup": 0.8,
@@ -198,25 +118,13 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    15.0,
-    3.0,
-    30
-   ],
-   "size": [
-    1.89,
-    1.89,
-    1.89
-   ],
+   "center": [15, 6, 3],
+   "size": [1.89, 1.89, 1.89],
    "t0": 2.6,
    "t1": 3.0500000000000003,
    "density": 40.0,
    "temperature": 150,
-   "velocity": [
-    -1.5,
-    4,
-    7
-   ],
+   "velocity": [-1.5, -7, 4],
    "vel_rate": 8,
    "noise": 0.7,
    "breakup": 0.8,
@@ -226,25 +134,13 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    21.5,
-    2.5,
-    29
-   ],
-   "size": [
-    1.62,
-    1.62,
-    1.62
-   ],
+   "center": [21.5, 7, 2.5],
+   "size": [1.62, 1.62, 1.62],
    "t0": 3.0,
    "t1": 3.45,
    "density": 40.0,
    "temperature": 150,
-   "velocity": [
-    1.0,
-    5,
-    8
-   ],
+   "velocity": [1, -8, 5],
    "vel_rate": 8,
    "noise": 0.7,
    "breakup": 0.8,
@@ -254,25 +150,13 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    17.0,
-    2.0,
-    31
-   ],
-   "size": [
-    2.0250000000000004,
-    2.0250000000000004,
-    2.0250000000000004
-   ],
+   "center": [17, 5, 2],
+   "size": [2.0250000000000004, 2.0250000000000004, 2.0250000000000004],
    "t0": 3.9,
    "t1": 4.35,
    "density": 40.0,
    "temperature": 150,
-   "velocity": [
-    -0.5,
-    3,
-    5
-   ],
+   "velocity": [-0.5, -5, 3],
    "vel_rate": 8,
    "noise": 0.7,
    "breakup": 0.8,
@@ -282,25 +166,13 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    22.0,
-    2.0,
-    30
-   ],
-   "size": [
-    1.7550000000000001,
-    1.7550000000000001,
-    1.7550000000000001
-   ],
+   "center": [22, 6, 2],
+   "size": [1.7550000000000001, 1.7550000000000001, 1.7550000000000001],
    "t0": 4.4,
    "t1": 4.8500000000000005,
    "density": 40.0,
    "temperature": 150,
-   "velocity": [
-    1.5,
-    4,
-    4
-   ],
+   "velocity": [1.5, -4, 4],
    "vel_rate": 8,
    "noise": 0.7,
    "breakup": 0.8,
@@ -310,25 +182,13 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    14.0,
-    2.0,
-    31
-   ],
-   "size": [
-    2.16,
-    2.16,
-    2.16
-   ],
+   "center": [14, 5, 2],
+   "size": [2.16, 2.16, 2.16],
    "t0": 4.8,
    "t1": 5.25,
    "density": 40.0,
    "temperature": 150,
-   "velocity": [
-    0.0,
-    3,
-    4
-   ],
+   "velocity": [0, -4, 3],
    "vel_rate": 8,
    "noise": 0.7,
    "breakup": 0.8,
@@ -338,47 +198,15 @@
   }
  ],
  "obstacles": [
-  {
-   "shape": "box",
-   "center": [
-    10,
-    1.0,
-    20
-   ],
-   "size": [
-    6,
-    2,
-    3
-   ],
-   "look": "none",
-   "solid": 1
-  },
-  {
-   "shape": "box",
-   "center": [
-    27,
-    1.0,
-    20
-   ],
-   "size": [
-    6,
-    2,
-    3
-   ],
-   "look": "none",
-   "solid": 1
-  }
+  {"shape": "box", "center": [10, 16, 1], "size": [6, 3, 2], "look": "none", "solid": 1},
+  {"shape": "box", "center": [27, 16, 1], "size": [6, 3, 2], "look": "none", "solid": 1}
  ],
  "particles": [
   {
    "type": "debris",
    "count": 250,
    "t": 0.03,
-   "center": [
-    18,
-    2,
-    18
-   ],
+   "center": [18, 18, 2],
    "radius": 2,
    "speed_min": 6,
    "speed_max": 26,
@@ -398,11 +226,7 @@
    "type": "debris",
    "count": 60,
    "t": 0.05,
-   "center": [
-    18,
-    2,
-    24
-   ],
+   "center": [18, 12, 2],
    "radius": 2,
    "speed_min": 5,
    "speed_max": 16,
@@ -411,16 +235,10 @@
    "size_max": 0.8,
    "life_min": 3,
    "life_max": 7,
-   "dir": [
-    0,
-    0.5,
-    1
-   ],
+   "dir": [0, -1, 0.5],
    "spread": 0.8,
    "drag": 0.3
   }
  ],
- "features": {
-  "upres": 0
- }
+ "features": {"upres": 0}
 }

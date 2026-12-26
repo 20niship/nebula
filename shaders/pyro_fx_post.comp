@@ -29,9 +29,9 @@ void main() {
         writeFloat(pc.densIdx, id, 0.0); writeFloat(pc.tempIdx, id, 0.0); writeFloat(pc.fuelIdx, id, 0.0);
         return;
     }
-    if (y == 0u) {
+    if (z == 0u) {
         vec3 v = readVec4(pc.velIdx, id).xyz;
-        if (v.y < 0.0) writeVec4(pc.velIdx, id, vec4(v.x, 0.0, v.z, 0.0));
+        if (v.z < 0.0) writeVec4(pc.velIdx, id, vec4(v.x, v.y, 0.0, 0.0));
     }
 
     float dens = readFloat(pc.densIdx, id), temp = readFloat(pc.tempIdx, id), fuel = readFloat(pc.fuelIdx, id);
@@ -62,14 +62,14 @@ void main() {
     }
     temp *= exp(-pc.cool.w * dt);
     // 安定成層: 上昇する空気は周囲より冷たくなる (重力波と傘の水平への広がりが生じる)
-    if (pc.sponge.y > 0.0 && (float(y) + 0.5) * pc.sponge.w > pc.sponge.z) temp -= pc.sponge.y * readFloat(pc.velIdx, id * 4u + 1u) * dt;
+    if (pc.sponge.y > 0.0 && (float(z) + 0.5) * pc.sponge.w > pc.sponge.z) temp -= pc.sponge.y * readFloat(pc.velIdx, id * 4u + 2u) * dt;
     dens *= exp(-pc.diss.x * dt / (1.0 + pc.diss.y * max(dens, 0.0)));
     fuel *= exp(-pc.diss.z * dt);
 
     float sc = pc.sponge.x;
     if (sc > 0.5) {
-        float dSide = min(min(float(x), float(pc.res.x - 1u - x)), min(float(z), float(pc.res.z - 1u - z)));
-        float dTop = float(pc.res.y - 1u - y);
+        float dSide = min(min(float(x), float(pc.res.x - 1u - x)), min(float(y), float(pc.res.y - 1u - y)));
+        float dTop = float(pc.res.z - 1u - z);
         float d = min(dSide, dTop);
         if (d < sc) {
             float k = exp(-pc.diss.w * dt * (1.0 - d / sc));

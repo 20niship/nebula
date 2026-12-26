@@ -1,32 +1,12 @@
 {
  "category": "A",
- "domain": [
-  9,
-  7.5,
-  9
- ],
+ "domain": [9, 9, 7.5],
  "res": 192,
  "fps": 30,
  "duration": 4.0,
  "substeps": 2,
  "time_scale": 0.3,
- "camera": {
-  "position": [
-   4.5,
-   3.3,
-   8.2
-  ],
-  "target": [
-   4.5,
-   1.0,
-   4.5
-  ],
-  "vfov": 44,
-  "resolution": [
-   960,
-   540
-  ]
- },
+ "camera": {"position": [4.5, 0.8, 3.3], "target": [4.5, 4.5, 1], "vfov": 44, "resolution": [960, 540]},
  "physics": {
   "burn_rate": 6,
   "ignition_k": 250,
@@ -52,16 +32,8 @@
  "sources": [
   {
    "shape": "sphere",
-   "center": [
-    4.5,
-    0.7,
-    4.5
-   ],
-   "size": [
-    0.8,
-    0.8,
-    0.8
-   ],
+   "center": [4.5, 4.5, 0.7],
+   "size": [0.8, 0.8, 0.8],
    "set": 1,
    "t0": 0,
    "t1": 0.01,
@@ -69,11 +41,7 @@
    "temperature": 2000,
    "density": 0.3,
    "radial": 7.0,
-   "velocity": [
-    0,
-    3.0,
-    0
-   ],
+   "velocity": [0, 0, 3],
    "noise": 0.6,
    "breakup": 0.6,
    "noise_scale": 0.25,
@@ -81,26 +49,14 @@
   },
   {
    "shape": "ellipsoid",
-   "center": [
-    4.2,
-    0.5,
-    4.8
-   ],
-   "size": [
-    1.7,
-    0.9,
-    1.4
-   ],
+   "center": [4.2, 4.2, 0.5],
+   "size": [1.7, 1.4, 0.9],
    "t0": 0,
    "t1": 0.85,
    "fade_out": 0.35,
    "density": 11,
    "radial": 4.5,
-   "velocity": [
-    -0.6,
-    1.0,
-    0.8
-   ],
+   "velocity": [-0.6, -0.8, 1],
    "vel_rate": 6,
    "noise": 0.7,
    "breakup": 0.8,
@@ -110,24 +66,12 @@
   },
   {
    "shape": "ellipsoid",
-   "center": [
-    4.9,
-    2.0,
-    3.9
-   ],
-   "size": [
-    1.5,
-    0.9,
-    1.1
-   ],
+   "center": [4.9, 5.1, 2],
+   "size": [1.5, 1.1, 0.9],
    "t0": 0.22,
    "t1": 0.45,
    "fuel": 2.4,
-   "velocity": [
-    0,
-    1.0,
-    0
-   ],
+   "velocity": [0, 0, 1],
    "vel_rate": 2,
    "noise": 0.6,
    "breakup": 0.7,
@@ -137,16 +81,8 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    5.2,
-    2.4,
-    3.8
-   ],
-   "size": [
-    0.4,
-    0.4,
-    0.4
-   ],
+   "center": [5.2, 5.2, 2.4],
+   "size": [0.4, 0.4, 0.4],
    "t0": 0.34,
    "t1": 0.5,
    "temperature": 1800,
@@ -159,16 +95,8 @@
   },
   {
    "shape": "ellipsoid",
-   "center": [
-    4.4,
-    1.0,
-    4.6
-   ],
-   "size": [
-    2.0,
-    1.1,
-    1.6
-   ],
+   "center": [4.4, 4.4, 1],
+   "size": [2.0, 1.6, 1.1],
    "t0": 0.45,
    "t1": 0.75,
    "fade_out": 0.2,
@@ -176,11 +104,7 @@
    "temperature": 1100,
    "expansion": 1.2,
    "radial": 1.5,
-   "velocity": [
-    0,
-    1.5,
-    1.0
-   ],
+   "velocity": [0, -1, 1.5],
    "vel_rate": 2,
    "noise": 0.7,
    "breakup": 0.8,
@@ -190,26 +114,14 @@
   },
   {
    "shape": "ring",
-   "center": [
-    4.5,
-    0.25,
-    4.8
-   ],
-   "size": [
-    1.8,
-    0.25,
-    0.7
-   ],
+   "center": [4.5, 4.2, 0.25],
+   "size": [1.8, 0.7, 0.25],
    "t0": 0.05,
    "t1": 0.9,
    "fade_out": 0.4,
    "density": 9,
    "temperature": 0,
-   "velocity": [
-    -0.5,
-    0.5,
-    0.8
-   ],
+   "velocity": [-0.5, -0.8, 0.5],
    "radial": 2.5,
    "vel_rate": 4,
    "noise": 0.7,
@@ -220,55 +132,15 @@
   }
  ],
  "obstacles": [
-  {
-   "shape": "box",
-   "center": [
-    3.25,
-    0.85,
-    6.1
-   ],
-   "size": [
-    1.1,
-    0.75,
-    0.6
-   ],
-   "look": "concrete",
-   "color": [
-    0.14,
-    0.13,
-    0.11
-   ]
-  },
-  {
-   "shape": "box",
-   "center": [
-    3.05,
-    0.25,
-    6.25
-   ],
-   "size": [
-    1.6,
-    0.5,
-    0.8
-   ],
-   "look": "concrete",
-   "color": [
-    0.1,
-    0.09,
-    0.075
-   ]
-  }
+  {"shape": "box", "center": [3.25, 2.9, 0.85], "size": [1.1, 0.6, 0.75], "look": "concrete", "color": [0.14, 0.13, 0.11]},
+  {"shape": "box", "center": [3.05, 2.75, 0.25], "size": [1.6, 0.8, 0.5], "look": "concrete", "color": [0.1, 0.09, 0.075]}
  ],
  "particles": [
   {
    "type": "debris",
    "count": 350,
    "t": 0.0,
-   "center": [
-    4.5,
-    0.5,
-    4.5
-   ],
+   "center": [4.5, 4.5, 0.5],
    "radius": 0.3,
    "speed_min": 3,
    "speed_max": 14,
@@ -282,11 +154,7 @@
    "type": "spark",
    "count": 150,
    "t": 0.3,
-   "center": [
-    4.7,
-    1.0,
-    4.3
-   ],
+   "center": [4.7, 4.7, 1],
    "radius": 0.8,
    "speed_min": 2,
    "speed_max": 7,

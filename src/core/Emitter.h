@@ -13,6 +13,8 @@ enum class EmitterShape : uint32_t {
   AABB    = 0u,
   SPHERE  = 1u,
   ELLIPSE = 2u,
+  RING      = 3u,
+  ELLIPSOID = 4u,
 };
 
 // GPU 転送用 packed struct (64 bytes = 16 uint32_t)。旧 PyroSourceGPU と
@@ -59,6 +61,18 @@ struct Emitter {
   float densityRate     = 0.0f;   // 密度注入速度 [1/s]
   float temperatureRate = 0.0f;   // 温度注入速度 [K/s]
   float fuelRate        = 0.0f;   // 燃料注入速度 [1/s]
+
+  // PyroFx (fx.enabled) だけが使うフィールド。fx では densityRate / fuelRate を毎秒の供給量、temperature を目標温度として扱い、
+  // temperatureRate は使わない。
+  bool setValue     = false; // true: densityRate / fuelRate / temperature を値そのものとして max で上書き (瞬間バースト)
+  float temperature = 0.0f;  // 目標温度 (環境からの超過 K)
+  float expansion   = 0.0f;  // 発散源 [1/s] (爆風の膨張)
+  float radialSpeed = 0.0f;  // 中心から外向きの速度 [m/s] (Ring は水平外向き)
+  float velRate     = 0.0f;  // 速度を inflowVelocity + radialSpeed へ寄せる速さ [1/s] (0 で速度を変えない)
+  float noise       = 0.0f;  // 形状の凹凸 (0..1)
+  float breakup     = 0.0f;  // 濃度の斑 (0..1)
+  float noiseScale  = 1.0f;  // [m]
+  float seed        = 0.0f;
 
   // ── 共通: 放出継続制御 ───────────────────────────────────────────────
   // 0=無限, -1=最初の1回(MPM/Fluid)/1フレーム(Pyro)のみ, >0=指定回数
@@ -224,6 +238,54 @@ struct EllipseEmitter final : public Emitter {
     g.sx    = semiA;
     g.sy    = semiB;
     g.sz    = halfHeightZ;
+    packCommon(g);
+    return g;
+  }
+};
+
+// ── EllipsoidEmitter ─────────────────────────────────────────────────────
+struct EllipsoidEmitter final : public Emitter {
+  glm::vec3 radii{1.0f};
+
+  glm::vec3 sample(std::mt19937& rng) const override {
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    glm::vec3 p;
+    do p = glm::vec3(u(rng), u(rng), u(rng));
+    while(glm::dot(p, p) > 1.0f);
+    return center + p * radii;
+  }
+
+  EmitterGPU pack() const override {
+    EmitterGPU g{};
+    g.shape = static_cast<uint32_t>(EmitterShape::ELLIPSOID);
+    g.cx = center.x, g.cy = center.y, g.cz = center.z;
+    g.sx = radii.x, g.sy = radii.y, g.sz = radii.z;
+    packCommon(g);
+    return g;
+  }
+};
+
+// ── RingEmitter ──────────────────────────────────────────────────────────
+// 水平面の輪 (軸は Z)。断面は 水平方向 tubeRadius、鉛直方向 halfHeight の楕円。
+struct RingEmitter final : public Emitter {
+  float radius     = 1.0f;
+  float tubeRadius = 0.2f;
+  float halfHeight = 0.2f;
+
+  glm::vec3 sample(std::mt19937& rng) const override {
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f), a(0.0f, 6.28318530f);
+    float x, z;
+    do x = u(rng), z = u(rng);
+    while(x * x + z * z > 1.0f);
+    const float phi = a(rng), r = radius + x * tubeRadius;
+    return center + glm::vec3(r * std::cos(phi), r * std::sin(phi), z * halfHeight);
+  }
+
+  EmitterGPU pack() const override {
+    EmitterGPU g{};
+    g.shape = static_cast<uint32_t>(EmitterShape::RING);
+    g.cx = center.x, g.cy = center.y, g.cz = center.z;
+    g.sx = radius, g.sy = tubeRadius, g.sz = halfHeight;
     packCommon(g);
     return g;
   }

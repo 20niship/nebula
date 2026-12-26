@@ -198,13 +198,7 @@ void PyroEngine::clearEmitters() {
   emitterStepsDone_.clear();
 }
 
-void PyroEngine::updateEmitters(VkCommandBuffer cmd, float dt) {
-  emittersActiveCount_ = 0;
-  if(emitters_.empty()) return;
-
-  std::vector<EmitterGPU> active;
-  active.reserve(emitters_.size());
-
+void PyroEngine::forEachActiveEmitter(float dt, const std::function<void(const Emitter&)>& f) {
   for(size_t si = 0; si < emitters_.size(); si++) {
     Emitter& emitter = *emitters_[si];
     int& done        = emitterStepsDone_[si];
@@ -218,10 +212,21 @@ void PyroEngine::updateEmitters(VkCommandBuffer cmd, float dt) {
       shouldEmit = (done < emitter.step_count);
 
     if(!shouldEmit) continue;
-    if(active.size() < maxEmitters) active.push_back(emitter.pack());
+    f(emitter);
     done++;
     emitter.center += emitter.center_vel * dt;
   }
+}
+
+void PyroEngine::updateEmitters(VkCommandBuffer cmd, float dt) {
+  emittersActiveCount_ = 0;
+  if(emitters_.empty()) return;
+
+  std::vector<EmitterGPU> active;
+  active.reserve(emitters_.size());
+  forEachActiveEmitter(dt, [&](const Emitter& e) {
+    if(active.size() < maxEmitters) active.push_back(e.pack());
+  });
 
   if(active.empty()) return;
   static_assert(sizeof(EmitterGPU) % 4 == 0);

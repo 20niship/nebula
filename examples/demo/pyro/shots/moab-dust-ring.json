@@ -1,32 +1,12 @@
 {
  "category": "A",
- "domain": [
-  40,
-  32,
-  40
- ],
+ "domain": [40, 40, 32],
  "res": 192,
  "fps": 30,
  "duration": 8.4,
  "substeps": 2,
  "time_scale": 1.0,
- "camera": {
-  "position": [
-   20,
-   4.5,
-   73
-  ],
-  "target": [
-   20,
-   12,
-   20
-  ],
-  "vfov": 40,
-  "resolution": [
-   872,
-   640
-  ]
- },
+ "camera": {"position": [20, -33, 4.5], "target": [20, 20, 12], "vfov": 40, "resolution": [872, 640]},
  "physics": {
   "burn_rate": 3.0,
   "ignition_k": 250,
@@ -51,16 +31,8 @@
  "sources": [
   {
    "shape": "ellipsoid",
-   "center": [
-    20,
-    1.2,
-    20
-   ],
-   "size": [
-    6.0,
-    1.7,
-    4.6
-   ],
+   "center": [20, 20, 1.2],
+   "size": [6.0, 4.6, 1.7],
    "set": 1,
    "t0": 0,
    "t1": 0.01,
@@ -68,11 +40,7 @@
    "temperature": 2000,
    "density": 0.8,
    "radial": 6.2,
-   "velocity": [
-    0,
-    4.0,
-    0
-   ],
+   "velocity": [0, 0, 4],
    "noise": 0.5,
    "breakup": 0.6,
    "noise_scale": 1.6,
@@ -80,27 +48,15 @@
   },
   {
    "shape": "ellipsoid",
-   "center": [
-    20,
-    1.4,
-    20
-   ],
-   "size": [
-    4.8,
-    1.7,
-    3.6
-   ],
+   "center": [20, 20, 1.4],
+   "size": [4.8, 3.6, 1.7],
    "t0": 0,
    "t1": 0.5,
    "fuel": 0.9,
    "temperature": 1700,
    "expansion": 0.2,
    "radial": 1.4,
-   "velocity": [
-    0,
-    4.5,
-    0
-   ],
+   "velocity": [0, 0, 4.5],
    "noise": 0.6,
    "breakup": 0.7,
    "noise_scale": 1.3,
@@ -109,26 +65,14 @@
   },
   {
    "shape": "cylinder",
-   "center": [
-    20,
-    0.8,
-    20
-   ],
-   "size": [
-    1.3,
-    1.0,
-    1.3
-   ],
+   "center": [20, 20, 0.8],
+   "size": [1.3, 1.3, 1.0],
    "t0": 0.6,
    "t1": 4.0,
    "fade_out": 2.5,
    "density": 0.9,
    "temperature": 350,
-   "velocity": [
-    0,
-    2.5,
-    0
-   ],
+   "velocity": [0, 0, 2.5],
    "vel_rate": 2.0,
    "noise": 0.5,
    "breakup": 0.7,
@@ -138,16 +82,8 @@
   },
   {
    "shape": "ring",
-   "center": [
-    20,
-    0.25,
-    20
-   ],
-   "size": [
-    5,
-    0.25,
-    0.8
-   ],
+   "center": [20, 20, 0.25],
+   "size": [5, 0.8, 0.25],
    "t0": 0.1,
    "t1": 2.0,
    "fade_out": 1.2,

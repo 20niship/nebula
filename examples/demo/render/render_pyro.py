@@ -107,11 +107,11 @@ def write_vdb(pyv, path, look, with_velocity):
         dense[:, z : z + 8, y : y + 8, x : x + 8] = data[:nchan, k]
     d = dense[0]
     d[d < look["density_cut"]] = 0.0
-    # sim の配列 [z, y, x] -> Blender の [x, y'=-z, z'=y]
-    origin = (int(lo[0]), int(-(lo[2] + ext[2])), int(lo[1]))
+    # sim も Blender も Z-up。配列の並び [z, y, x] を [x, y, z] にするだけ
+    origin = (int(lo[0]), int(lo[1]), int(lo[2]))
 
     def conv(a):
-        return np.ascontiguousarray(a.transpose(2, 0, 1)[:, ::-1, :])
+        return np.ascontiguousarray(a.transpose(2, 1, 0))
 
     for i, name in enumerate(names):
         g = vdb.FloatGrid()
@@ -121,7 +121,7 @@ def write_vdb(pyv, path, look, with_velocity):
         g.gridClass = vdb.GridClass.FOG_VOLUME
         grids.append(g)
     if nchan == 6:
-        vel = np.stack([conv(dense[3]), -conv(dense[5]), conv(dense[4])], axis=-1)
+        vel = np.stack([conv(dense[3]), conv(dense[4]), conv(dense[5])], axis=-1)
         g = vdb.Vec3SGrid()
         g.copyFromArray(np.ascontiguousarray(vel), ijk=origin)
         g.transform = vdb.createLinearTransform(voxelSize=cell)
@@ -330,7 +330,7 @@ def setup_render(scene, shot, look, q, res_scale, samples):
 def setup_camera(scene, spec):
     cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
     scene.collection.objects.link(cam)
-    pos, tgt = sc.B(spec["position"]), sc.B(spec["target"])
+    pos, tgt = Vector(spec["position"]), Vector(spec["target"])
     cam.location = pos
     cam.rotation_euler = (tgt - pos).to_track_quat("-Z", "Y").to_euler()
     cam.data.sensor_fit = "VERTICAL"
@@ -382,8 +382,8 @@ class Particles:
             x, y, z, size, typ, life, spin, vx, vy, vz = (float(v) for v in rec[i])
             o.hide_render = False
             o.data = self.meshes[int(typ)][i % 4]
-            o.location = sc.B((x, y, z))
-            v = sc.B((vx, vy, vz))
+            o.location = (x, y, z)
+            v = Vector((vx, vy, vz))
             if int(typ) == 1:  # 火花は速度方向に伸ばす
                 o.rotation_euler = v.to_track_quat("Z", "Y").to_euler()
                 o.scale = (size, size, size + v.length * 0.012)
@@ -410,7 +410,7 @@ def build_obstacles(shot):
             continue
         c, s = o["center"], o["size"]
         if look == "building":
-            ob = sc.building(c, s, color=tuple(o.get("color", (0.45, 0.43, 0.4))), seed=int(c[0] * 7 + c[2]))
+            ob = sc.building(c, s, color=tuple(o.get("color", (0.45, 0.43, 0.4))), seed=int(c[0] * 7 + shot["domain"][1] - c[1]))
         elif look == "tower":
             ob = sc.cooling_tower(c, s)
         elif look == "walls":
@@ -418,21 +418,21 @@ def build_obstacles(shot):
             h = s[0] / 2
             gap = s[0] * 0.12
             th = o.get("thickness", 0.2)
-            for off, size in (((-h, 0, gap), (th, s[1], s[0] - 2 * gap)), ((h, 0, -gap), (th, s[1], s[0] - 2 * gap)),
-                              ((-gap, 0, -h), (s[0] - 2 * gap, s[1], th)), ((gap, 0, h), (s[0] - 2 * gap, s[1], th))):
-                # カメラ側 (+z) の壁は隙間を開けて中の炎が見えるようにする
-                if off[2] == h:
+            # off と size は (x, y, z)。カメラ側 (-y) の壁は隙間を開けて中の炎が見えるようにする
+            for off, size in (((-h, -gap, 0), (th, s[0] - 2 * gap, s[2])), ((h, gap, 0), (th, s[0] - 2 * gap, s[2])),
+                              ((-gap, h, 0), (s[0] - 2 * gap, th, s[2])), ((gap, -h, 0), (s[0] - 2 * gap, th, s[2]))):
+                if off[1] == -h:
                     for side in (-1, 1):
-                        sc.box((c[0] + side * s[0] * 0.33, c[1], c[2] + h), (s[0] * 0.34, s[1], th), m)
+                        sc.box((c[0] + side * s[0] * 0.33, c[1] - h, c[2]), (s[0] * 0.34, th, s[2]), m)
                     continue
                 sc.box((c[0] + off[0], c[1] + off[1], c[2] + off[2]), size, m)
-                sc.box((c[0] + off[0] * 1.02, c[1], c[2] + off[2] * 1.02), (size[0] * 1.02, 0.12, size[2] * 1.02), sc.mat((0.3, 0.3, 0.3), 0.4, metal=0.8))
+                sc.box((c[0] + off[0] * 1.02, c[1] + off[1] * 1.02, c[2]), (size[0] * 1.02, size[1] * 1.02, 0.12), sc.mat((0.3, 0.3, 0.3), 0.4, metal=0.8))
             continue
         else:
             color = tuple(o.get("color", (0.36, 0.34, 0.31)))
             m = sc.mat(color, 0.85, noise=0.3, noise_scale=max(0.3, min(s) * 0.5))
             if o.get("shape") == "cylinder":
-                ob = sc.cylinder((c[0], c[1] - s[1] / 2, c[2]), (c[0], c[1] + s[1] / 2, c[2]), s[0] / 2, m)
+                ob = sc.cylinder((c[0], c[1], c[2] - s[2] / 2), (c[0], c[1], c[2] + s[2] / 2), s[0] / 2, m)
             else:
                 ob = sc.box(c, s, m, bevel=min(s) * 0.03)
         if "collapse_start" in o:
@@ -469,7 +469,7 @@ def main():
         hook = cfg["scene"](shot)  # 戻り値があれば hook(t_sim) をフレームごとに呼ぶ
     else:
         sc.world((0.25, 0.4, 0.65), (0.6, 0.68, 0.75))
-        sc.sun((0.4, 0.8, 0.5), 3.0)
+        sc.sun((0.4, -0.5, 0.8), 3.0)
         sc.ground("checker")
     particles = Particles(look)
     vmat = volume_material(look)

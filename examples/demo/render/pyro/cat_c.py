@@ -12,9 +12,9 @@ from scene_common import *  # noqa: F401,F403
 LOOK = dict(emission=0.0, flame_emission=0.0, glare=0.0, anisotropy=0.2, bounces=3)
 
 
-def haze(x0, x1, height, z0, z1, density, color=(0.85, 0.87, 0.9)):
+def haze(x0, x1, y0, y1, height, density, color=(0.85, 0.87, 0.9)):
     """一様な大気の霞 (遠景の空気遠近)。シミュレーション領域の奥に置く。"""
-    o = box(((x0 + x1) / 2, height / 2, (z0 + z1) / 2), (x1 - x0, height, z1 - z0), None)
+    o = box(((x0 + x1) / 2, (y0 + y1) / 2, height / 2), (x1 - x0, y1 - y0, height), None)
     m = bpy.data.materials.new("haze")
     m.use_nodes = True
     nt = m.node_tree
@@ -151,11 +151,11 @@ def _person_meshes(rng, pose):
 
 
 def crowd(rng, spots, variants):
-    """spots: (x, z, 身長, 向き, 上着の色, pose)。メッシュは数種類を使い回し、色はオブジェクトごとに割り当てる。"""
+    """spots: (x, y, 身長, 向き, 上着の色, pose)。メッシュは数種類を使い回し、色はオブジェクトごとに割り当てる。"""
     cache = {}
     pants = [(0.008, 0.009, 0.014), (0.02, 0.025, 0.04), (0.04, 0.045, 0.05), (0.012, 0.012, 0.012), (0.07, 0.055, 0.035)]
     hairs = [(0.012, 0.008, 0.005), (0.08, 0.045, 0.02), (0.22, 0.2, 0.18), (0.005, 0.005, 0.006), (0.14, 0.02, 0.02), (0.02, 0.03, 0.08)]
-    for n, (x, z, h, yaw, col, pose) in enumerate(spots):
+    for n, (x, y, h, yaw, col, pose) in enumerate(spots):
         key = (pose, n % variants)
         if key not in cache:
             cache[key] = _person_meshes(random.Random(pose * 37 + n % variants + 5), pose)
@@ -169,13 +169,13 @@ def crowd(rng, spots, variants):
             o = link(bpy.data.objects.new("human", me))
             o.material_slots[0].link = "OBJECT"
             o.material_slots[0].material = m
-            o.location, o.scale, o.rotation_euler.z = B((x, 0, z)), (w, w, k), yaw
+            o.location, o.scale, o.rotation_euler.z = (x, y, 0), (w, w, k), yaw
 
 
 _leaves = {}
 
 
-def leafy_tree(x, z, height, width, color, rng, trunk=True):
+def leafy_tree(x, y, height, width, color, rng, trunk=True):
     """小さな葉の房を幹の周りに不揃いに積んだ落葉樹。輪郭がほつれて先端が尖る。"""
     key = tuple(color)
     if key not in _leaves:
@@ -194,14 +194,14 @@ def leafy_tree(x, z, height, width, color, rng, trunk=True):
             meshes.append(me)
         _leaves[key] = meshes
     if trunk:
-        cylinder((x, 0, z), (x, height * 0.8, z), 0.09, mat((0.12, 0.10, 0.08), 0.9), r1=0.015, seg=5)
+        cylinder((x, y, 0), (x, y, height * 0.8), 0.09, mat((0.12, 0.10, 0.08), 0.9), r1=0.015, seg=5)
     n = int(9 + height * 1.6)
     for i in range(n):
         u = (i + rng.random()) / n
         spread = width * 0.5 * max(0.12, math.sin(math.pi * min(1.0, u * 0.85 + 0.12)) ** 0.8)
         r = max(0.35, width * 0.2 * (1.15 - 0.6 * u)) * rng.uniform(0.7, 1.3)
         o = link(bpy.data.objects.new("spray", rng.choice(_leaves[key])))
-        o.location = B((x + rng.uniform(-1, 1) * spread, height * (0.12 + 0.86 * u), z + rng.uniform(-1, 1) * spread))
+        o.location = (x + rng.uniform(-1, 1) * spread, y - rng.uniform(-1, 1) * spread, height * (0.12 + 0.86 * u))
         o.scale = (r, r, r * rng.uniform(1.1, 1.7))
         o.rotation_euler = (rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3), rng.random() * 6.28)
 
@@ -214,7 +214,7 @@ class CrumblingTower:
 
     def __init__(self, o, color, rng):
         self.o = o
-        (cx, cy, cz), (w, h, _) = o["center"], o["size"]
+        (cx, cy, cz), (w, _, h) = o["center"], o["size"]
         self.h = h
         r = np.random.default_rng(rng.randrange(1 << 30))
         rows, seg = self.ROWS, self.SEG
@@ -260,13 +260,13 @@ class CrumblingTower:
         self.me.materials.append(mat(color, 0.95, noise=0.14, noise_scale=h * 0.1, bump=0.08))
         self.me.polygons.foreach_set("use_smooth", np.ones(len(faces), bool))
         self.ob = link(bpy.data.objects.new("shell", self.me))
-        self.ob.location = B((cx, cy - h / 2, cz))
+        self.ob.location = (cx, cy, cz - h / 2)
         leg = mat((0.2, 0.19, 0.17), 0.9)
         rim = w / 2 * (0.60 + 0.40 * (0.75 / 0.75) ** 2)
         for i in range(28):
             a0, a1 = i / 28 * 6.2832, (i + 0.5) / 28 * 6.2832
             r0, r1 = rim * 1.03, rim * 0.97
-            cylinder((cx + r0 * math.cos(a0), 0, cz + r0 * math.sin(a0)), (cx + r1 * math.cos(a1), h * 0.075, cz + r1 * math.sin(a1)), w * 0.006, leg, seg=6)
+            cylinder((cx + r0 * math.cos(a0), cy - r0 * math.sin(a0), 0), (cx + r1 * math.cos(a1), cy - r1 * math.sin(a1), h * 0.075), w * 0.006, leg, seg=6)
 
     def _shell(self, p, u):
         """割れる前の殻の連続な変形: 片側が先に沈み、腰の高さでくびれて折れ、頂が傾く。"""
@@ -276,13 +276,13 @@ class CrumblingTower:
         fac = 1.0 + 0.16 * np.sin(th + self.phase[0]) + 0.07 * np.sin(3 * th + self.phase[1])
         side = np.cos(th - self.phase[2])
         v = z0 / h
-        y = z0 - o["sink"] * h * u * u * fac - u * h * 0.07 * (1 + side) * v
+        z = z0 - o["sink"] * h * u * u * fac - u * h * 0.07 * (1 + side) * v
         pinch = 1.0 - min(1.0, 2.2 * u) * np.exp(-((v - 0.42) / 0.14) ** 2) * (0.22 + 0.2 * side) + 0.07 * u * np.sin(4 * th + 9 * v + self.phase[0])
         radial = p[:, :2] / np.linalg.norm(p[:, :2], axis=1)[:, None]
         q = np.empty_like(p)
         q[:, :2] = p[:, :2] * pinch[:, None] + radial * 0.3 * u
-        q[:, 0] += np.sin(math.radians(o.get("tilt", 0.0)) * min(1.0, 2.0 * u) * 2.0) * np.maximum(y, 0.0)
-        q[:, 2] = y
+        q[:, 0] += np.sin(math.radians(o.get("tilt", 0.0)) * min(1.0, 2.0 * u) * 2.0) * np.maximum(z, 0.0)
+        q[:, 2] = z
         return q
 
     def update(self, t):
@@ -309,16 +309,16 @@ class CrumblingTower:
 
 def rugeley(shot):
     world((0.78, 0.82, 0.90), (0.98, 0.99, 1.0), strength=1.5, clouds=0.7, cloud_color=(0.74, 0.77, 0.83), cloud_scale=1.8)
-    sun((0.3, 0.8, 0.5), 1.0, angle=40)
+    sun((0.3, -0.5, 0.8), 1.0, angle=40)
     # 雨で濡れた暗い草地
-    box((0, -0.5, 0), (900, 1.0, 900), mat((0.022, 0.038, 0.014), 0.85, noise=0.55, noise_scale=1.4, bump=0.8))
+    box((0, 60, -0.5), (900, 900, 1.0), mat((0.022, 0.038, 0.014), 0.85, noise=0.55, noise_scale=1.4, bump=0.8))
     rng = random.Random(2)
     wet = mat((0.09, 0.095, 0.11), 0.08, noise=0.3, noise_scale=0.8, bump=0.05)
-    box((41.0, 0.02, 80), (21, 0.04, 56), wet)
+    box((41.0, -20, 0.02), (21, 56, 0.04), wet)
     white = mat((0.5, 0.5, 0.48), 0.4, noise=0)
     for i in range(14):
-        box((31.5 + i * 0.32, 0.05, 95 - i * 3.5), (0.14, 0.02, 1.8), white, rot_y=0.09)
-    box((30.6, 0.08, 80), (0.3, 0.16, 56), mat((0.3, 0.3, 0.28), 0.6))
+        box((31.5 + i * 0.32, -35 + i * 3.5, 0.05), (0.14, 1.8, 0.02), white, yaw=0.09)
+    box((30.6, -20, 0.08), (0.3, 56, 0.16), mat((0.3, 0.3, 0.28), 0.6))
 
     # 右手の樹林: 画面上の梢の高さ (frac = 横位置, top = 縦位置) をなぞる不揃いな落葉樹
     prof = [(0.40, 0.72), (0.45, 0.60), (0.50, 0.56), (0.56, 0.47), (0.63, 0.43), (0.70, 0.36), (0.74, 0.17), (0.80, 0.07), (0.88, 0.03), (1.10, 0.02)]
@@ -337,15 +337,15 @@ def rugeley(shot):
             x = 30 + (f - 0.5) * 1.087 * dist
             full = max(0.71 - top_at(f), 0.03) * 0.611 * dist + 1.75
             h = full * scale * rng.choice((0.72, 0.85, 0.92, 1.0, 1.0, 1.1)) * rng.uniform(0.92, 1.06)
-            leafy_tree(x, 100 - dist + rng.uniform(-2.0, 2.0), h, min(1.6 + h * 0.2, 4.6), greens[rng.randrange(4)], rng)
+            leafy_tree(x, dist - 40 - rng.uniform(-2.0, 2.0), h, min(1.6 + h * 0.2, 4.6), greens[rng.randrange(4)], rng)
     for i in range(520):  # 土手の下草と低木
         f = 0.41 + 0.70 * rng.random()
         d = rng.uniform(29, 36)
-        leafy_tree(30 + (f - 0.5) * 1.087 * d, 100 - d, rng.uniform(0.5, 1.7), rng.uniform(1.0, 2.2), greens[rng.randrange(4)], rng, trunk=False)
+        leafy_tree(30 + (f - 0.5) * 1.087 * d, d - 40, rng.uniform(0.5, 1.7), rng.uniform(1.0, 2.2), greens[rng.randrange(4)], rng, trunk=False)
     for i in range(330):  # 左奥の遠い木立
         x = rng.uniform(-70, 28) if i % 3 else rng.uniform(2, 24)
-        z = rng.uniform(-30, -8) if i % 3 else rng.uniform(-6, 2)
-        leafy_tree(x, z, rng.uniform(3.5, 9.0), rng.uniform(3.5, 6.0), greens[rng.randrange(4)], rng, trunk=False)
+        y = 60 - (rng.uniform(-30, -8) if i % 3 else rng.uniform(-6, 2))
+        leafy_tree(x, y, rng.uniform(3.5, 9.0), rng.uniform(3.5, 6.0), greens[rng.randrange(4)], rng, trunk=False)
 
     # 群衆: 数人ずつのかたまりを不規則に置く (カメラから 9-16 m)
     cols = [(0.008, 0.015, 0.05), (0.006, 0.006, 0.008), (0.006, 0.006, 0.008), (0.014, 0.016, 0.02), (0.012, 0.012, 0.014), (0.06, 0.008, 0.012), (0.01, 0.035, 0.14), (0.05, 0.055, 0.062), (0.02, 0.026, 0.018), (0.012, 0.07, 0.08), (0.22, 0.08, 0.11), (0.16, 0.17, 0.2)]
@@ -357,20 +357,20 @@ def rugeley(shot):
         for _ in range(rng.choice((2, 3, 3, 4))):
             d = gd + rng.uniform(-0.9, 0.9)
             x = 30 + (gf - 0.5) * 1.087 * gd + rng.uniform(-0.65, 0.65)
-            z = 100 - d
-            if any((x - a) ** 2 + (z - b) ** 2 < 0.2 for a, b in taken):
+            y = d - 40
+            if any((x - a) ** 2 + (y - b) ** 2 < 0.2 for a, b in taken):
                 continue
-            taken.append((x, z))
+            taken.append((x, y))
             h = rng.uniform(1.55, 1.86) if rng.random() > 0.08 else rng.uniform(1.05, 1.3)
-            spots.append((x, z, h, rng.gauss(0, 0.45), rng.choice(cols), rng.choice((0, 0, 0, 0, 1, 2, 4, 4, 3))))
-    spots.append((30 + 0.25 * 1.087 * 7.2, 100 - 7.2, 1.84, 0.12, (0.028, 0.035, 0.018), 1))  # 手前で撮影する男性
-    spots.append((30 + 0.43 * 1.087 * 6.0, 94.0, 1.3, -0.1, (0.02, 0.05, 0.14), 0))  # 子供
+            spots.append((x, y, h, rng.gauss(0, 0.45), rng.choice(cols), rng.choice((0, 0, 0, 0, 1, 2, 4, 4, 3))))
+    spots.append((30 + 0.25 * 1.087 * 7.2, 7.2 - 40, 1.84, 0.12, (0.028, 0.035, 0.018), 1))  # 手前で撮影する男性
+    spots.append((30 + 0.43 * 1.087 * 6.0, -34.0, 1.3, -0.1, (0.02, 0.05, 0.14), 0))  # 子供
     crowd(rng, spots, 4)
     phone = mat((0.008, 0.008, 0.01), 0.15, noise=0)
-    for x, z, h, yaw, col, pose in spots:
+    for x, y, h, yaw, col, pose in spots:
         if pose in (1, 2):
             k = h / 1.75
-            box((x + 0.07 * k - math.sin(yaw) * 0.28, 1.72 * k, z - 0.29 * k), (0.15 * k, 0.085 * k, 0.015), phone, rot_y=yaw)
+            box((x + 0.07 * k - math.sin(yaw) * 0.28, y + 0.29 * k, 1.72 * k), (0.15 * k, 0.015, 0.085 * k), phone, yaw=yaw)
 
     towers = [CrumblingTower(o, (0.23, 0.165, 0.14), rng) for o in shot["obstacles"]]
 
@@ -380,8 +380,8 @@ def rugeley(shot):
 
     pole = mat((0.16, 0.17, 0.18), 0.4, metal=0.8, noise=0)
     x = 30 - 0.33 * 1.087 * 40
-    cylinder((x, 0, 60), (x, 9, 60), 0.09, pole)
-    box((x + 0.3, 9.0, 60), (0.75, 0.16, 0.25), pole)
+    cylinder((x, 0, 0), (x, 0, 9), 0.09, pole)
+    box((x + 0.3, 0, 9.0), (0.75, 0.25, 0.16), pole)
     if shot["look"].get("droplets", 1):  # レンズに付いた雨滴 (カメラ直前の薄い円板。look の droplets=0 で切れる)
         drop = bpy.data.materials.new("droplet")
         drop.use_nodes = True
@@ -397,8 +397,8 @@ def rugeley(shot):
         for fx, fy, r in ((0.90, 0.16, 0.030), (0.79, 0.52, 0.026), (0.085, 0.86, 0.020), (0.62, 0.08, 0.012), (0.93, 0.62, 0.016), (0.31, 0.78, 0.010)):
             d = 1.0
             half = math.tan(math.radians(cam["vfov"]) / 2) * d
-            pos = (30 + (fx - 0.5) * 2 * half, cam["position"][1] + (cam["target"][1] - cam["position"][1]) / 70 * d + (0.5 - fy) * 2 * half * 9 / 16, 100 - d)
-            sphere(pos, r * half * 1.8, drop, scale=(1.0, 1.15, 0.05))
+            pos = (30 + (fx - 0.5) * 2 * half, cam["position"][1] + d, cam["position"][2] + (cam["target"][2] - cam["position"][2]) / 70 * d + (0.5 - fy) * 2 * half * 9 / 16)
+            sphere(pos, r * half * 1.8, drop, scale=(1.0, 0.05, 1.15))
     if shot["look"].get("merge_static", 1):
         merge_static([tw.ob for tw in towers])
     hook(0.0)
@@ -407,31 +407,33 @@ def rugeley(shot):
 
 # ── hna: 高所から見下ろす更地と中国の中層住宅街 ──
 def _slab_block(center, size, wall, rng, roof_dark=False, balcony=None):
-    """連続窓とバルコニーの帯を持つ集合住宅。"""
+    """連続窓とバルコニーの帯を持つ集合住宅。size は (幅 x, 奥行 y, 高さ z)。"""
     cx, cy, cz = center
-    w, h, d = size
+    w, d, h = size
     parent = link(bpy.data.objects.new("blk", None))
-    parent.location = B((cx, cy - h / 2, cz))
-    objs = [box((0, h / 2, 0), (w, h, d), mat(wall, 0.85, noise=0.18, noise_scale=1.5))]
+    parent.location = (cx, cy, cz - h / 2)
+    objs = [box((0, 0, h / 2), (w, d, h), mat(wall, 0.85, noise=0.18, noise_scale=1.5))]
     win = mat((0.15, 0.175, 0.175), 0.3, noise=0.8, noise_scale=0.7, bump=0)
     slab = mat(tuple(min(1, c * 1.15) for c in (balcony or wall)), 0.7, noise=0.15)
     fh = 1.5
     floors = max(1, int(h / fh))
     nb = max(2, int(w / 1.3))
     for f in range(floors):
-        y = f * fh
+        z = f * fh
         for i in range(nb):
             if rng.random() < 0.92:
-                objs.append(box((-w / 2 + (i + 0.5) * w / nb, y + 0.95, d / 2 + 0.02), (w / nb * 0.7, 0.75, 0.06), win))
-        objs.append(box((0, y + 0.4, d / 2 + 0.14), (w * 0.98, 0.34, 0.28), slab))
+                objs.append(box((-w / 2 + (i + 0.5) * w / nb, -(d / 2 + 0.02), z + 0.95), (w / nb * 0.7, 0.06, 0.75), win))
+        objs.append(box((0, -(d / 2 + 0.14), z + 0.4), (w * 0.98, 0.28, 0.34), slab))
         for i in range(max(1, int(d / 1.6))):
             nd = max(1, int(d / 1.6))
             for s in (-1, 1):
-                objs.append(box((s * (w / 2 + 0.02), y + 0.95, -d / 2 + (i + 0.5) * d / nd), (0.06, 0.7, d / nd * 0.55), win))
+                objs.append(box((s * (w / 2 + 0.02), d / 2 - (i + 0.5) * d / nd, z + 0.95), (0.06, d / nd * 0.55, 0.7), win))
     roof = mat((0.045, 0.047, 0.045) if roof_dark else (0.28, 0.28, 0.27), 0.9, noise=0.5, noise_scale=0.8)
-    objs.append(box((0, h + 0.06, 0), (w * 1.02, 0.12, d * 1.02), roof))
+    objs.append(box((0, 0, h + 0.06), (w * 1.02, d * 1.02, 0.12), roof))
     for k in range(int(w * d / 6) + 1):
-        objs.append(box((rng.uniform(-w, w) * 0.4, h + 0.45, rng.uniform(-d, d) * 0.4), (rng.uniform(0.3, 1.4), rng.uniform(0.25, 0.9), rng.uniform(0.3, 1.2)), slab if k % 3 else roof))
+        x, y = rng.uniform(-w, w) * 0.4, -rng.uniform(-d, d) * 0.4
+        sx, sz, sy = rng.uniform(0.3, 1.4), rng.uniform(0.25, 0.9), rng.uniform(0.3, 1.2)
+        objs.append(box((x, y, h + 0.45), (sx, sy, sz), slab if k % 3 else roof))
     for o in objs:
         o.parent = parent
     return parent
@@ -439,69 +441,69 @@ def _slab_block(center, size, wall, rng, roof_dark=False, balcony=None):
 
 def hna(shot):
     world((0.72, 0.78, 0.78), (0.93, 0.95, 0.92), strength=1.6, clouds=0.35, cloud_color=(0.94, 0.95, 0.95))
-    sun((-0.7, 0.6, 0.35), 1.8, angle=30)
+    sun((-0.7, -0.35, 0.6), 1.8, angle=30)
     ground("none")
-    box((0, -0.5, 0), (900, 1.0, 900), mat((0.14, 0.065, 0.038), 0.95, noise=0.45, noise_scale=2.5, bump=0.8))
+    box((0, 40, -0.5), (900, 900, 1.0), mat((0.14, 0.065, 0.038), 0.95, noise=0.45, noise_scale=2.5, bump=0.8))
     rng = random.Random(8)
     white, cream, grey, pink, blue = (0.50, 0.52, 0.45), (0.50, 0.46, 0.34), (0.27, 0.30, 0.29), (0.42, 0.33, 0.28), (0.24, 0.35, 0.42)
     # 中景の集合住宅
-    for x, z, w, h, d, c in ((-8, 2, 8, 12, 5, white), (1, 8, 7, 8, 4, white), (7, -6, 6, 14, 5, cream), (13, 3, 6.5, 9, 4.5, cream), (-3, -12, 9, 17, 5, grey),
-                             (19, -14, 7, 13, 5, white), (38, -4, 7, 10, 5, blue), (41, 10, 6, 7, 5, white), (-14, 16, 7, 9, 6, pink), (34, -12, 5.5, 33, 5, white)):
-        _slab_block((x, h / 2, z), (w, h, d), c, rng)
-    _slab_block((9, 1.6, 6), (13, 3.2, 3), cream, rng)  # 更地の奥の低い長屋
+    for x, y, w, d, h, c in ((-8, 38, 8, 5, 12, white), (1, 32, 7, 4, 8, white), (7, 46, 6, 5, 14, cream), (13, 37, 6.5, 4.5, 9, cream), (-3, 52, 9, 5, 17, grey),
+                             (19, 54, 7, 5, 13, white), (38, 44, 7, 5, 10, blue), (41, 30, 6, 5, 7, white), (-14, 24, 7, 6, 9, pink), (34, 52, 5.5, 5, 33, white)):
+        _slab_block((x, y, h / 2), (w, d, h), c, rng)
+    _slab_block((9, 34, 1.6), (13, 3, 3.2), cream, rng)  # 更地の奥の低い長屋
     # 左手前の黒い屋根の低層棟
-    for x, z, w, h, d in ((2.5, 27, 5, 4.2, 10), (-3, 32, 6, 5.0, 7), (6.5, 38, 6, 3.4, 5), (0, 42, 7, 4.5, 6), (-6, 22, 5, 6.0, 8), (10, 42.5, 3.5, 2.6, 4)):
-        _slab_block((x, h / 2, z), (w, h, d), (0.22, 0.25, 0.23), rng, roof_dark=True)
+    for x, y, w, d, h in ((2.5, 13, 5, 10, 4.2), (-3, 8, 6, 7, 5.0), (6.5, 2, 6, 5, 3.4), (0, -2, 7, 6, 4.5), (-6, 18, 5, 8, 6.0), (10, -2.5, 3.5, 4, 2.6)):
+        _slab_block((x, y, h / 2), (w, d, h), (0.22, 0.25, 0.23), rng, roof_dark=True)
     # 遠景の高層群と霞
-    for row, z in enumerate((-30, -48, -70, -100, -140)):
+    for row, y in enumerate((70, 88, 110, 140, 180)):
         for i in range(22):
             x = -110 + i * 11 + rng.uniform(-4, 4) + row * 3
             h = rng.uniform(6, 14 + row * 4)
             if row < 2 and rng.random() < 0.18:
                 h += 10
-            building((x, h / 2, z + rng.uniform(-6, 6)), (rng.uniform(4, 8), h, rng.uniform(4, 6)), color=rng.choice([white, cream, grey, pink]), floors=int(h / 2), seed=row * 100 + i)
+            building((x, y - rng.uniform(-6, 6), h / 2), (rng.uniform(4, 8), rng.uniform(4, 6), h), color=rng.choice([white, cream, grey, pink]), floors=int(h / 2), seed=row * 100 + i)
     if shot["look"].get("haze", 1):  # 湿った大気の霞。遠いほど白緑に溶ける
-        haze(-220, 260, 70, -220, -34, 0.012, (0.86, 0.90, 0.85))
-        haze(-150, 180, 45, -33, -9, 0.012, (0.86, 0.90, 0.85))
+        haze(-220, 260, 74, 260, 70, 0.012, (0.86, 0.90, 0.85))
+        haze(-150, 180, 49, 73, 45, 0.012, (0.86, 0.90, 0.85))
     # 中央奥の青いガラスの高層棟と赤い縦看板
     glass = mat((0.035, 0.075, 0.095), 0.2, metal=0.4, noise=0.5, noise_scale=0.6, bump=0)
     rib = mat((0.35, 0.4, 0.4), 0.6)
-    box((11.0, 22, -36), (8.0, 44, 6), glass)
+    box((11.0, 76, 22), (8.0, 6, 44), glass)
     for i in range(30):
-        box((11.0, 1.4 * i, -32.9), (8.1, 0.12, 0.15), rib)
+        box((11.0, 72.9, 1.4 * i), (8.1, 0.15, 0.12), rib)
     for x in (7.0, 11.0, 15.0):
-        box((x, 22, -32.85), (0.25, 44, 0.2), rib)
-    box((14.2, 34, -32.6), (1.4, 14, 0.2), mat((0.35, 0.02, 0.015), 0.6))
+        box((x, 72.85, 22), (0.25, 0.2, 44), rib)
+    box((14.2, 72.6, 34), (1.4, 0.2, 14), mat((0.35, 0.02, 0.015), 0.6))
     for i in range(8):
-        box((14.2, 28.5 + i * 1.55, -32.45), (0.8, 0.8, 0.05), mat((0.75, 0.55, 0.12), 0.6))
-    for x0, z0, n in ((-12, 10, 40), (0, -3, 24), (33, 2, 30), (-16, 30, 40)):  # 街路樹の塊
+        box((14.2, 72.45, 28.5 + i * 1.55), (0.8, 0.05, 0.8), mat((0.75, 0.55, 0.12), 0.6))
+    for x0, y0, n in ((-12, 30, 40), (0, 43, 24), (33, 38, 30), (-16, 10, 40)):  # 街路樹の塊
         for i in range(n):
-            tree((x0 + rng.uniform(-6, 6), 0, z0 + rng.uniform(-3, 3)), rng.uniform(1.2, 3.0), color=(0.055, 0.105, 0.035), seed=i, trunk=False)
+            tree((x0 + rng.uniform(-6, 6), y0 - rng.uniform(-3, 3), 0), rng.uniform(1.2, 3.0), color=(0.055, 0.105, 0.035), seed=i, trunk=False)
     for i in range(70):
         x = rng.uniform(-25, 55)
-        tree((x, 0, rng.uniform(-24, -8) if i % 2 else rng.uniform(-2, 8) if x < 8 or x > 34 else -18), rng.uniform(1.5, 3.5), seed=i)
+        tree((x, 40 - (rng.uniform(-24, -8) if i % 2 else rng.uniform(-2, 8) if x < 8 or x > 34 else -18), 0), rng.uniform(1.5, 3.5), seed=i)
     # 更地の瓦礫と盛り土
     rubble = [mat(c, 0.95, noise=0.4, noise_scale=0.5) for c in ((0.19, 0.09, 0.05), (0.27, 0.15, 0.09), (0.22, 0.20, 0.18), (0.10, 0.06, 0.04))]
     for i in range(2600):
-        x, z = rng.uniform(6, 40), rng.uniform(8, 44)
+        x, y = rng.uniform(6, 40), 40 - rng.uniform(8, 44)
         s = 0.1 + 0.55 * rng.random() ** 4
-        box((x, s * 0.2, z), (s * rng.uniform(0.6, 2.0), s * 0.5, s), rubble[i % 4], rot_y=rng.uniform(0, 3.14))
-    for x, z, r in ((33, 24, 5.0), (37, 17, 4.0), (30, 30, 2.5), (9, 16, 2.0)):
-        sphere((x, -r * 0.55, z), r, rubble[1], scale=(1.3, 1.0, 1.0), rough=0.12, seed=int(r * 10))
-    heap = sphere((22, 0, 16), 5.5, rubble[2], scale=(1.0, 0.55, 0.9), rough=0.22, seed=4)
+        box((x, y, s * 0.2), (s * rng.uniform(0.6, 2.0), s, s * 0.5), rubble[i % 4], yaw=rng.uniform(0, 3.14))
+    for x, y, r in ((33, 16, 5.0), (37, 23, 4.0), (30, 10, 2.5), (9, 24, 2.0)):
+        sphere((x, y, -r * 0.55), r, rubble[1], scale=(1.3, 1.0, 1.0), rough=0.12, seed=int(r * 10))
+    heap = sphere((22, 24, 0), 5.5, rubble[2], scale=(1.0, 0.9, 0.55), rough=0.22, seed=4)
 
     # 解体される高層棟: 白い躯体 + 黄色い庇の帯。下階ほど解体が進み骨組みが見える
     o = shot["obstacles"][0]
-    cx, cz = o["center"][0], o["center"][2]
-    w, h, d = o["size"]
+    cx, cy = o["center"][0], o["center"][1]
+    w, d, h = o["size"]
     root = link(bpy.data.objects.new("target", None))
-    root.location = B((cx, 0, cz))
+    root.location = (cx, cy, 0)
     cuts = (0.0, 10.85, 20.15, h + 4.0)  # 下段・中段・上段の境 (階の境目)
     secs = []
-    for y0 in cuts[:3]:
+    for z0 in cuts[:3]:
         e = link(bpy.data.objects.new("section", None))
         e.parent = root
-        e.location = (0, 0, y0)
+        e.location = (0, 0, z0)
         secs.append(e)
     objs = []
     body = mat((0.56, 0.55, 0.44), 0.85, noise=0.35, noise_scale=0.9)
@@ -516,41 +518,39 @@ def hna(shot):
         return [box(((max(x0, e0) + min(x1, e1)) / 2, center[1], center[2]), (min(x1, e1) - max(x0, e0), size[1], size[2]), material)
                 for e0, e1 in zip(edges, edges[1:]) if min(x1, e1) - max(x0, e0) > 0.01]
 
-    for y0, y1 in ((0.0, cuts[1]), (cuts[1], cuts[2]), (cuts[2], cuts[2] + 4.65), (cuts[2] + 4.65, h)):
-        objs.extend(xbox((0, (y0 + y1) / 2, -0.6), (w * 0.86, y1 - y0, d * 0.8), body))
-        top = y1 + (2.0 if y1 == h else 0.0)
+    for z0, z1 in ((0.0, cuts[1]), (cuts[1], cuts[2]), (cuts[2], cuts[2] + 4.65), (cuts[2] + 4.65, h)):
+        objs.extend(xbox((0, 0.6, (z0 + z1) / 2), (w * 0.86, d * 0.8, z1 - z0), body))
+        top = z1 + (2.0 if z1 == h else 0.0)
         for side in (-1, 1):  # 左右の張り出し (階段室と住戸)
-            objs.append(box((side * w * 0.39, (y0 + top) / 2, 0.2), (w * 0.22, top - y0, d * 0.95), body))
+            objs.append(box((side * w * 0.39, -0.2, (z0 + top) / 2), (w * 0.22, d * 0.95, top - z0), body))
     nf = int(h / 1.55)
     for f in range(nf):
-        y = f * 1.55
+        z = f * 1.55
         low = f < 4
-        objs.extend(xbox((0, y + 0.75, d / 2 - 0.9), (w * 0.56, 1.3, 0.2), dark))
+        objs.extend(xbox((0, -(d / 2 - 0.9), z + 0.75), (w * 0.56, 0.2, 1.3), dark))
         if low:
-            objs.extend(xbox((0, y + 1.5, d / 2 - 0.35), (w * 0.62, 0.22, 1.3), body))
+            objs.extend(xbox((0, -(d / 2 - 0.35), z + 1.5), (w * 0.62, 1.3, 0.22), body))
         else:  # 手前に張り出した弧状のバルコニー (床版と腰壁)
             for k in range(6):
                 xa, xb = (k / 6 - 0.5) * w * 0.62, ((k + 1) / 6 - 0.5) * w * 0.62
-                za, zb = (d / 2 - 0.05 + 0.95 * (1 - (2 * xx / (w * 0.62)) ** 2) for xx in (xa, xb))
-                L, yaw = math.hypot(xb - xa, zb - za), math.atan2(zb - za, xb - xa)
-                for size, yy, zz in (((L * 1.03, 0.18, 0.9), 1.5, -0.4), ((L * 1.03, 0.4, 0.08), 1.32, 0.0)):
-                    ob = box(((xa + xb) / 2, y + yy, (za + zb) / 2 + zz), size, yellow)
-                    ob.rotation_euler.z = -yaw  # sim の z は Blender の -y
-                    objs.append(ob)
+                ya, yb = (-(d / 2 - 0.05 + 0.95 * (1 - (2 * xx / (w * 0.62)) ** 2)) for xx in (xa, xb))
+                L, yaw = math.hypot(xb - xa, yb - ya), math.atan2(yb - ya, xb - xa)
+                for size, zz, yy in (((L * 1.03, 0.9, 0.18), 1.5, 0.4), ((L * 1.03, 0.08, 0.4), 1.32, 0.0)):
+                    objs.append(box(((xa + xb) / 2, (ya + yb) / 2 + yy, z + zz), size, yellow, yaw=yaw))
         for i in range(5):
-            objs.append(box((-w * 0.25 + i * w * 0.125, y + 0.75, d / 2 - 0.15), (0.16, 1.5, 0.16), body))
+            objs.append(box((-w * 0.25 + i * w * 0.125, -(d / 2 - 0.15), z + 0.75), (0.16, 0.16, 1.5), body))
         for side in (-1, 1):
-            objs.append(box((side * w * 0.39, y + 0.85, d * 0.475 + 0.3), (w * 0.13, 0.8, 0.08), dark if low else win))
+            objs.append(box((side * w * 0.39, -(d * 0.475 + 0.3), z + 0.85), (w * 0.13, 0.08, 0.8), dark if low else win))
             for i in range(3):
-                objs.append(box((side * (w / 2 + 0.02), y + 0.85, -d * 0.3 + i * d * 0.3), (0.08, 0.75, d * 0.17), dark if low or rng.random() < 0.3 else win))
+                objs.append(box((side * (w / 2 + 0.02), d * 0.3 - i * d * 0.3, z + 0.85), (0.08, d * 0.17, 0.75), dark if low or rng.random() < 0.3 else win))
         if 3 <= f <= 11 or low:  # 内壁を抜かれた開口と折れた床版
             for _ in range(5 if low else 3):
                 xx = -w * 0.5 + rng.uniform(0, w * 0.24) if not low else rng.uniform(-w * 0.5, w * 0.5)
-                objs.append(box((xx, y + rng.uniform(0.3, 1.0), d * 0.475 + 0.28), (rng.uniform(0.3, 1.3), rng.uniform(0.5, 1.3), 0.14), dark))
-                slab = box((xx + rng.uniform(-0.4, 0.4), y + rng.uniform(0.0, 0.3), d * 0.475 + 0.45), (rng.uniform(0.5, 1.4), 0.12, 0.6), body)
+                objs.append(box((xx, -(d * 0.475 + 0.28), z + rng.uniform(0.3, 1.0)), (rng.uniform(0.3, 1.3), 0.14, rng.uniform(0.5, 1.3)), dark))
+                slab = box((xx + rng.uniform(-0.4, 0.4), -(d * 0.475 + 0.45), z + rng.uniform(0.0, 0.3)), (rng.uniform(0.5, 1.4), 0.6, 0.12), body)
                 slab.rotation_euler = (rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), 0)
                 objs.append(slab)
-    objs.extend(xbox((w * 0.1, h + 1.2, -0.5), (w * 0.4, 2.4, d * 0.4), body))
+    objs.extend(xbox((w * 0.1, 0.5, h + 1.2), (w * 0.4, d * 0.4, 2.4), body))
     # 上段の塊: 列と高さで 6 分割し、折れた後にそれぞれ別の向きへ崩れていく
     pieces, rp = {}, random.Random(17)
     for col in range(3):
@@ -577,11 +577,13 @@ def hna(shot):
     rc = random.Random(31)
     chunks = []
     for i in range(22):
-        y0 = rc.uniform(9, 27)
-        ob = box((cx, y0, cz), (rc.uniform(0.3, 1.6), rc.uniform(0.15, 0.8), rc.uniform(0.3, 1.0)), body if i % 6 else yellow)
+        z0 = rc.uniform(9, 27)
+        sx, sz, sy = rc.uniform(0.3, 1.6), rc.uniform(0.15, 0.8), rc.uniform(0.3, 1.0)
+        ob = box((cx, cy, z0), (sx, sy, sz), body if i % 6 else yellow)
         ob.hide_render = True
-        chunks.append((ob, (cx + rc.uniform(-5.5, 3.0), y0, cz + rc.uniform(2.0, 5.0)), (rc.uniform(-5.0, 1.5), rc.uniform(-3.0, 0.5), rc.uniform(0.5, 3.5)),
-                       (rc.uniform(-4, 4), rc.uniform(-4, 4), rc.uniform(-4, 4)), o["collapse_start"] + rc.uniform(0.9, 2.4)))
+        p0 = (cx + rc.uniform(-5.5, 3.0), cy - rc.uniform(2.0, 5.0), z0)
+        vx, vz, vy = rc.uniform(-5.0, 1.5), rc.uniform(-3.0, 0.5), -rc.uniform(0.5, 3.5)
+        chunks.append((ob, p0, (vx, vy, vz), (rc.uniform(-4, 4), rc.uniform(-4, 4), rc.uniform(-4, 4)), o["collapse_start"] + rc.uniform(0.9, 2.4)))
     if shot["look"].get("merge_static", 1):
         merge_static([root, heap] + [c[0] for c in chunks], rigid_parents=secs[:2] + [p[0] for p in pieces.values()])
 
@@ -589,7 +591,7 @@ def hna(shot):
         u = min(1.0, max(0.0, (t - o["collapse_start"]) / o["collapse_duration"]))
         u2 = u * u
         # 下の階から潰れて沈む (潰れた分は地面の下へ消える)。途中で折れ、上段は左手前へ倒れ込みながら落ちる
-        root.location = B((cx - 1.2 * u2, -h * o["sink"] * u2, cz))
+        root.location = (cx - 1.2 * u2, cy, -h * o["sink"] * u2)
         root.rotation_euler.y = -math.radians(o["tilt"]) * u2 * 0.5
         k_top = min(1.0, max(0.0, (u - 0.22) / 0.55)) ** 1.5
         k_mid = min(1.0, max(0.0, (u - 0.35) / 0.5)) ** 1.5
@@ -603,13 +605,13 @@ def hna(shot):
             e.rotation_euler = tuple(a * k_break for a in turn)
         for ob, p0, v, spin, t0 in chunks:
             dt = t - t0
-            y = p0[1] + v[1] * dt - 4.9 * dt * dt
-            ob.hide_render = dt < 0 or y < 0
+            z = p0[2] + v[2] * dt - 4.9 * dt * dt
+            ob.hide_render = dt < 0 or z < 0
             if not ob.hide_render:
-                ob.location = B((p0[0] + v[0] * dt, y, p0[2] + v[2] * dt))
+                ob.location = (p0[0] + v[0] * dt, p0[1] + v[1] * dt, z)
                 ob.rotation_euler = tuple(a * dt for a in spin)
         heap.scale.z = 0.05 + 0.6 * u
-        heap.location = B((cx, -0.3, cz))
+        heap.location = (cx, cy, -0.3)
 
     return hook
 
@@ -677,51 +679,51 @@ def _altocumulus_world():
 
 def haboob(shot):
     _altocumulus_world()
-    sun((0.72, 0.30, 0.62), 6.5, color=(1.0, 0.70, 0.48), angle=2.0)
+    sun((0.72, -0.62, 0.30), 6.5, color=(1.0, 0.70, 0.48), angle=2.0)
     if shot["look"].get("haze", 1):
-        haze(-260, -6, 70, -200, 40, 0.012, (0.80, 0.50, 0.30))
+        haze(-260, -6, 26.5, 266.5, 70, 0.012, (0.80, 0.50, 0.30))
     ground("none")
-    box((42, -0.5, 0), (3000, 1.0, 3000), mat((0.022, 0.013, 0.009), 0.95, noise=0.4, noise_scale=4.0))
+    box((42, 66.5, -0.5), (3000, 3000, 1.0), mat((0.022, 0.013, 0.009), 0.95, noise=0.4, noise_scale=4.0))
     if shot["look"].get("haze", 1):
-        haze(-600, 700, 26, -600, -40, 0.004, (0.90, 0.68, 0.48))
+        haze(-600, 700, 106.5, 666.5, 26, 0.004, (0.90, 0.68, 0.48))
     rng = random.Random(5)
     walls = [mat(c, 0.9, noise=0.25, noise_scale=1.0) for c in ((0.012, 0.006, 0.004), (0.022, 0.012, 0.008), (0.006, 0.005, 0.005), (0.032, 0.022, 0.016))]
     red = mat((0.10, 0.016, 0.008), 0.8, noise=0.4, noise_scale=0.5)
     flat = mat((0.10, 0.075, 0.06), 0.8, noise=0.3, noise_scale=1.5)
     dark = mat((0.012, 0.01, 0.01), 0.5, noise=0)
 
-    def house(x, z, w, h, d, tile):
-        box((x, h / 2, z), (w, h, d), walls[rng.randrange(4)])
+    def house(x, y, w, h, d, tile):  # w: 幅 (x)、h: 高さ (z)、d: 奥行 (y)
+        box((x, y, h / 2), (w, d, h), walls[rng.randrange(4)])
         if tile:  # 寄棟の瓦屋根
-            o = cylinder((x, h, z), (x, h + h * 0.4, z), max(w, d) * 0.72, red, r1=max(w, d) * 0.18, seg=4, smooth=False)
+            o = cylinder((x, y, h), (x, y, h + h * 0.4), max(w, d) * 0.72, red, r1=max(w, d) * 0.18, seg=4, smooth=False)
             o.rotation_mode = "XYZ"
             o.rotation_euler = (0, 0, math.pi / 4)
         else:
-            box((x, h + 0.12, z), (w * 1.05, 0.25, d * 1.05), flat if rng.random() < 0.5 else walls[2])
+            box((x, y, h + 0.12), (w * 1.05, d * 1.05, 0.25), flat if rng.random() < 0.5 else walls[2])
             for k in range(3):
-                box((x + rng.uniform(-w, w) * 0.35, h + 0.45, z + rng.uniform(-d, d) * 0.35), (0.5, 0.4, 0.5), walls[rng.randrange(4)])
+                box((x + rng.uniform(-w, w) * 0.35, y - rng.uniform(-d, d) * 0.35, h + 0.45), (0.5, 0.5, 0.4), walls[rng.randrange(4)])
         for i in range(int(w / 0.9)):
-            box((x - w / 2 + 0.6 + i * 0.9, h * 0.55, z + d / 2 + 0.03), (0.4, 0.5, 0.05), dark)
+            box((x - w / 2 + 0.6 + i * 0.9, y - d / 2 - 0.03, h * 0.55), (0.4, 0.05, 0.5), dark)
 
     for i in range(650):  # 地平まで続く市街
-        z = rng.uniform(-30, 72)
+        y = 66.5 - rng.uniform(-30, 72)
         x = rng.uniform(-30, 114)
-        house(x, z, rng.uniform(1.8, 4.5), rng.uniform(0.8, 2.2) * (1.8 if rng.random() < 0.06 else 1.0), rng.uniform(1.6, 3.5), rng.random() < 0.2)
+        house(x, y, rng.uniform(1.8, 4.5), rng.uniform(0.8, 2.2) * (1.8 if rng.random() < 0.06 else 1.0), rng.uniform(1.6, 3.5), rng.random() < 0.2)
     for i in range(900):
-        x, z = rng.uniform(-30, 114), rng.uniform(-30, 76)
-        tree((x, 0, z), rng.uniform(1.2, 3.4), color=(0.012, 0.014, 0.006), seed=i, trunk=False)
+        x, y = rng.uniform(-30, 114), 66.5 - rng.uniform(-30, 76)
+        tree((x, y, 0), rng.uniform(1.2, 3.4), color=(0.012, 0.014, 0.006), seed=i, trunk=False)
     # 手前の屋根と大きな樹木
-    for x, z, w, h, d, t in ((33.5, 72, 4.5, 3.6, 4, True), (29, 66, 4, 3.0, 4, True), (37, 62, 3.5, 2.6, 3, True), (51, 70, 9, 3.0, 4.5, False), (55, 62, 7, 3.4, 4, False), (45, 76, 4, 2.0, 3, False), (58, 76, 5, 2.6, 4, False)):
-        house(x, z, w, h, d, t)
-    for x, z, h in ((38.5, 74, 7.9), (40.6, 73, 7.2), (36.4, 71, 6.4), (39.5, 76, 6.0), (41.8, 75, 5.6), (35.0, 74, 4.8), (45, 68, 4.5), (47, 78, 3.0), (31, 77, 3.6), (43, 80, 2.6)):
+    for x, y, w, h, d, t in ((33.5, -5.5, 4.5, 3.6, 4, True), (29, 0.5, 4, 3.0, 4, True), (37, 4.5, 3.5, 2.6, 3, True), (51, -3.5, 9, 3.0, 4.5, False), (55, 4.5, 7, 3.4, 4, False), (45, -9.5, 4, 2.0, 3, False), (58, -9.5, 5, 2.6, 4, False)):
+        house(x, y, w, h, d, t)
+    for x, y, h in ((38.5, -7.5, 7.9), (40.6, -6.5, 7.2), (36.4, -4.5, 6.4), (39.5, -9.5, 6.0), (41.8, -8.5, 5.6), (35.0, -7.5, 4.8), (45, -1.5, 4.5), (47, -11.5, 3.0), (31, -10.5, 3.6), (43, -13.5, 2.6)):
         for k in range(3):
-            tree((x + rng.uniform(-0.9, 0.9), -k * 0.7, z + rng.uniform(-1, 1)), h, width=h * 0.55, color=(0.016, 0.016, 0.005), seed=int(x * 3) + k, trunk=False)
+            tree((x + rng.uniform(-0.9, 0.9), y - rng.uniform(-1, 1), -k * 0.7), h, width=h * 0.55, color=(0.016, 0.016, 0.005), seed=int(x * 3) + k, trunk=False)
     # 遠くの低い岩山 (砂塵に飲み込まれる)。裾を長く引いた尾根の断面を厚みのある板にする
     ridge = ((45.6, 0.0), (48.0, 4.2), (49.6, 6.2), (50.5, 7.1), (51.1, 7.6), (51.7, 7.35), (52.3, 7.65),
              (53.0, 7.55), (53.8, 7.0), (55.0, 6.0), (57.0, 4.0), (59.2, 0.0))
     verts, faces = [], []
-    for x, y in ridge:
-        verts += [B((x, 0, 31.5)), B((x, y - 0.4, 31.5)), B((x, y, 30)), B((x, 0, 28))]
+    for x, z in ridge:
+        verts += [(x, 35, 0), (x, 35, z - 0.4), (x, 36.5, z), (x, 38.5, 0)]
     for i in range(len(ridge) - 1):
         q = 4 * i
         faces += [(q, q + 4, q + 5, q + 1), (q + 1, q + 5, q + 6, q + 2), (q + 2, q + 6, q + 7, q + 3)]
@@ -731,21 +733,21 @@ def haboob(shot):
     link(bpy.data.objects.new("ridge", me))
     # 手前のヤシの木
     trunk, frond = mat((0.03, 0.018, 0.01), 0.9), mat((0.012, 0.016, 0.006), 0.8)
-    for x, z, h in ((34.5, 70, 6.6), (47.5, 66, 5.8), (49.0, 67, 4.8), (31.0, 60, 5.2), (56.5, 68, 5.4), (27.0, 52, 5.0)):
-        top = (x + rng.uniform(-0.3, 0.3), h, z)
-        cylinder((x, 0, z), top, 0.11, trunk, r1=0.07, seg=6)
+    for x, y, h in ((34.5, -3.5, 6.6), (47.5, 0.5, 5.8), (49.0, -0.5, 4.8), (31.0, 6.5, 5.2), (56.5, -1.5, 5.4), (27.0, 14.5, 5.0)):
+        top = (x + rng.uniform(-0.3, 0.3), y, h)
+        cylinder((x, y, 0), top, 0.11, trunk, r1=0.07, seg=6)
         for k in range(11):
             a_ = k / 11 * 6.2832 + rng.uniform(-0.2, 0.2)
-            mid = (top[0] + math.cos(a_) * 0.75, h + rng.uniform(0.1, 0.5), z + math.sin(a_) * 0.75)
+            mid = (top[0] + math.cos(a_) * 0.75, y - math.sin(a_) * 0.75, h + rng.uniform(0.1, 0.5))
             cylinder(top, mid, 0.09, frond, r1=0.14, seg=4)
-            cylinder(mid, (top[0] + math.cos(a_) * 1.45, h - rng.uniform(0.2, 0.7), z + math.sin(a_) * 1.45), 0.14, frond, r1=0.01, seg=4)
+            cylinder(mid, (top[0] + math.cos(a_) * 1.45, y - math.sin(a_) * 1.45, h - rng.uniform(0.2, 0.7)), 0.14, frond, r1=0.01, seg=4)
     if shot["look"].get("merge_static", 1):
         merge_static()
     if not shot["look"].get("prefront_haze", 1):
         return None
     # 前線より先に漂う砂塵。シミュレーションには含めず、時間とともに濃くする描画上の演出 (look の prefront_haze=0 で切れる)。
     # 左ほど砂塵の層が厚く日が届きにくいので、左を濃い褐色、右を淡い桃色にする
-    front = haze(-45, 130, 48, 27, 37, 0.001, (0.95, 0.68, 0.45))  # 手前の街は霞ませず黒い影のまま残す
+    front = haze(-45, 130, 29.5, 39.5, 48, 0.001, (0.95, 0.68, 0.45))  # 手前の街は霞ませず黒い影のまま残す
     nt = front.data.materials[0].node_tree
     vol = nt.nodes["Principled Volume"]
     N, L = nt.nodes.new, nt.links.new

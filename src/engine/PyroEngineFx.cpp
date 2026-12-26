@@ -273,33 +273,30 @@ void PyroEngine::stepFxSub(VkCommandBuffer cmd, float dt) {
   pc.tempDissipation    = 0.0f;
   pc.rotSdfIdx          = 0u;
 
-  // ① 体積ソース (AABB ごとに dispatch)
-  for(const PyroSource& s : fxSources) {
-    glm::vec3 half;
-    switch(s.shape) {
-      case PyroSource::Sphere: half = glm::vec3(s.size.x); break;
-      case PyroSource::Cylinder: half = {s.size.x, s.size.y, s.size.x}; break;
-      case PyroSource::Ring: half = {s.size.x + s.size.z, s.size.y, s.size.x + s.size.z}; break;
-      default: half = s.size; break;
-    }
-    half *= 1.2f * (1.0f + s.noise); // 凹凸とフォールオフの分の余白
-    const glm::ivec3 lo = glm::max(glm::ivec3(glm::floor((s.center - half) / cellSize)), glm::ivec3(0));
-    const glm::ivec3 hi = glm::min(glm::ivec3(glm::ceil((s.center + half) / cellSize)), glm::ivec3(r));
-    if(hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) continue;
+  // ① 発生源 (Emitter の AABB ごとに dispatch)
+  forEachActiveEmitter(dt, [&](const Emitter& e) {
+    const EmitterGPU g = e.pack();
+    const glm::vec3 center(g.cx, g.cy, g.cz), size(g.sx, g.sy, g.sz);
+    glm::vec3 half = size;
+    if(g.shape == uint32_t(EmitterShape::RING)) half = {g.sx + g.sy, g.sx + g.sy, g.sz};
+    half *= 1.2f * (1.0f + e.noise); // 凹凸とフォールオフの分の余白
+    const glm::ivec3 lo = glm::max(glm::ivec3(glm::floor((center - half) / cellSize)), glm::ivec3(0));
+    const glm::ivec3 hi = glm::min(glm::ivec3(glm::ceil((center + half) / cellSize)), glm::ivec3(r));
+    if(hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) return;
     SourcePC p{};
     p.velIdx = pc.velIdxA, p.densIdx = pc.densityIdxA, p.tempIdx = pc.temperatureIdxA, p.fuelIdx = pc.fuelIdxA, p.expIdx = expIdx_;
-    p.shape = uint32_t(s.shape), p.setMode = s.set ? 1u : 0u;
+    p.shape = g.shape, p.setMode = e.setValue ? 1u : 0u;
     p.res         = glm::uvec4(r, 0u);
     p.offset      = glm::ivec4(lo, 0);
     p.extent      = glm::uvec4(glm::uvec3(hi - lo), 0u);
-    p.centerCell  = glm::vec4(s.center, cellSize);
-    p.sizeDt      = glm::vec4(s.size, dt);
-    p.values      = glm::vec4(s.density, s.temperature, s.fuel, s.expansion);
-    p.velRadial   = glm::vec4(s.velocity, s.radial);
-    p.noiseParams = glm::vec4(s.velRate, s.noise, s.breakup, s.noiseScale);
-    p.seedPad     = glm::vec4(s.seed, 0.0f, 0.0f, 0.0f);
+    p.centerCell  = glm::vec4(center, cellSize);
+    p.sizeDt      = glm::vec4(size, dt);
+    p.values      = glm::vec4(e.densityRate, e.temperature, e.fuelRate, e.expansion);
+    p.velRadial   = glm::vec4(e.inflowVelocity, e.radialSpeed);
+    p.noiseParams = glm::vec4(e.velRate, e.noise, e.breakup, e.noiseScale);
+    p.seedPad     = glm::vec4(e.seed, 0.0f, 0.0f, 0.0f);
     dispatchFx(cmd, kFxSource_, &p, sizeof(p), grp(p.extent.x, 8), grp(p.extent.y, 8), grp(p.extent.z, 4));
-  }
+  });
 
   // ② 燃焼
   if(fx.burnRate > 0.0f) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -52,9 +53,8 @@ public:
 
   // ── 拡張機能 (爆発・火災・粉塵向け。詳細は core/PyroFx.h) ──
   // fx.enabled を init() の前に true にすると有効。fx.enabled=false (既定) の step() は従来と完全に同じ。
-  // 有効時は Force (addForce) と Emitter (addEmitter) を使わず、fx の設定と fxSources を使う。
+  // 有効時は Force (addForce) を使わず fx の設定を使う。発生源はどちらの経路でも Emitter (addEmitter)。
   PyroFx fx;
-  std::vector<PyroSource> fxSources; // step() のたびに適用する体積ソース (呼び出し側が毎ステップ詰め直す)
 
   // GPU側状態の唯一の格納先。バッファindex類はinit()で一度だけ設定される。
   PyroSimPC pc_{};
@@ -187,6 +187,7 @@ private:
   void dispatchPressureGS(VkCommandBuffer cmd, const PyroSimPC& pc);
   void computeBarrier(VkCommandBuffer cmd);
   void dispatchAndBarrier(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc, const char* label);
+  void forEachActiveEmitter(float dt, const std::function<void(const Emitter&)>& f); // step_count を進めて放出中の Emitter を列挙
   void updateEmitters(VkCommandBuffer cmd, float dt); // CPU側でアクティブな Emitter を選別し、更新を cmd に記録
 
   // ステージングバッファ経由の GPU→CPU 同期読み戻し (dumpFrame 専用)

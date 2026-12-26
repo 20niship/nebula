@@ -171,25 +171,25 @@ struct ParcelSystem {
         const float R = os.x, r = R * std::pow(rng.u(), float(e.number("radial_pow", 0.7))), a = rng.u(0, 6.2831853f);
         // profile_pow > 1: 爆心付近の打ち上げ速度の差を小さくして、頂を丸くする
         const float fr = std::pow(std::max(0.0f, 1.0f - std::pow(r / R, float(e.number("profile_pow", 1.0)))), float(e.number("falloff", 1.3)));
-        float vy       = (sp.x + (sp.y - sp.x) * fr) * std::exp(jitter * rng.n());
+        float vz       = (sp.x + (sp.y - sp.x) * fr) * std::exp(jitter * rng.n());
         const float vr = float(e.number("radial_speed", 0)) * (r / R);
-        const glm::vec3 radial(std::cos(a), 0.0f, std::sin(a));
+        const glm::vec3 radial(std::cos(a), std::sin(a), 0.0f);
         // lump > 0: 爆心まわりの lump_size [m] の塊ごとに打ち上げ速度を揃えてずらし、輪郭に大きな凹凸を作る
         if(const float lump = float(e.number("lump", 0)); lump > 0.0f) {
           const glm::vec3 q = radial * r / float(e.number("lump_size", 50.0));
-          vy *= std::max(0.2f, 1.0f + lump * fsin(q.x * 2.3f + 1.7f * fsin(q.z * 1.1f)) * fsin(q.z * 2.9f + 0.8f + 1.3f * fsin(q.x * 0.9f)));
+          vz *= std::max(0.2f, 1.0f + lump * fsin(q.x * 2.3f + 1.7f * fsin(q.y * 1.1f)) * fsin(q.y * 2.9f + 0.8f + 1.3f * fsin(q.x * 0.9f)));
         }
-        const glm::vec3 vel = radial * vr + glm::vec3(0.0f, vy, 0.0f);
+        const glm::vec3 vel = radial * vr + glm::vec3(0.0f, 0.0f, vz);
         j.speed             = glm::length(vel);
         j.dir               = vel / std::max(j.speed, 1e-3f);
         j.pos               = o + radial * r;
       } else if(ty == "ring") { // 地表を放射状に広がるダストサージ
         const float a = rng.u(0, 6.2831853f), up = std::abs(rng.n()) * float(e.number("up", 0.12));
-        j.dir   = glm::normalize(glm::vec3(std::cos(a), up, std::sin(a)));
-        j.pos   = o + glm::vec3(std::cos(a), 0, std::sin(a)) * os.x + glm::vec3(0, rng.u(0, os.y), 0);
+        j.dir   = glm::normalize(glm::vec3(std::cos(a), std::sin(a), up));
+        j.pos   = o + glm::vec3(std::cos(a), std::sin(a), 0) * os.x + glm::vec3(0, 0, rng.u(0, os.z));
         j.speed = rng.u(sp.x, sp.y) * std::exp(jitter * rng.n());
       } else {
-        const glm::vec3 d = glm::normalize(v3(e["dir"], {0, 1, 0}));
+        const glm::vec3 d = glm::normalize(v3(e["dir"], {0, 0, 1}));
         j.dir             = glm::normalize(d + rng.ball() * float(e.number("spread", 0.3)));
         j.pos             = o + rng.ball() * os;
         j.speed           = rng.u(sp.x, sp.y) * std::exp(jitter * rng.n());
@@ -200,7 +200,7 @@ struct ParcelSystem {
     const float band = std::max(cell * 8.0f, 1.0f);
     std::sort(J.begin(), J.end(), [band](const Jet& a, const Jet& b) {
       const float ca = std::floor(a.pos.x / band), cb = std::floor(b.pos.x / band);
-      return ca != cb ? ca < cb : a.pos.z < b.pos.z;
+      return ca != cb ? ca < cb : a.pos.y < b.pos.y;
     });
     const size_t first = G.p.size();
     G.p.resize(first + count);
@@ -211,7 +211,7 @@ struct ParcelSystem {
       Parcel p;
       p.vel    = glm::normalize(j.dir + rng.ball() * thick) * spd;
       p.pos    = j.pos + rng.ball() * float(e.number("blob", 0.5));
-      p.pos.y  = std::max(p.pos.y, 0.0f);
+      p.pos.z  = std::max(p.pos.z, 0.0f);
       p.k      = drag * std::exp(0.35f * rng.n());
       p.weight = weight;
       p.born   = t + j.delay;
@@ -234,9 +234,9 @@ struct ParcelSystem {
           glm::vec3 rel = p.vel - u;
           rel /= 1.0f + p.k * glm::length(rel) * h; // 二次抗力 (陰的)
           p.vel = u + rel;
-          p.vel.y -= G.gravity * h;
+          p.vel.z -= G.gravity * h;
           p.pos += p.vel * h;
-          if(p.pos.y < 0.0f) p.pos.y = 0.0f, p.vel = glm::vec3(p.vel.x * 0.9f, 0.0f, p.vel.z * 0.9f); // 着水・着地したものは表面を広がる
+          if(p.pos.z < 0.0f) p.pos.z = 0.0f, p.vel = glm::vec3(p.vel.x * 0.9f, p.vel.y * 0.9f, 0.0f); // 着水・着地したものは表面を広がる
         }
       });
     }
@@ -279,18 +279,18 @@ struct ParcelSystem {
             const float fade   = std::min(1.0f, (p.life - age) / std::max(1e-3f, G.fade * p.life)) * p.weight;
             const glm::vec3 q  = p.pos / cell - 0.5f;
             const glm::ivec3 c = glm::ivec3(glm::floor(q));
-            if(c.x < 0 || c.z < 0 || c.x + 1 >= int(n.x) || c.y + 1 >= int(n.y) || c.z + 1 >= int(n.z)) continue;
+            if(c.x < 0 || c.y < 0 || c.x + 1 >= int(n.x) || c.y + 1 >= int(n.y) || c.z + 1 >= int(n.z)) continue;
             const glm::vec3 f = q - glm::vec3(c);
             auto put          = [&](int x, int y, int z, float w) { S.tile(uint32_t(x >> 3) + nt.x * (uint32_t(y >> 3) + nt.y * uint32_t(z >> 3)))[(x & 7) + 8 * ((y & 7) + 8 * (z & 7))] += w * fade; };
-            const int y0      = std::max(0, c.y);
-            if((c.x & 7) != 7 && (y0 & 7) != 7 && (c.z & 7) != 7 && c.y >= 0) { // 8 近傍が同じタイル
+            const int z0      = std::max(0, c.z);
+            if((c.x & 7) != 7 && (c.y & 7) != 7 && (z0 & 7) != 7 && c.z >= 0) { // 8 近傍が同じタイル
               float* d = S.tile(uint32_t(c.x >> 3) + nt.x * (uint32_t(c.y >> 3) + nt.y * uint32_t(c.z >> 3))) + (c.x & 7) + 8 * ((c.y & 7) + 8 * (c.z & 7));
               const float a0 = (1 - f.y) * (1 - f.z) * fade, a1 = f.y * (1 - f.z) * fade, a2 = (1 - f.y) * f.z * fade, a3 = f.y * f.z * fade, x0 = 1 - f.x;
               d[0] += x0 * a0, d[1] += f.x * a0, d[8] += x0 * a1, d[9] += f.x * a1, d[64] += x0 * a2, d[65] += f.x * a2, d[72] += x0 * a3, d[73] += f.x * a3;
               continue;
             }
             for(int k = 0; k < 8; k++)
-              put(c.x + (k & 1), std::max(0, c.y + ((k >> 1) & 1)), c.z + (k >> 2), (k & 1 ? f.x : 1 - f.x) * ((k >> 1) & 1 ? f.y : 1 - f.y) * (k >> 2 ? f.z : 1 - f.z));
+              put(c.x + (k & 1), c.y + ((k >> 1) & 1), std::max(0, c.z + (k >> 2)), (k & 1 ? f.x : 1 - f.x) * ((k >> 1) & 1 ? f.y : 1 - f.y) * (k >> 2 ? f.z : 1 - f.z));
           }
         },
         16384);
@@ -553,7 +553,7 @@ struct BodySystem {
             o.vel += rel * (kk * sp * h / (1.0f + kk * sp * h));
           }
         }
-        o.vel.y -= 9.81f * h;
+        o.vel.z -= 9.81f * h;
         o.pos += o.vel * h;
         const glm::quat w(0.0f, o.omega.x, o.omega.y, o.omega.z);
         o.q = glm::normalize(o.q + (w * o.q) * (0.5f * h));
@@ -567,8 +567,8 @@ struct BodySystem {
         for(int k = 0; k < 8; k++) {
           const glm::vec3 r = Rn * (o.half * glm::vec3(k & 1 ? 1 : -1, k & 2 ? 1 : -1, k & 4 ? 1 : -1));
           const glm::vec3 p = o.pos + r;
-          glm::vec3 nn(0, 1, 0);
-          float depth = -p.y;
+          glm::vec3 nn(0, 0, 1);
+          float depth = -p.z;
           for(const Box& s : solids) {
             const glm::vec3 d = glm::abs(p - s.c) - s.h;
             if(d.x >= 0 || d.y >= 0 || d.z >= 0) continue;
@@ -692,7 +692,7 @@ struct ClothSystem {
         const glm::vec3 flat = o + U * su + V * sv;
         const float gu       = span.y > span.x ? glm::clamp((flat.x - span.x) / (span.y - span.x), 0.0f, 1.0f) : su;
         // 天面 (v が水平) は手前の縁で膨らみ 0、正面の上端は天面の縁とつながる
-        const float gv = span.y > span.x && std::abs(V.y) > std::abs(V.z) ? sv * 0.5f : sv;
+        const float gv = span.y > span.x && std::abs(V.z) > std::abs(V.y) ? sv * 0.5f : sv;
         glm::vec3 p          = flat + bulge * std::pow(std::max(0.0f, std::sin(3.14159265f * gu) * std::sin(3.14159265f * gv)), bpow);
         if(wrinkle > 0.0f) p += abcFlow(p * 4.0f, 0.0f) * wrinkle;
         x.push_back(p);
@@ -787,7 +787,7 @@ struct ClothSystem {
         const glm::vec3 F     = nn * (0.6f * 1.2f * vn * std::abs(vn) * area) + rel * (0.02f * area * glm::length(rel));
         const glm::vec3 out   = glm::dot(nn, mid - blast) >= 0.0f ? nn : -nn;
         // 乱流火炎の圧力むら (布が一様に動くと裂けないので)
-        const float uneven = 1.0f + 0.8f * std::sin(mid.x * 2.3f + mid.y * 1.1f) * std::sin(mid.z * 1.9f + mid.x * 0.7f);
+        const float uneven = 1.0f + 0.8f * std::sin(mid.x * 2.3f + mid.z * 1.1f) * std::sin(mid.y * 1.9f + mid.x * 0.7f);
         const glm::vec3 Fp = out * (dp * uneven * area);
         for(uint32_t k : {tr.a, tr.b, tr.c}) {
           glm::vec3 dv = (F + Fp) * (w[k] * h / 3.0f);
@@ -799,7 +799,7 @@ struct ClothSystem {
       std::copy(x.begin() + sh.v0, x.begin() + sh.v1, prev.begin() + sh.v0);
       for(size_t i = sh.v0; i < sh.v1; i++) {
         if(tt < release[i]) continue;
-        v[i].y -= 9.81f * h;
+        v[i].z -= 9.81f * h;
         x[i] += v[i] * h;
       }
       for(size_t ci = sh.c0; ci < sh.c1; ci++) {
@@ -822,7 +822,7 @@ struct ClothSystem {
       for(size_t i = sh.v0; i < sh.v1; i++) {
         if(tt < release[i]) continue;
         v[i] = (x[i] - prev[i]) / h;
-        if(x[i].y < 0.02f) x[i].y = 0.02f, v[i] = glm::vec3(v[i].x * 0.9f, 0.0f, v[i].z * 0.9f);
+        if(x[i].z < 0.02f) x[i].z = 0.02f, v[i] = glm::vec3(v[i].x * 0.9f, v[i].y * 0.9f, 0.0f);
       }
     }
   }

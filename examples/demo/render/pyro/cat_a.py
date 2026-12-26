@@ -7,27 +7,37 @@ FIREBALL = dict(view="Standard", density_scale=14, albedo=(0.2, 0.18, 0.17), emi
                 temp_scale=1.25, temp_bias=550, emission_start=250, emission_power=2.0, glare=0.12)
 
 
+def checker(c1, c2, size, y0):
+    """市松の目の基準を y = y0 に置いた checker_mat (目の位置はワールド座標で決まるため)。"""
+    m = checker_mat(c1, c2, size)
+    mapping = next(n for n in m.node_tree.nodes if n.type == "MAPPING")
+    mapping.inputs["Location"].default_value = (0, -y0, 0.01)
+    return m
+
+
 def embergen(shot):
+    Y = shot["domain"][1]
     bpy.context.scene.cycles.transparent_max_bounces = 64  # 8 だと薄い体積の影が地面に黒い輪郭で残る
     world((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    sun((0.45, 0.8, 0.45), 3.0)
-    sun((-0.5, 0.8, 0.3), 0.9).data.use_shadow = False  # 影が黒くつぶれないための補助光
-    box((6, -0.15, 6), (16, 0.3, 16), checker_mat((0.3, 0.3, 0.3), (0.42, 0.42, 0.42), 0.6))
+    sun((0.45, -0.45, 0.8), 3.0)
+    sun((-0.5, -0.3, 0.8), 0.9).data.use_shadow = False  # 影が黒くつぶれないための補助光
+    box((6, Y - 6, -0.15), (16, 16, 0.3), checker((0.3, 0.3, 0.3), (0.42, 0.42, 0.42), 0.6, Y))
 
 
 def refloop(shot):
+    Y = shot["domain"][1]
     bpy.context.scene.cycles.transparent_max_bounces = 64
     world((0.10, 0.19, 0.36), (0.22, 0.32, 0.45), clouds=0.75, cloud_color=(0.62, 0.66, 0.72), cloud_scale=2.6)
-    sun((0.45, 0.75, 0.55), 3.2)
-    sun((-0.5, 0.8, 0.2), 0.8).data.use_shadow = False  # 影が黒くつぶれないための補助光
+    sun((0.45, -0.55, 0.75), 3.2)
+    sun((-0.5, -0.2, 0.8), 0.8).data.use_shadow = False  # 影が黒くつぶれないための補助光
     ground("none")
-    box((6, -0.15, -100), (600, 0.3, 300), checker_mat((0.07, 0.055, 0.035), (0.10, 0.08, 0.055), 0.6))
-    box((6, -0.2, -900), (3000, 0.3, 1300), mat((0.06, 0.12, 0.22), 0.6, noise=0))
+    box((6, Y + 100, -0.15), (600, 300, 0.3), checker((0.07, 0.055, 0.035), (0.10, 0.08, 0.055), 0.6, Y))
+    box((6, Y + 900, -0.2), (3000, 1300, 0.3), mat((0.06, 0.12, 0.22), 0.6, noise=0))
 
 
 def houdini(shot):
     world((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    sun((0.3, 0.8, 0.6), 2.0)
+    sun((0.3, -0.6, 0.8), 2.0)
 
 
 def haze_disc(center, radius, thick, color, density=0.06, glow=1.0, seed=0):
@@ -87,7 +97,7 @@ def haze_disc(center, radius, thick, color, density=0.06, glow=1.0, seed=0):
     bm = bmesh.new()
     bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
     o = mesh_obj("haze", bm, m)
-    o.location = B(center)
+    o.location = center
     o.scale = (radius, radius * 0.6, thick)
     return o
 
@@ -104,17 +114,18 @@ def track(keys, t):
 
 
 def moab_site(shot):
+    Y = shot["domain"][1]
     world((0.18, 0.31, 0.56), (0.42, 0.46, 0.48), strength=1.1, clouds=0.15)
-    sun((-0.8, 0.45, 0.35), 5.6, color=(1.0, 0.9, 0.76))
-    sun((0.75, 0.3, 0.6), 0.45, color=(0.36, 0.45, 0.85)).data.use_shadow = False  # 影側の青紫 (空と地面の照り返し)
-    box((0, -0.15, -300), (3000, 0.3, 1400), mat((0.11, 0.068, 0.012), 0.97, noise=0.6, noise_scale=7.0, bump=0))
-    treeline(-260, -220, 260, 11, 420, depth=18)
+    sun((-0.8, -0.35, 0.45), 5.6, color=(1.0, 0.9, 0.76))
+    sun((0.75, -0.6, 0.3), 0.45, color=(0.36, 0.45, 0.85)).data.use_shadow = False  # 影側の青紫 (空と地面の照り返し)
+    box((0, Y + 300, -0.15), (3000, 1400, 0.3), mat((0.11, 0.068, 0.012), 0.97, noise=0.6, noise_scale=7.0, bump=0))
+    treeline(Y + 260, -220, 260, 11, 420, depth=18)
     for k in range(5):
-        box((-2 + k * 1.7, 0.25, 40 - k * 2), (0.5, 0.5, 0.5), mat((0.7, 0.7, 0.68), 0.7))
+        box((-2 + k * 1.7, Y - 40 + k * 2, 0.25), (0.5, 0.5, 0.5), mat((0.7, 0.7, 0.68), 0.7))
     # 起爆の閃光: 画面の飽和と自動露出の戻りを模した演出 (流体計算には含まれない)
     cx = shot["domain"][0] / 2
-    flash = [haze_disc((cx, 2.5, cx + 3), 7.0, 5.0, (1.0, 0.9, 0.75), 0.025, 11.0, 5), haze_disc((cx, 9.0, cx + 3), 3.0, 11.0, (1.0, 0.82, 0.8), 0.016, 5.0, 6)]
-    flash_light = point_light((cx, 3.0, cx), 0.0, (1.0, 0.85, 0.6), 3.0)
+    flash = [haze_disc((cx, Y - (cx + 3), 2.5), 7.0, 5.0, (1.0, 0.9, 0.75), 0.025, 11.0, 5), haze_disc((cx, Y - (cx + 3), 9.0), 3.0, 11.0, (1.0, 0.82, 0.8), 0.016, 5.0, 6)]
+    flash_light = point_light((cx, Y - cx, 3.0), 0.0, (1.0, 0.85, 0.6), 3.0)
     view = bpy.context.scene.view_settings
     ramp = next(n for n in bpy.context.scene.world.node_tree.nodes if n.type == "VALTORGB").color_ramp
     blue = [tuple(e.color) for e in ramp.elements]
@@ -133,17 +144,18 @@ def moab_site(shot):
 
 
 def castle(shot):
+    Y = shot["domain"][1]
     world((0.85, 0.42, 0.05), (1.0, 0.72, 0.18), strength=0.9, clouds=0.25, cloud_color=(1.0, 0.8, 0.3))
-    light = sun((-0.55, 0.45, 0.7), 5.5, color=(1.0, 0.92, 0.58))
-    box((24, -0.2, -600), (3000, 0.4, 2000), mat((0.16, 0.075, 0.012), 0.45, noise=0.4, noise_scale=3.0))
+    light = sun((-0.55, -0.7, 0.45), 5.5, color=(1.0, 0.92, 0.58))
+    box((24, Y + 600, -0.2), (3000, 2000, 0.4), mat((0.16, 0.075, 0.012), 0.45, noise=0.4, noise_scale=3.0))
     # ウィルソン雲の円盤 (衝撃波後の凝結)。(オブジェクト, 出現時刻, 消える時刻) は計算時刻 [s]
     discs = [
-        (haze_disc((24, 25, 24), 26, 1.1, (1.0, 0.95, 0.5), 0.16, 1.3, 1), 1.2, 99.0),
-        (haze_disc((20, 21, 30), 20, 0.7, (1.0, 0.92, 0.45), 0.18, 1.2, 2), 1.6, 9.0),
-        (haze_disc((28, 17.5, 20), 24, 0.6, (1.0, 0.86, 0.34), 0.12, 1.1, 3), 2.0, 12.0),
+        (haze_disc((24, Y - 24, 25), 26, 1.1, (1.0, 0.95, 0.5), 0.16, 1.3, 1), 1.2, 99.0),
+        (haze_disc((20, Y - 30, 21), 20, 0.7, (1.0, 0.92, 0.45), 0.18, 1.2, 2), 1.6, 9.0),
+        (haze_disc((28, Y - 20, 17.5), 24, 0.6, (1.0, 0.86, 0.34), 0.12, 1.1, 3), 2.0, 12.0),
     ]
-    for i, (x, y, r) in enumerate(((-30, 3.5, 40), (55, 5.0, 46), (10, 2.0, 60), (70, 10.0, 30), (-20, 12.0, 26))):
-        haze_disc((x, y, -60 - 5 * i), r, 0.8, (1.0, 0.62, 0.16), 0.08, 0.85, 10 + i)
+    for i, (x, z, r) in enumerate(((-30, 3.5, 40), (55, 5.0, 46), (10, 2.0, 60), (70, 10.0, 30), (-20, 12.0, 26))):
+        haze_disc((x, Y + 60 + 5 * i, z), r, 0.8, (1.0, 0.62, 0.16), 0.08, 0.85, 10 + i)
     w = bpy.context.scene.world.node_tree
     ramp = next(n for n in w.nodes if n.type == "VALTORGB").color_ramp
     bg = next(n for n in w.nodes if n.type == "BACKGROUND")
@@ -159,7 +171,7 @@ def castle(shot):
     ]
 
     # 終盤の暗い空で傘と柱の内側に残る熱の照り返し (流体からは計算しない点光源の演出)
-    glows = [(point_light((24, 26, 26), 0.0, (1.0, 0.72, 0.45), 8.0), 160000.0), (point_light((22, 16, 26), 0.0, (1.0, 0.5, 0.22), 7.0), 12000.0)]
+    glows = [(point_light((24, Y - 26, 26), 0.0, (1.0, 0.72, 0.45), 8.0), 160000.0), (point_light((22, Y - 26, 16), 0.0, (1.0, 0.5, 0.22), 7.0), 12000.0)]
 
     def hook(t):
         for li, energy in glows:
@@ -177,32 +189,33 @@ def castle(shot):
 
 
 def bleve(shot):
+    Y = shot["domain"][1]
     world((0.22, 0.20, 0.20), (0.50, 0.33, 0.24), clouds=0.3, cloud_color=(0.4, 0.3, 0.25))
-    light = sun((0.5, 0.55, 0.6), 2.2, color=(1.0, 0.85, 0.7))
-    ground("dirt")
-    treeline(-45, -90, 130, 9, 240, color=(0.02, 0.035, 0.012), depth=8)
+    light = sun((0.5, -0.6, 0.55), 2.2, color=(1.0, 0.85, 0.7))
+    ground("dirt", center=(0, Y, 0))
+    treeline(Y + 45, -90, 130, 9, 240, color=(0.02, 0.035, 0.012), depth=8)
     m = mat((0.45, 0.43, 0.40), 0.45, metal=0.5, noise=0.3, noise_scale=0.8)
-    cylinder((14.5, 1.6, 19.5), (21.5, 1.6, 19.5), 1.3, m)
+    cylinder((14.5, Y - 19.5, 1.6), (21.5, Y - 19.5, 1.6), 1.3, m)
     for x in (14.5, 21.5):
-        sphere((x, 1.6, 19.5), 1.3, m, scale=(0.6, 1, 1))
+        sphere((x, Y - 19.5, 1.6), 1.3, m, scale=(0.6, 1, 1))
     for x in (15.5, 18, 20.5):
-        box((x, 0.25, 19.5), (0.5, 0.5, 2.8), mat((0.1, 0.08, 0.06), 0.9))
+        box((x, Y - 19.5, 0.25), (0.5, 2.8, 0.5), mat((0.1, 0.08, 0.06), 0.9))
     sand = mat((0.33, 0.20, 0.09), 0.97, noise=0.35, noise_scale=1.2, bump=1.0)
-    for x, z, r in ((5, 22, 6), (10, 26, 4), (31, 23, 5.5), (36, 18, 6), (-2, 18, 7)):
-        sphere((x, -r * 0.45, z), r, sand, scale=(1.4, 0.9, 1.0), rough=0.07, seed=int(x))
-    # 手前の試験架台と残骸。流体の領域 (z <= 36) より手前に置き、炎と煙の前のシルエットにする
+    for x, y, r in ((5, Y - 22, 6), (10, Y - 26, 4), (31, Y - 23, 5.5), (36, Y - 18, 6), (-2, Y - 18, 7)):
+        sphere((x, y, -r * 0.45), r, sand, scale=(1.4, 1.0, 0.9), rough=0.07, seed=int(x))
+    # 手前の試験架台と残骸。流体の領域 (y >= 0) より手前に置き、炎と煙の前のシルエットにする
     iron = mat((0.012, 0.008, 0.006), 0.85, metal=0.3, noise=0.3, noise_scale=0.3)
-    for x, z, h, lean, r in ((14.6, 38.5, 5.2, 0.35, 0.18), (16.0, 37.5, 3.4, -0.3, 0.13), (20.8, 38.0, 4.4, -0.55, 0.17), (22.4, 39.0, 2.6, 0.7, 0.12)):
-        cylinder((x, 0, z), (x + lean, h, z), r, iron, seg=8)
-        cylinder((x + lean, h, z), (x + lean * 3, h * 0.8, z + 0.3), r * 0.6, iron, seg=6)
-    cylinder((14.7, 3.2, 38.5), (16.1, 2.3, 37.5), 0.07, iron, seg=6)
-    cylinder((20.5, 2.8, 38.0), (22.8, 1.9, 39.0), 0.07, iron, seg=6)
-    cylinder((15.5, 0.25, 39.0), (19.0, 0.9, 38.2), 0.16, iron, seg=8)
-    for i, (x, z, r) in enumerate(((16.8, 38.0, 0.75), (19.2, 39.0, 0.55), (13.4, 40.0, 0.6), (23.0, 37.5, 0.8), (18.0, 37.0, 0.4))):
-        sphere((x, r * 0.25, z), r, iron, scale=(1.6, 0.7, 1.0), rough=0.55, seed=i, sub=3)
+    for x, y, h, lean, r in ((14.6, Y - 38.5, 5.2, 0.35, 0.18), (16.0, Y - 37.5, 3.4, -0.3, 0.13), (20.8, Y - 38.0, 4.4, -0.55, 0.17), (22.4, Y - 39.0, 2.6, 0.7, 0.12)):
+        cylinder((x, y, 0), (x + lean, y, h), r, iron, seg=8)
+        cylinder((x + lean, y, h), (x + lean * 3, y - 0.3, h * 0.8), r * 0.6, iron, seg=6)
+    cylinder((14.7, Y - 38.5, 3.2), (16.1, Y - 37.5, 2.3), 0.07, iron, seg=6)
+    cylinder((20.5, Y - 38.0, 2.8), (22.8, Y - 39.0, 1.9), 0.07, iron, seg=6)
+    cylinder((15.5, Y - 39.0, 0.25), (19.0, Y - 38.2, 0.9), 0.16, iron, seg=8)
+    for i, (x, y, r) in enumerate(((16.8, Y - 38.0, 0.75), (19.2, Y - 39.0, 0.55), (13.4, Y - 40.0, 0.6), (23.0, Y - 37.5, 0.8), (18.0, Y - 37.0, 0.4))):
+        sphere((x, y, r * 0.25), r, iron, scale=(1.6, 1.0, 0.7), rough=0.55, seed=i, sub=3)
     w = bpy.context.scene.world.node_tree
     ramp = next(n for n in w.nodes if n.type == "VALTORGB").color_ramp
-    fire = point_light((18, 6, 27), 0.0, (1.0, 0.45, 0.15), 3.0)
+    fire = point_light((18, Y - 27, 6), 0.0, (1.0, 0.45, 0.15), 3.0)
 
     def hook(t):
         k = track([(0.0, 1.0), (0.6, 1.0), (3.0, 0.8), (7.2, 0.6)], t)[0]
@@ -218,19 +231,20 @@ def bleve(shot):
 
 
 def petrol(shot):
+    Y = shot["domain"][1]
     world((0.10, 0.09, 0.07), (0.17, 0.14, 0.10))
-    sun((-0.6, 0.6, 0.5), 2.5, color=(1.0, 0.9, 0.75))
-    ground("dirt")
+    sun((-0.6, -0.5, 0.6), 2.5, color=(1.0, 0.9, 0.75))
+    ground("dirt", center=(0, Y, 0))
     import random
 
     rng = random.Random(4)
     stone = mat((0.16, 0.13, 0.09), 0.95, noise=0.5, noise_scale=0.08)
     for _ in range(900):
-        x, z = rng.uniform(-1, 10), rng.uniform(-1, 8)
-        sphere((x, 0.0, z), rng.uniform(0.01, 0.045), stone, rough=0.3, seed=rng.randint(0, 9), sub=1)
+        x, y = rng.uniform(-1, 10), Y - rng.uniform(-1, 8)
+        sphere((x, y, 0.0), rng.uniform(0.01, 0.045), stone, rough=0.3, seed=rng.randint(0, 9), sub=1)
     white = mat((0.75, 0.73, 0.68), 0.3, noise=0.1)
-    cylinder((4.5, 0, 4.5), (4.5, 0.38, 4.5), 0.13, white, r1=0.17)
-    box((4.5, 0.6, 4.33), (0.4, 0.42, 0.16), white, bevel=0.03)
+    cylinder((4.5, Y - 4.5, 0), (4.5, Y - 4.5, 0.38), 0.13, white, r1=0.17)
+    box((4.5, Y - 4.33, 0.6), (0.4, 0.16, 0.42), white, bevel=0.03)
     view = bpy.context.scene.view_settings
 
     def hook(t):

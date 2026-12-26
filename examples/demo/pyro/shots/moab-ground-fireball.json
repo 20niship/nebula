@@ -1,32 +1,12 @@
 {
  "category": "A",
- "domain": [
-  36,
-  40,
-  36
- ],
+ "domain": [36, 36.666667, 40],
  "res": 192,
  "fps": 30,
  "duration": 8.5,
  "substeps": 2,
  "time_scale": 1.0,
- "camera": {
-  "position": [
-   18,
-   6,
-   73
-  ],
-  "target": [
-   18,
-   12,
-   18
-  ],
-  "vfov": 32,
-  "resolution": [
-   872,
-   640
-  ]
- },
+ "camera": {"position": [18, -36.333333, 6], "target": [18, 18.666667, 12], "vfov": 32, "resolution": [872, 640]},
  "physics": {
   "burn_rate": 3.0,
   "ignition_k": 250,
@@ -51,16 +31,8 @@
  "sources": [
   {
    "shape": "ellipsoid",
-   "center": [
-    18,
-    1.6,
-    18
-   ],
-   "size": [
-    6.0,
-    1.7,
-    4.6
-   ],
+   "center": [18, 18.666667, 1.6],
+   "size": [6.0, 4.6, 1.7],
    "set": 1,
    "t0": 0,
    "t1": 0.01,
@@ -68,11 +40,7 @@
    "temperature": 2000,
    "density": 0.8,
    "radial": 6.2,
-   "velocity": [
-    0,
-    3.5,
-    0
-   ],
+   "velocity": [0, 0, 3.5],
    "noise": 0.5,
    "breakup": 0.6,
    "noise_scale": 1.6,
@@ -80,27 +48,15 @@
   },
   {
    "shape": "ellipsoid",
-   "center": [
-    18,
-    1.4,
-    18
-   ],
-   "size": [
-    4.8,
-    1.7,
-    3.6
-   ],
+   "center": [18, 18.666667, 1.4],
+   "size": [4.8, 3.6, 1.7],
    "t0": 0,
    "t1": 0.5,
    "fuel": 0.9,
    "temperature": 1700,
    "expansion": 0.2,
    "radial": 1.4,
-   "velocity": [
-    0,
-    4.5,
-    0
-   ],
+   "velocity": [0, 0, 4.5],
    "noise": 0.6,
    "breakup": 0.7,
    "noise_scale": 1.3,
@@ -109,26 +65,14 @@
   },
   {
    "shape": "cylinder",
-   "center": [
-    18,
-    0.8,
-    18
-   ],
-   "size": [
-    1.3,
-    1.0,
-    1.3
-   ],
+   "center": [18, 18.666667, 0.8],
+   "size": [1.3, 1.3, 1.0],
    "t0": 0.6,
    "t1": 4.0,
    "fade_out": 2.5,
    "density": 0.9,
    "temperature": 350,
-   "velocity": [
-    0,
-    2.5,
-    0
-   ],
+   "velocity": [0, 0, 2.5],
    "vel_rate": 2.0,
    "noise": 0.5,
    "breakup": 0.7,
@@ -138,16 +82,8 @@
   },
   {
    "shape": "ring",
-   "center": [
-    18,
-    0.25,
-    18
-   ],
-   "size": [
-    5,
-    0.25,
-    0.8
-   ],
+   "center": [18, 18.666667, 0.25],
+   "size": [5, 0.8, 0.25],
    "t0": 0.1,
    "t1": 2.0,
    "fade_out": 1.2,
@@ -167,11 +103,7 @@
    "type": "debris",
    "count": 500,
    "t": 0.02,
-   "center": [
-    18,
-    0.8,
-    18
-   ],
+   "center": [18, 18.666667, 0.8],
    "radius": 3,
    "speed_min": 6,
    "speed_max": 28,

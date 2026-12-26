@@ -65,9 +65,20 @@ static glm::vec3 vec3Of(const Json& j, glm::vec3 def = glm::vec3(0.0f)) {
   return {float(j.arr[0].num), float(j.arr[1].num), float(j.arr[2].num)};
 }
 
-// ── 時間変化するソース ─────────────────────────────────────────────
+// ── 時間変化する Emitter ───────────────────────────────────────────
+// shot の size は Box が半寸法、Sphere が x=半径、Cylinder が (半径, 半径, 半高)、Ring が (大半径, 管の半径, 半高)、Ellipsoid が各半径。
+static void setSize(Emitter& e, glm::vec3 size) {
+  if(auto* b = dynamic_cast<AABBEmitter*>(&e)) b->size = size * 2.0f;
+  else if(auto* s = dynamic_cast<SphereEmitter*>(&e)) s->radius = size.x;
+  else if(auto* c = dynamic_cast<EllipseEmitter*>(&e)) c->semiA = c->semiB = size.x, c->halfHeightZ = size.z;
+  else if(auto* r = dynamic_cast<RingEmitter*>(&e)) r->radius = size.x, r->tubeRadius = size.y, r->halfHeight = size.z;
+  else if(auto* q = dynamic_cast<EllipsoidEmitter*>(&e)) q->radii = size;
+}
+
 struct TimedSource {
-  PyroSource base;
+  std::shared_ptr<Emitter> emitter;
+  glm::vec3 center{0.0f}, size{1.0f}; // t0 での値
+  float density = 0.0f, fuel = 0.0f, expansion = 0.0f, seed = 0.0f;
   float t0 = 0.0f, t1 = 1e9f;
   float fadeIn = 0.0f, fadeOut = 0.0f;
   glm::vec3 move{0.0f}; // 中心の速度 [m/s]
@@ -75,50 +86,58 @@ struct TimedSource {
   float churn = 0.0f;   // ノイズ模様の変化の速さ
   float flicker = 0.0f; // 供給量の揺らぎ (0..1)
 
-  bool at(float t, float dt, PyroSource& out) const {
-    if(t + dt <= t0 || t >= t1) return false;
+  // 時刻 t の状態に書き換えた Emitter を返す。放出していなければ nullptr
+  std::shared_ptr<Emitter> at(float t, float dt) const {
+    if(t + dt <= t0 || t >= t1) return nullptr;
     const float tau = std::max(0.0f, t - t0);
     float k         = 1.0f;
     if(fadeIn > 0.0f) k *= std::min(1.0f, (tau + dt) / fadeIn);
     if(fadeOut > 0.0f) k *= std::clamp((t1 - t) / fadeOut, 0.0f, 1.0f);
-    if(flicker > 0.0f) k *= 1.0f + flicker * std::sin(t * 17.0f + base.seed * 3.1f) * std::sin(t * 7.3f + base.seed);
-    out = base;
-    out.center += move * tau;
-    out.size.x += growDecay > 0.0f ? grow / growDecay * (1.0f - std::exp(-growDecay * tau)) : grow * tau;
-    out.seed += churn * t;
-    out.density *= k, out.fuel *= k, out.expansion *= k;
-    return true;
+    if(flicker > 0.0f) k *= 1.0f + flicker * std::sin(t * 17.0f + seed * 3.1f) * std::sin(t * 7.3f + seed);
+    glm::vec3 s = size;
+    s.x += growDecay > 0.0f ? grow / growDecay * (1.0f - std::exp(-growDecay * tau)) : grow * tau;
+    setSize(*emitter, s);
+    emitter->center      = center + move * tau;
+    emitter->seed        = seed + churn * t;
+    emitter->densityRate = density * k, emitter->fuelRate = fuel * k, emitter->expansion = expansion * k;
+    return emitter;
   }
 };
 
 static TimedSource parseSource(const Json& j) {
   TimedSource s;
   const std::string shape = j.text("shape", "sphere");
-  s.base.shape            = shape == "box" ? PyroSource::Box : shape == "cylinder" ? PyroSource::Cylinder : shape == "ring" ? PyroSource::Ring : shape == "ellipsoid" ? PyroSource::Ellipsoid : PyroSource::Sphere;
-  s.base.set              = j.number("set", 0) != 0;
-  s.base.center           = vec3Of(j["center"]);
-  s.base.size             = vec3Of(j["size"], glm::vec3(1.0f));
-  s.base.density          = float(j.number("density", 0));
-  s.base.temperature      = float(j.number("temperature", 0));
-  s.base.fuel             = float(j.number("fuel", 0));
-  s.base.expansion        = float(j.number("expansion", 0));
-  s.base.velocity         = vec3Of(j["velocity"]);
-  s.base.radial           = float(j.number("radial", 0));
-  const bool hasVel       = j.has("velocity") || j.has("radial");
-  s.base.velRate          = float(j.number("vel_rate", hasVel ? 6.0 : 0.0));
-  s.base.noise            = float(j.number("noise", 0.0));
-  s.base.breakup          = float(j.number("breakup", 0.0));
-  s.base.noiseScale       = float(j.number("noise_scale", 1.0));
-  s.base.seed             = float(j.number("seed", 0.0));
-  s.t0                    = float(j.number("t0", 0));
-  s.t1                    = float(j.number("t1", 1e9));
-  s.fadeIn                = float(j.number("fade_in", 0));
-  s.fadeOut               = float(j.number("fade_out", 0));
-  s.move                  = vec3Of(j["move"]);
-  s.grow                  = float(j.number("grow", 0));
-  s.growDecay             = float(j.number("grow_decay", 0));
-  s.churn                 = float(j.number("churn", 0));
-  s.flicker               = float(j.number("flicker", 0));
+  if(shape == "box") s.emitter = std::make_shared<AABBEmitter>();
+  else if(shape == "cylinder") s.emitter = std::make_shared<EllipseEmitter>();
+  else if(shape == "ring") s.emitter = std::make_shared<RingEmitter>();
+  else if(shape == "ellipsoid") s.emitter = std::make_shared<EllipsoidEmitter>();
+  else s.emitter = std::make_shared<SphereEmitter>();
+  Emitter& e        = *s.emitter;
+  e.step_count      = 0; // 放出期間は t0 / t1 で決める
+  e.setValue        = j.number("set", 0) != 0;
+  e.temperature     = float(j.number("temperature", 0));
+  e.inflowVelocity  = vec3Of(j["velocity"]);
+  e.radialSpeed     = float(j.number("radial", 0));
+  const bool hasVel = j.has("velocity") || j.has("radial");
+  e.velRate         = float(j.number("vel_rate", hasVel ? 6.0 : 0.0));
+  e.noise           = float(j.number("noise", 0.0));
+  e.breakup         = float(j.number("breakup", 0.0));
+  e.noiseScale      = float(j.number("noise_scale", 1.0));
+  s.center          = vec3Of(j["center"]);
+  s.size            = vec3Of(j["size"], glm::vec3(1.0f));
+  s.density         = float(j.number("density", 0));
+  s.fuel            = float(j.number("fuel", 0));
+  s.expansion       = float(j.number("expansion", 0));
+  s.seed            = float(j.number("seed", 0.0));
+  s.t0              = float(j.number("t0", 0));
+  s.t1              = float(j.number("t1", 1e9));
+  s.fadeIn          = float(j.number("fade_in", 0));
+  s.fadeOut         = float(j.number("fade_out", 0));
+  s.move            = vec3Of(j["move"]);
+  s.grow            = float(j.number("grow", 0));
+  s.growDecay       = float(j.number("grow_decay", 0));
+  s.churn           = float(j.number("churn", 0));
+  s.flicker         = float(j.number("flicker", 0));
   return s;
 }
 
@@ -127,7 +146,7 @@ struct Obstacle {
   std::string shape;
   glm::vec3 center{0.0f}, size{1.0f}; // center は底面ではなく中心。size は全寸
   float thickness = 0.2f;
-  float rotY      = 0.0f; // box の鉛直軸まわりの回転 [deg] (描画の rot_y と同じ向き)
+  float yaw       = 0.0f; // box の Z 軸まわりの回転 [deg]
   float collapseStart = -1.0f, collapseDuration = 1.0f, sink = 0.0f; // 沈下崩壊: 高さが (1-sink) まで縮む
 };
 
@@ -141,34 +160,34 @@ static float obstacleSdf(const Obstacle& o, glm::vec3 p, float t, float cell) {
   if(o.collapseStart >= 0.0f && t > o.collapseStart) {
     float u = std::clamp((t - o.collapseStart) / o.collapseDuration, 0.0f, 1.0f);
     u *= u; // 重力落下に近い加速
-    const float bottom = c.y - h.y;
-    h.y *= 1.0f - o.sink * u;
-    c.y = bottom + h.y;
+    const float bottom = c.z - h.z;
+    h.z *= 1.0f - o.sink * u;
+    c.z = bottom + h.z;
   }
   if(o.shape == "cylinder" || o.shape == "tower") {
-    const glm::vec2 d(p.x - c.x, p.z - c.z);
+    const glm::vec2 d(p.x - c.x, p.y - c.y);
     float radius = h.x;
     if(o.shape == "tower") { // 冷却塔: 腰がくびれた回転面
-      const float u = std::clamp((p.y - (c.y - h.y)) / (2.0f * h.y), 0.0f, 1.0f);
+      const float u = std::clamp((p.z - (c.z - h.z)) / (2.0f * h.z), 0.0f, 1.0f);
       radius        = h.x * (0.60f + 0.40f * std::pow(std::abs(u - 0.75f) / 0.75f, 2.0f));
     }
-    const glm::vec2 q(glm::length(d) - radius, std::abs(p.y - c.y) - h.y);
+    const glm::vec2 q(glm::length(d) - radius, std::abs(p.z - c.z) - h.z);
     return glm::length(glm::max(q, glm::vec2(0.0f))) + std::min(std::max(q.x, q.y), 0.0f);
   }
   if(o.shape == "sphere") return glm::length(p - c) - h.x;
   if(o.shape == "walls") { // 4 枚の壁 (角に隙間)。火災旋風の吸い込み口
     const float th = std::max(o.thickness, cell * 1.2f) * 0.5f, gap = o.size.x * 0.12f;
-    float s = boxSdf(p, c + glm::vec3(h.x, 0, -gap), {th, h.y, h.z - gap});
-    s       = std::min(s, boxSdf(p, c + glm::vec3(-h.x, 0, gap), {th, h.y, h.z - gap}));
-    s       = std::min(s, boxSdf(p, c + glm::vec3(gap, 0, h.z), {h.x - gap, h.y, th}));
-    s       = std::min(s, boxSdf(p, c + glm::vec3(-gap, 0, -h.z), {h.x - gap, h.y, th}));
+    float s = boxSdf(p, c + glm::vec3(h.x, gap, 0), {th, h.y - gap, h.z});
+    s       = std::min(s, boxSdf(p, c + glm::vec3(-h.x, -gap, 0), {th, h.y - gap, h.z}));
+    s       = std::min(s, boxSdf(p, c + glm::vec3(gap, -h.y, 0), {h.x - gap, th, h.z}));
+    s       = std::min(s, boxSdf(p, c + glm::vec3(-gap, h.y, 0), {h.x - gap, th, h.z}));
     return s;
   }
   // box: 薄い板でも少なくとも 1 セルは固体になるようにする
-  if(o.rotY != 0.0f) {
-    const float a     = glm::radians(o.rotY);
+  if(o.yaw != 0.0f) {
+    const float a     = glm::radians(o.yaw);
     const glm::vec3 d = p - c;
-    p                 = c + glm::vec3(d.x * std::cos(a) - d.z * std::sin(a), d.y, d.x * std::sin(a) + d.z * std::cos(a));
+    p                 = c + glm::vec3(d.x * std::cos(a) + d.y * std::sin(a), -d.x * std::sin(a) + d.y * std::cos(a), d.z);
   }
   return boxSdf(p, c, glm::max(h, glm::vec3(cell * 0.6f)));
 }
@@ -387,14 +406,14 @@ int main(int argc, char* argv[]) {
     fx.mgCycles    = int(ph.number("mg_cycles", fx.mgCycles));
     fx.wind        = vec3Of(ph["wind"]);
     if(fx.wind != glm::vec3(0.0f) && !ph.has("wind_rate")) fx.windRate = 0.5f;
-    fx.swirlCenter          = vec3Of(ph["swirl_center"], domain * glm::vec3(0.5f, 0.0f, 0.5f));
+    fx.swirlCenter          = vec3Of(ph["swirl_center"], domain * glm::vec3(0.5f, 0.5f, 0.0f));
     fx.macCormack           = !args.no_maccormack && ph.number("maccormack", 1) != 0;
     fx.multigrid            = !args.no_multigrid && ph.number("multigrid", 1) != 0;
     engine.numPressureIters = args.pressure_iters;
     engine.pc_.vorticityEps = args.no_vorticity ? 0.0f : float(ph.number("vorticity", 4.0));
     if(args.no_turbulence) fx.turbulence = 0.0f;
-    // 側面と上面は開放、地面は閉じる
-    engine.pc_.openBoundaryMask = uint32_t(ph.number("open_mask", 1 | 2 | 8 | 16 | 32));
+    // 側面と上面は開放、地面 (-Z) は閉じる
+    engine.pc_.openBoundaryMask = uint32_t(ph.number("open_mask", 1 | 2 | 4 | 8 | 32));
 
     std::vector<TimedSource> sources;
     for(const Json& j : shot["sources"].arr) sources.push_back(parseSource(j));
@@ -406,7 +425,7 @@ int main(int argc, char* argv[]) {
       o.center           = vec3Of(j["center"]);
       o.size             = vec3Of(j["size"], glm::vec3(1.0f));
       o.thickness        = float(j.number("thickness", 0.2));
-      o.rotY             = float(j.number("rot_y", 0));
+      o.yaw              = float(j.number("yaw", 0));
       o.collapseStart    = float(j.number("collapse_start", -1));
       o.collapseDuration = float(j.number("collapse_duration", 1));
       o.sink             = float(j.number("sink", 0));
@@ -428,7 +447,7 @@ int main(int argc, char* argv[]) {
       std::vector<float> sdf(NC, 1e6f);
       for(const Obstacle& o : obstacles) {
         glm::vec3 half = o.size * 0.5f + glm::vec3(3.0f * cell);
-        if(o.rotY != 0.0f) half.x = half.z = glm::length(glm::vec2(half.x, half.z)); // 回転した分を含む範囲
+        if(o.yaw != 0.0f) half.x = half.y = glm::length(glm::vec2(half.x, half.y)); // 回転した分を含む範囲
         const glm::ivec3 lo  = glm::max(glm::ivec3(glm::floor((o.center - half) / cell)), glm::ivec3(0));
         const glm::ivec3 hi  = glm::min(glm::ivec3(glm::ceil((o.center + half) / cell)), glm::ivec3(n));
         if(hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) continue;
@@ -575,14 +594,14 @@ int main(int argc, char* argv[]) {
         do d = glm::vec3(U(rng), U(rng), U(rng)) * 2.0f - 1.0f;
         while(glm::dot(d, d) > 1.0f || glm::dot(d, d) < 1e-3f);
         d = glm::normalize(d);
-        d.y = std::abs(d.y) * (1.0f - e.upBias) + e.upBias;
+        d.z = std::abs(d.z) * (1.0f - e.upBias) + e.upBias;
         if(e.dir != glm::vec3(0.0f)) d = glm::normalize(e.dir) + d * e.spread;
         d                    = glm::normalize(d);
         const float speed    = glm::mix(e.speedMin, e.speedMax, std::pow(U(rng), 1.5f));
         const glm::vec3 off  = glm::vec3(U(rng), U(rng), U(rng)) * 2.0f - 1.0f;
         Particle p;
         p.pos   = e.center + off * e.radius;
-        p.pos.y = std::max(p.pos.y, 0.05f);
+        p.pos.z = std::max(p.pos.z, 0.05f);
         p.vel   = d * speed;
         p.size  = glm::mix(e.sizeMin, e.sizeMax, std::pow(U(rng), 3.0f));
         p.age = 0.0f, p.life = glm::mix(e.lifeMin, e.lifeMax, U(rng)), p.drag = e.drag, p.spin = U(rng) * 6.283f;
@@ -606,11 +625,11 @@ int main(int argc, char* argv[]) {
           }
           const float k = p.drag / (1.0f + p.size * 4.0f);
           p.vel += (air - p.vel) * (1.0f - std::exp(-k * h));
-          p.vel.y -= 9.81f * h;
+          p.vel.z -= 9.81f * h;
           p.pos += p.vel * h;
-          if(p.pos.y < p.size * 0.5f) {
-            p.pos.y = p.size * 0.5f;
-            p.vel   = glm::vec3(p.vel.x * 0.5f, -p.vel.y * 0.25f, p.vel.z * 0.5f);
+          if(p.pos.z < p.size * 0.5f) {
+            p.pos.z = p.size * 0.5f;
+            p.vel   = glm::vec3(p.vel.x * 0.5f, p.vel.y * 0.5f, -p.vel.z * 0.25f);
           } else
             p.spin += h * glm::length(p.vel) * 0.8f;
           for(const Obstacle& o : obstacles)
@@ -665,10 +684,10 @@ int main(int argc, char* argv[]) {
     if(const float warmup = float(shot.number("warmup", 0)); warmup > 0.0f) {
       if(!obstacles.empty()) buildSdf(0.0f);
       for(int i = 0; i < int(std::lround(warmup / dt)); i++) {
-        engine.fxSources.clear();
-        PyroSource src;
+        engine.clearEmitters();
         for(const TimedSource& ts : sources)
-          if(ts.t0 <= 0.0f && ts.at(float(i) * dt, dt, src)) engine.fxSources.push_back(src);
+          if(ts.t0 <= 0.0f)
+            if(auto e = ts.at(float(i) * dt, dt)) engine.addEmitter(e);
         VkCommandBuffer cmd = ctx.beginCmd();
         engine.step(cmd, dt);
         ctx.submitCmd(cmd);
@@ -680,19 +699,20 @@ int main(int argc, char* argv[]) {
         if(!e.done && t + frameDt > e.t) spawn(e), e.done = true;
       // 1 フレーム = substeps 回のステップ (コマンドバッファは 1 ステップごと。ソースは毎ステップ詰め直す)
       for(int s = 0; s < substeps; s++) {
-        engine.fxSources.clear();
-        PyroSource src;
+        engine.clearEmitters();
         for(const TimedSource& ts : sources)
-          if(ts.at(t, dt, src)) engine.fxSources.push_back(src);
+          if(auto e = ts.at(t, dt)) engine.addEmitter(e);
         for(const Trail& tr : trails) {
           const Particle& p = parts[tr.part];
-          if(p.age >= tr.e->trailTime || p.pos.y <= p.size) continue;
-          const float k = 1.0f - p.age / tr.e->trailTime;
-          PyroSource q;
-          q.center = p.pos, q.size = glm::vec3(std::max(tr.e->trailRadius * (0.5f + k), cell * 1.2f));
-          q.density = tr.e->trailDensity * k, q.temperature = tr.e->trailTemp * k, q.fuel = tr.e->trailFuel * k;
-          q.velocity = p.vel * 0.25f, q.velRate = 8.0f, q.noise = 0.4f, q.noiseScale = tr.e->trailRadius * 1.5f, q.seed = float(tr.part);
-          engine.fxSources.push_back(q);
+          if(p.age >= tr.e->trailTime || p.pos.z <= p.size) continue;
+          const float k     = 1.0f - p.age / tr.e->trailTime;
+          auto q            = std::make_shared<SphereEmitter>();
+          q->step_count     = 0;
+          q->center         = p.pos;
+          q->radius         = std::max(tr.e->trailRadius * (0.5f + k), cell * 1.2f);
+          q->densityRate    = tr.e->trailDensity * k, q->temperature = tr.e->trailTemp * k, q->fuelRate = tr.e->trailFuel * k;
+          q->inflowVelocity = p.vel * 0.25f, q->velRate = 8.0f, q->noise = 0.4f, q->noiseScale = tr.e->trailRadius * 1.5f, q->seed = float(tr.part);
+          engine.addEmitter(q);
         }
         const auto t0       = Clock::now();
         VkCommandBuffer cmd = ctx.beginCmd();

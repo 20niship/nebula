@@ -1,32 +1,12 @@
 {
  "category": "B",
- "domain": [
-  7,
-  12,
-  7
- ],
+ "domain": [7, 7, 12],
  "res": 192,
  "fps": 30,
  "duration": 8.0,
  "substeps": 2,
  "time_scale": 1.0,
- "camera": {
-  "position": [
-   2.97,
-   1.5,
-   12.25
-  ],
-  "target": [
-   2.97,
-   2.09,
-   5.35
-  ],
-  "vfov": 42,
-  "resolution": [
-   960,
-   540
-  ]
- },
+ "camera": {"position": [2.97, -5.25, 1.5], "target": [2.97, 1.65, 2.09], "vfov": 42, "resolution": [960, 540]},
  "physics": {
   "burn_rate": 3.0,
   "ignition_k": 250,
@@ -48,16 +28,8 @@
   "swirl_height": 7,
   "swirl_inflow": 1.6,
   "swirl_updraft": 4,
-  "swirl_center": [
-   3.5,
-   0,
-   3.5
-  ],
-  "wind": [
-   -1.6,
-   0,
-   0
-  ],
+  "swirl_center": [3.5, 3.5, 0],
+  "wind": [-1.6, 0, 0],
   "wind_shear": 12.0,
   "wind_rate": 0.25,
   "mixing": 0.9,
@@ -72,25 +44,13 @@
  "sources": [
   {
    "shape": "cylinder",
-   "center": [
-    3.5,
-    0.25,
-    3.5
-   ],
-   "size": [
-    0.52,
-    0.25,
-    0.52
-   ],
+   "center": [3.5, 3.5, 0.25],
+   "size": [0.52, 0.52, 0.25],
    "t0": 0,
    "fade_in": 0.0,
    "fuel": 4.0,
    "temperature": 1200,
-   "velocity": [
-    0,
-    1.5,
-    0
-   ],
+   "velocity": [0, 0, 1.5],
    "vel_rate": 2,
    "noise": 0.45,
    "breakup": 0.9,
@@ -101,16 +61,8 @@
   },
   {
    "shape": "sphere",
-   "center": [
-    3.85,
-    0.3,
-    3.7
-   ],
-   "size": [
-    0.3,
-    0.3,
-    0.3
-   ],
+   "center": [3.85, 3.3, 0.3],
+   "size": [0.3, 0.3, 0.3],
    "t0": 0,
    "fuel": 3.0,
    "temperature": 1200,
@@ -124,51 +76,9 @@
   }
  ],
  "obstacles": [
-  {
-   "shape": "box",
-   "center": [
-    2.01,
-    2.45,
-    3.67
-   ],
-   "size": [
-    3.55,
-    4.9,
-    0.12
-   ],
-   "rot_y": -53.6,
-   "look": "none"
-  },
-  {
-   "shape": "box",
-   "center": [
-    4.99,
-    2.45,
-    3.67
-   ],
-   "size": [
-    3.55,
-    4.9,
-    0.12
-   ],
-   "rot_y": 53.6,
-   "look": "none"
-  },
-  {
-   "shape": "box",
-   "center": [
-    3.5,
-    2.45,
-    1.9
-   ],
-   "size": [
-    4.7,
-    4.9,
-    0.12
-   ],
-   "rot_y": 0,
-   "look": "none"
-  }
+  {"shape": "box", "center": [2.01, 3.33, 2.45], "size": [3.55, 0.12, 4.9], "look": "none", "yaw": -53.6},
+  {"shape": "box", "center": [4.99, 3.33, 2.45], "size": [3.55, 0.12, 4.9], "look": "none", "yaw": 53.6},
+  {"shape": "box", "center": [3.5, 5.1, 2.45], "size": [4.7, 0.12, 4.9], "look": "none", "yaw": 0}
  ],
  "particles": [],
  "warmup": 2.5

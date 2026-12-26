@@ -3,7 +3,8 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "pyro_fx_common.glsl"
 
-// 体積ソース 1 個を、その AABB のセルだけに適用する (A バッファへインプレース)。
+// shape は EmitterShape (0 AABB, 1 SPHERE, 2 ELLIPSE=楕円柱, 3 RING, 4 ELLIPSOID)。
+// Emitter 1 個を、その AABB のセルだけに適用する (A バッファへインプレース)。
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
 
 layout(push_constant) uniform PC {
@@ -33,10 +34,10 @@ void main() {
 
     // 正規化距離 dn (1 が表面)
     float dn;
-    if (pc.shape == 0u) dn = length(d) / sz.x;
-    else if (pc.shape == 1u) dn = max(max(abs(d.x) / sz.x, abs(d.y) / sz.y), abs(d.z) / sz.z);
-    else if (pc.shape == 2u) dn = max(length(d.xz) / sz.x, abs(d.y) / sz.y);
-    else if (pc.shape == 3u) dn = length(vec2((length(d.xz) - sz.x) / sz.z, d.y / sz.y));
+    if (pc.shape == 1u) dn = length(d) / sz.x;
+    else if (pc.shape == 0u) dn = max(max(abs(d.x) / sz.x, abs(d.y) / sz.y), abs(d.z) / sz.z);
+    else if (pc.shape == 2u) dn = max(length(d.xy / sz.xy), abs(d.z) / sz.z);
+    else if (pc.shape == 3u) dn = length(vec2((length(d.xy) - sz.x) / sz.y, d.z / sz.z));
     else dn = length(d / sz);
     if (noise > 0.0) dn *= 1.0 + noise * 2.0 * (fxFbm(p / ns + seed) - 0.5);
     float w = 1.0 - smoothstep(0.7, 1.15, dn);
@@ -62,9 +63,9 @@ void main() {
     if (pc.values.w != 0.0) writeFloat(pc.expIdx, id, readFloat(pc.expIdx, id) + pc.values.w * w);
 
     if (pc.noiseParams.x > 0.0) {
-        vec3 dir = pc.shape == 3u ? vec3(d.x, 0.0, d.z) : d;
+        vec3 dir = pc.shape == 3u ? vec3(d.x, d.y, 0.0) : d;
         float l = length(dir);
-        dir = l > 1e-4 ? dir / l : vec3(0, 1, 0);
+        dir = l > 1e-4 ? dir / l : vec3(0, 0, 1);
         vec3 target = pc.velRadial.xyz + dir * pc.velRadial.w * (0.6 + 0.8 * fxFbm(p / ns + seed + 41.0));
         float a = pc.setMode != 0u ? clamp(w, 0.0, 1.0) : 1.0 - exp(-pc.noiseParams.x * w * dt);
         vec3 v = readVec4(pc.velIdx, id).xyz;

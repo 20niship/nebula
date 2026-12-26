@@ -2,20 +2,21 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "collider_common.glsl"
 #include "mpm_common.glsl"
+#include "flip_common.glsl"
 
 // FLIP ノード分類: 0=air (質量なし), 1=fluid, 2=solid (壁 or コライダー内部)。
 // 壁は mpm_grid_update.comp の軸平行壁 BC と同じ範囲 (端から 2 ノード)。
 // コライダーは質量のないノードでも判定する (流体に隣接する固体ノードが air 扱いになると圧力が漏れるため)。
-// dispatch: (hashCells + 255) / 256
+// dispatch: pc.boxIdx != 0 なら activeBox の 3D indirect、0 なら (hashCells + 255) / 256 (flip_common.glsl)
 
-layout(local_size_x = 256) in;
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 4) in;
 
 void main() {
-  uint gid = gl_GlobalInvocationID.x;
-  uint NC  = pc.hashCells;
-  if(gid >= NC) return;
+  uint gid;
+  ivec3 ijk;
+  if(!flipCell(gid, ijk)) return;
+  uint NC = pc.hashCells;
 
-  ivec3 ijk = mortonDecodeI(gid);
   uint type = 0u;
   if(all(lessThan(ijk, ivec3(pc.gridRes)))) {
     // 流体とみなす質量しきい値: 静止密度の 5% (表面付近の低質量ノードは air として p=0)

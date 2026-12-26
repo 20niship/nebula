@@ -135,9 +135,62 @@ void AttributeBuffer::upload(const std::string& name, const void* data, VkDevice
   vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
 }
 
+void AttributeBuffer::endBatch(VkCommandPool cmdPool, VkQueue queue) {
+  batching_ = false;
+  if(batchItems_.empty()) return;
+  VkBufferCreateInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  bi.size  = batchData_.size();
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_CPU_ONLY;
+  VkBuffer stageBuf;
+  VmaAllocation stageAlloc;
+  vmaCreateBuffer(allocator_, &bi, &ai, &stageBuf, &stageAlloc, nullptr);
+  void* mapped;
+  vmaMapMemory(allocator_, stageAlloc, &mapped);
+  memcpy(mapped, batchData_.data(), batchData_.size());
+  vmaUnmapMemory(allocator_, stageAlloc);
+
+  VkCommandBufferAllocateInfo cai{};
+  cai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  cai.commandPool        = cmdPool;
+  cai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cai.commandBufferCount = 1;
+  VkCommandBuffer cmd;
+  vkAllocateCommandBuffers(device_, &cai, &cmd);
+  VkCommandBufferBeginInfo cbi{};
+  cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkBeginCommandBuffer(cmd, &cbi);
+  for(const BatchItem& it : batchItems_) {
+    VkBufferCopy r{it.srcOffset, it.dstOffset, it.size};
+    vkCmdCopyBuffer(cmd, stageBuf, it.dst, 1, &r);
+  }
+  vkEndCommandBuffer(cmd);
+  VkSubmitInfo si{};
+  si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers    = &cmd;
+  vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+  vkQueueWaitIdle(queue);
+  vkFreeCommandBuffers(device_, cmdPool, 1, &cmd);
+  vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
+  batchData_.clear();
+  batchItems_.clear();
+}
+
 void AttributeBuffer::uploadAt(const std::string& name, const void* data, VkDeviceSize byteSize, VkDeviceSize dstOffset, VkCommandPool cmdPool, VkQueue queue) {
   auto it = attributes_.find(name);
   if(it == attributes_.end()) throw std::runtime_error("Attribute not found: " + name);
+
+  if(batching_) {
+    const size_t off = (batchData_.size() + 15) & ~size_t(15);
+    batchData_.resize(off + byteSize);
+    memcpy(batchData_.data() + off, data, byteSize);
+    batchItems_.push_back({it->second.buffer, dstOffset, off, byteSize});
+    return;
+  }
 
   VkBufferCreateInfo stageBufInfo{};
   stageBufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;

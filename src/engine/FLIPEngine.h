@@ -11,7 +11,7 @@ public:
   FLIPEngine() {
     numSubsteps = 4;
     p2gGroupSize  = 256;
-    activeGridBox = false; // 圧力投影 (classify/divergence/pressure/project) が全セルを走査する
+    activeBoxMargin = 1; // 圧力投影は粒子が触れる節点の 1 つ外側の種類 (空気/壁) と圧力まで読む
     flip_ratio  = 0.95f;
   }
 
@@ -21,7 +21,15 @@ public:
   float maxGridSpeed      = 40.0f; // グリッド速度上限 [m/s] (init() 前に設定)
 
   uint32_t maxDiffuseParticles = 0; // 泡粒子の上限。0 なら泡パスとバッファを持たない (init() 前に設定)
+  // true なら圧力の反復を前のサブステップの圧力から始める (静水圧が引き継がれるので、少ない反復で収束する)。false は 0 から始める従来の動作
+  bool pressureWarmStart       = false;
   bool foamEnabled             = false;
+  // 泡の生成 (全粒子の 27 ノード gather で重い) を何サブステップに 1 回にするか。間引いた回は生成量を interval 倍して期待値を保つ
+  // (1 サブステップの粒子の動きは小さいので、生成位置の差は無視できる)。1 なら従来どおり毎サブステップ。
+  uint32_t foamGenerateInterval = 4;
+  // 泡の移流・寿命更新 (泡 1 個あたり 27 ノードの gather で、格子へのアクセスが粒子順に並ばず重い) を何サブステップに 1 回にするか。
+  // 間引いた回は dt を interval 倍にし、格子速度への追従率も interval 回ぶんにそろえる。1 なら毎サブステップ (従来の動作)
+  uint32_t foamAdvectInterval = 2;
 
   struct FoamParams {                             // Ihmsen 2012 ポテンシャル関数ベース
     float kTa = 500.0f, kWc = 500.0f;             // 生成係数 (trapped-air / wave-crest) [1/s]
@@ -44,10 +52,13 @@ public:
   VkBuffer getFoamVelocityBuffer() const { return attrBuf_.getBuffer("foamVel"); }
   VkBuffer getFoamKindBuffer() const { return attrBuf_.getBuffer("foamKind"); }
 
+  bool canReorderParticles() const override { return true; }
   void resetParticles() override;
 
 protected:
   std::vector<std::pair<std::string, std::string>> shaderDefines() const override;
+  // FLIP のシェーダは F・材料モデルを持たないので、効くのはコライダーの softBand だけ
+  uint32_t supportedFeatures() const override { return MPMFeature::SOFTBAND | MPMFeature::G2P_COLLIDER | MPMFeature::kModels; }
   void onInitParticles(const std::string& shaderDir) override;
   void fillPC(MPMSimPC& pc) const override;
   void projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) override;
@@ -67,6 +78,8 @@ private:
   uint32_t foamVelIdx_    = 0;
   uint32_t foamKindIdx_   = 0;
   uint32_t foamParamsIdx_ = 0;
+  uint32_t foamAdvStep_   = 0; // 泡の移流の間引きカウンタ
+  uint32_t foamStep_      = 0; // 泡生成の間引きカウンタ
   uint32_t foamSalt_      = 0; // 泡生成の乱数ソルト (サブステップごとに進める)
   FoamParams foamParams_;
 };

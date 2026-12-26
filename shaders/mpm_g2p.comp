@@ -75,6 +75,7 @@ mat3 projectDruckerPrager(mat3 F, float mu, float lam, float M, float q_c, out m
     return U * mat3(sigma.x, 0, 0,  0, sigma.y, 0,  0, 0, sigma.z) * transpose(V);
 }
 
+#if MPM_FEAT_NACC
 // ── NACC (Non-Associated Cam-Clay) 塑性射影 (Wolper et al. 2019 "CD-MPM") ──
 // Hencky (対数ひずみ) 版。alpha は塑性体積ひずみの累積 (膨張が正): 引張で増えると圧密圧 p0 が下がって脆く割れる。
 // 降伏面: q²(1+2β) + M²(p+βp0)(p-p0) <= 0
@@ -118,11 +119,65 @@ mat3 projectNACC(mat3 F, float mu, float lam, float M, float beta, float xi, flo
     eps_out = eps;
     return U * mat3(sigma.x, 0, 0,  0, sigma.y, 0,  0, 0, sigma.z) * transpose(V);
 }
+#endif // MPM_FEAT_NACC
+
+// ── FLIP: ワークグループが触れる格子ノードを共有メモリへ 1 回だけ読む ────────────────────────
+// 粒子は空間ブロック順に処理されるので、ワークグループ (256 粒子) が触れるノードの AABB は小さい。
+// 27 ノードをグローバルから粒子ごとに読む代わりに、AABB 内のノード (質量・速度・物理前速度) を共有メモリへ 1 回読み、
+// 粒子はそこから読む (読む値も足す順序も同じなのでビット一致)。AABB が G2P_TILE_MAX を超えるときは従来どおり直接読む。
+#if defined(NO_DEFORMATION) && !MPM_FEAT_TWO_PHASE && defined(G2P_TILE_MAX)
+#define G2P_USE_TILE 1
+shared vec4 tVel[G2P_TILE_MAX];  // xyz = 物理後の格子速度, w = 質量
+shared vec4 tOld[G2P_TILE_MAX];  // xyz = 物理前の格子速度
+shared int sBMin[3];
+shared int sBMax[3];
+#endif
 
 void main() {
     uint p = gl_GlobalInvocationID.x;
+#ifdef G2P_USE_TILE
+    const bool alive = p < pc.particleCount;
+    if (alive && pc.sortIdx != 0u) p = readUint(pc.sortIdx, pc.sortBuckets + 2u * pc.sortCap + p);
+    if (gl_LocalInvocationIndex < 3u) {
+        sBMin[gl_LocalInvocationIndex] = 0x7FFFFFFF;
+        sBMax[gl_LocalInvocationIndex] = -0x7FFFFFFF;
+    }
+    barrier();
+    ivec3 tbase = ivec3(0);
+    if (alive) {
+        tbase = ivec3(floor(readVec4(pc.posIdx, p).xyz / pc.cellSize)) - ivec3(1);
+        atomicMin(sBMin[0], tbase.x); atomicMin(sBMin[1], tbase.y); atomicMin(sBMin[2], tbase.z);
+        atomicMax(sBMax[0], tbase.x); atomicMax(sBMax[1], tbase.y); atomicMax(sBMax[2], tbase.z);
+    }
+    barrier();
+    const ivec3 tmn  = ivec3(sBMin[0], sBMin[1], sBMin[2]);
+    const ivec3 text = ivec3(sBMax[0], sBMax[1], sBMax[2]) - tmn + ivec3(3);
+    const uint  tvol = sBMax[0] >= sBMin[0] ? uint(text.x) * uint(text.y) * uint(text.z) : 0u;
+    const bool  useTile = tvol != 0u && tvol <= uint(G2P_TILE_MAX);
+    if (useTile) {
+        for (uint i = gl_LocalInvocationIndex; i < tvol; i += gl_WorkGroupSize.x) {
+            uint ex = uint(text.x);
+            uint t  = i / ex;
+            ivec3 nijk = tmn + ivec3(int(i % ex), int(t % uint(text.y)), int(t / uint(text.y)));
+            vec4 v = vec4(0.0), o = vec4(0.0);
+            if (all(greaterThanEqual(nijk, ivec3(0))) && all(lessThan(nijk, ivec3(pc.gridRes)))) {
+                uint nid = mortonEncodeI(nijk);
+                float m = decodeFixed(readUint(pc.gridMassIdx, nid));
+                if (m >= 1e-10) {
+                    v = vec4(readVec4(pc.gridMomIdx, nid).xyz, m);
+                    if (pc.flip_ratio > 0.01) o = vec4(readVec4(pc.gridMomIdx, nid + pc.hashCells).xyz, 0.0);
+                }
+            }
+            tVel[i] = v;
+            tOld[i] = o;
+        }
+        barrier();
+    }
+    if (!alive) return;
+#else
     if (p >= pc.particleCount) return;
     if (pc.sortIdx != 0u) p = readUint(pc.sortIdx, pc.sortBuckets + 2u * pc.sortCap + p);
+#endif
 
     vec4  pp = readVec4(pc.posIdx, p);
     vec3  xp = pp.xyz;
@@ -140,10 +195,10 @@ void main() {
 
     // 二相: 固体の粒子は固体の格子から速度を読む。流体の粒子は固体の体積と濃度も集める
     uint massBuf = pc.gridMassIdx, momBuf = pc.gridMomIdx;
+#if MPM_FEAT_TWO_PHASE
     bool solid = false;
     float solidAcc = 0.0, concAcc = 0.0, volAcc = 0.0;
     float upConcAcc = 0.0, upMassAcc = 0.0; // 1 セル上の節点の濃度と質量 (沈降で上から入る分)
-#ifndef NO_DEFORMATION
     if (pc.phaseIdx != 0u) {
         uint m = min(floatBitsToUint(readVec4(pc.velIdx, p).w), 31u);
         solid  = (phaseWord(PHASE_MASK) & (1u << m)) != 0u;
@@ -152,8 +207,42 @@ void main() {
             momBuf  = phaseWord(PHASE_MOM);
         }
     }
+#else
+    const bool solid = false;
 #endif
 
+    // 軸ごとの重み・勾配・節点番号の成分 (3 ノード分) を 1 回だけ求める (27 ノードの各々で同じ式を再計算しない)
+    float bwx[3], bwy[3], bwz[3], bgx[3], bgy[3], bgz[3];
+    uint  nex[3], ney[3], nez[3];
+    const bool linearGrid = pc.gridLinear != 0u;
+    const bool apic       = pc.flip_ratio < -0.5;
+    for (int a = 0; a < 3; a++) {
+        ivec3 c  = base + ivec3(a);
+        vec3  xa = (vec3(c) + 0.5) * pc.cellSize;
+        vec3  da = (xp - xa) / pc.cellSize;
+        bwx[a] = bspline2(da.x); bwy[a] = bspline2(da.y); bwz[a] = bspline2(da.z);
+        bgx[a] = bspline2g(da.x); bgy[a] = bspline2g(da.y); bgz[a] = bspline2g(da.z);
+        if (linearGrid) { nex[a] = uint(c.x); ney[a] = uint(c.y); nez[a] = uint(c.z); }
+        else { nex[a] = mortonExpand(uint(c.x)); ney[a] = mortonExpand(uint(c.y)) << 1u; nez[a] = mortonExpand(uint(c.z)) << 2u; }
+    }
+
+#ifdef G2P_USE_TILE
+    if (useTile) {
+        const ivec3 lb = base - tmn;
+        for (int iz = 0; iz < 3; iz++)
+        for (int iy = 0; iy < 3; iy++)
+        for (int ix = 0; ix < 3; ix++) {
+            float w = bwx[ix] * bwy[iy] * bwz[iz];
+            if (w < 1e-12) continue;
+            uint li = uint(lb.x + ix) + uint(text.x) * (uint(lb.y + iy) + uint(text.y) * uint(lb.z + iz));
+            vec4 tv = tVel[li];
+            if (tv.w < 1e-10) continue; // 質量の無いノード (範囲外も 0 にしてある)
+            rhoAcc += w * tv.w;
+            vpic   += w * tv.xyz;
+            if (pc.flip_ratio > 0.01) vpic_old += w * tOld[li].xyz;
+        }
+    } else
+#endif
     for (int iz = 0; iz < 3; iz++)
     for (int iy = 0; iy < 3; iy++)
     for (int ix = 0; ix < 3; ix++) {
@@ -161,44 +250,58 @@ void main() {
         if (any(lessThan(nijk, ivec3(0))) ||
             any(greaterThanEqual(nijk, ivec3(pc.gridRes)))) continue;
 
-        uint nid  = mortonEncodeI(nijk);
-        // gridMassはGridUpdateが書き戻さないためP2G(scatter)の固定小数点atomicAdd出力のまま
-        float mass = decodeFixed(readUint(massBuf, nid));
-        float massS = 0.0;
-#ifndef NO_DEFORMATION
-        if (pc.phaseIdx != 0u && !solid) massS = decodeFixed(readUint(phaseWord(PHASE_MASS), nid));
-#endif
-        if (mass < 1e-10 && massS < 1e-10) continue;
-
-        vec3 xi = (vec3(nijk) + 0.5) * pc.cellSize;
-        vec3 d = (xp - xi) / pc.cellSize;
-
-        float wx = bspline2(d.x), wy = bspline2(d.y), wz = bspline2(d.z);
+        float wx = bwx[ix], wy = bwy[iy], wz = bwz[iz];
         float w  = wx * wy * wz;
         if (w < 1e-12) continue;
 
-        vec3 dw = vec3(bspline2g(d.x) * wy * wz,
-                       wx * bspline2g(d.y) * wz,
-                       wx * wy * bspline2g(d.z)) / pc.cellSize;
+        uint nid  = linearGrid ? nex[ix] + pc.gridRes.x * (ney[iy] + pc.gridRes.y * nez[iz]) : (nex[ix] | ney[iy] | nez[iz]);
+        // gridMassはGridUpdateが書き戻さないためP2G(scatter)の固定小数点atomicAdd出力のまま
+#if defined(MPM_G2P_MASS_W) && !MPM_FEAT_TWO_PHASE
+        // グリッド更新が速度の w レーンへ質量を書いている (質量と速度を 1 回の 128bit ロードで読む)
+        const vec4 mom4 = readVec4(momBuf, nid);
+        float mass = mom4.w;
+#else
+        float mass = decodeFixed(readUint(massBuf, nid));
+#endif
+#if MPM_FEAT_TWO_PHASE
+        float massS = 0.0;
+        if (pc.phaseIdx != 0u && !solid) massS = decodeFixed(readUint(phaseWord(PHASE_MASS), nid));
+        if (mass < 1e-10 && massS < 1e-10) continue;
+#else
+        if (mass < 1e-10) continue;
+#endif
 
+        vec3 dw = vec3(bgx[ix] * wy * wz,
+                       wx * bgy[iy] * wz,
+                       wx * wy * bgz[iz]) / pc.cellSize;
+
+#if MPM_FEAT_TWO_PHASE
         solidAcc += w * massS;
         if (mass < 1e-10) continue;
-#ifndef NO_DEFORMATION
         if (pc.phaseIdx != 0u && !solid) volAcc += w * decodeFixed(readUint(phaseWord(PHASE_VOL), nid)) / 1000.0;
+#if MPM_FEAT_CONCENTRATION
         if (pc.phaseIdx != 0u && !solid && phaseWord(PHASE_CONC) != 0u) concAcc += w * decodeFixed(readUint(phaseWord(PHASE_CONC), nid));
         if (pc.phaseIdx != 0u && !solid && phaseWord(PHASE_CONC) != 0u && phaseFloat(PHASE_SETTLE) > 0.0 && nijk.y + 1 < int(pc.gridRes.y)) {
             uint up = mortonEncodeI(nijk + ivec3(0, 1, 0));
             upConcAcc += w * decodeFixed(readUint(phaseWord(PHASE_CONC), up));
             upMassAcc += w * decodeFixed(readUint(pc.gridMassIdx, up));
         }
-#endif
+#endif // MPM_FEAT_CONCENTRATION
+#endif // MPM_FEAT_TWO_PHASE
+#if defined(MPM_G2P_MASS_W) && !MPM_FEAT_TWO_PHASE
+        vec3 vi = mom4.xyz;
+#else
         vec3 vi = readVec4(momBuf, nid).xyz;
+#endif
         rhoAcc += w * mass;
         vpic  += w * vi;
 #ifndef NO_DEFORMATION
         vgrad += outerProduct(vi, dw);
         // APIC: B_p = Σ w * v_i ⊗ (x_i - x_p)  (outerProduct の列優先: col j = vi*dxi[j])
-        B_new += w * outerProduct(vi, xi - xp);
+        if (apic) {
+            vec3 xi = (vec3(nijk) + 0.5) * pc.cellSize;
+            B_new += w * outerProduct(vi, xi - xp); // APIC のときだけ (それ以外は B を捨てる)
+        }
 #endif
         // FLIP: 後半バッファから物理前グリッド速度を収集 (push constant 分岐は uniform → 全スレッド同一)
         if (pc.flip_ratio > 0.01 && !solid) {
@@ -215,28 +318,50 @@ void main() {
 
     float mat_mu, mat_lam, mat_bulkK, mat_M, mat_qc, mat_qmax, mat_visc;
     uint  mat_model;
+#if MPM_FEAT_BREAK
     uint  mat_brk = 0u;   // 破砕先スロット+1 (0=遷移なし)
     float mat_brkStrain = 0.0;
+#endif
+#if MPM_FEAT_MAT_FLIP
     float mat_flip = 0.0;
+#endif
+#if MPM_FEAT_MAT_SETTLE
     float mat_settle = 0.0;
+#endif
+#if MPM_FEAT_NACC
     float mat_xi = 0.0;
+#endif
 
     if (pc.materialCount > 0u) {
         matId  = min(matId, pc.materialCount - 1u);
-        uint mbase = matId * 16u;
-        mat_mu    = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 0u]);
-        mat_lam   = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 1u]);
-        mat_model = buffers[pc.materialsIdx].data[mbase + 3u];
-        mat_M     = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 4u]);
-        mat_qc    = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 5u]);
-        mat_qmax  = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 6u]);
-        mat_bulkK = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 7u]);
-        mat_visc  = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 9u]);
-        mat_brk       = buffers[pc.materialsIdx].data[mbase + 12u];
-        mat_brkStrain = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 13u]);
-        mat_xi        = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 11u]);
-        mat_flip      = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 14u]);
-        mat_settle    = uintBitsToFloat(buffers[pc.materialsIdx].data[mbase + 15u]);
+        // 材料 (64 byte = vec4 × 4) を 128bit ロード 4 回で読む: [0]=(mu,lambda,rho0,model) [1]=(M,qc,qmax,bulkK) [2]=(gamma,visc,hardening,xi) [3]=(brk,brkStrain,flip,settle)
+        const vec4 mv0 = readVec4(pc.materialsIdx, matId * 4u);
+        const vec4 mv1 = readVec4(pc.materialsIdx, matId * 4u + 1u);
+        const vec4 mv2 = readVec4(pc.materialsIdx, matId * 4u + 2u);
+        mat_mu    = mv0.x;
+        mat_lam   = mv0.y;
+        mat_model = floatBitsToUint(mv0.w);
+        mat_M     = mv1.x;
+        mat_qc    = mv1.y;
+        mat_qmax  = mv1.z;
+        mat_bulkK = mv1.w;
+        mat_visc  = mv2.y;
+#if MPM_FEAT_BREAK || MPM_FEAT_MAT_FLIP || MPM_FEAT_MAT_SETTLE
+        const vec4 mv3 = readVec4(pc.materialsIdx, matId * 4u + 3u);
+#endif
+#if MPM_FEAT_BREAK
+        mat_brk       = floatBitsToUint(mv3.x);
+        mat_brkStrain = mv3.y;
+#endif
+#if MPM_FEAT_NACC
+        mat_xi        = mv2.w;
+#endif
+#if MPM_FEAT_MAT_FLIP
+        mat_flip      = mv3.z;
+#endif
+#if MPM_FEAT_MAT_SETTLE
+        mat_settle    = mv3.w;
+#endif
     } else {
         // materialCount==0: グローバルパラメータにフォールバック (Phase 0 互換)
         mat_mu    = pc.mu_lame;
@@ -257,6 +382,7 @@ void main() {
     mat3 tau_new;
 
     // 二相: 体積分率 (液体 + 固体 + 壁) から求めた「この密度なら体積比はここまで」という値
+#if MPM_FEAT_TWO_PHASE
     float phiW = 0.0, phiS = 0.0, Jg = 1.0;
     if (pc.phaseIdx != 0u) {
         float h3 = pc.cellSize * pc.cellSize * pc.cellSize, wsdf;
@@ -266,16 +392,24 @@ void main() {
         phiS = solid ? rhoAcc / (rho0p * h3) : solidAcc / (phaseFloat(PHASE_RHO_S) * h3);
         Jg = 1.0 / max((solid ? 0.0 : volAcc / h3) + phiS + phiW, 1e-6);
     }
+#endif
 
-    if (mat_model == MAT_FLUID) {
+    // 材料モデルごとの分岐はコンパイル時に絞る (使わないモデルの svd や塑性射影のコードがレジスタを食うので)。
+    // 先頭の `if (false)` はアンカー。どのモデルも有効でない粒子 (起こらない) は応力 0
+    if (false) {
+    }
+#if MPM_MODEL_FLUID
+    else if (mat_model == MAT_FLUID) {
         // 弱圧縮流体: det(F) を保存してFをリセット
         float J = determinant(F_new);
         // J は速度勾配の積分なので、粒子が FLIP 速度で動くと実際の密度からずれて粒子が潰れる。実密度 (格子質量の補間) が基準より高いときはそちらの J を使う
         float h3 = pc.cellSize * pc.cellSize * pc.cellSize;
         float rho0p = pc.materialCount > 0u ? uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 2u]) : 0.0;
         float Jd = pc.materialCount > 0u ? rho0p * h3 / max(rhoAcc, 1e-12) : 1.0;
+#if MPM_FEAT_TWO_PHASE
         if (pc.phaseIdx != 0u) {
             Jd = Jg; // 固体と壁が占める体積も詰まり具合に数える (流体は固体のすき間へ入る)
+#if MPM_FEAT_CONCENTRATION
             if (phaseWord(PHASE_CONC) != 0u) {
                 // 固体の細かい成分が流体へ溶け出して広がる (粉の混ざったミルク)。濃度は粒子と一緒に流れる
                 float c = readFloat(pc.alphaIdx, 2u * p);
@@ -288,31 +422,52 @@ void main() {
                 c += pc.dt * phaseFloat(PHASE_SETTLE) * (upConcAcc / max(upMassAcc, 1e-12) * above - c * below);
                 writeFloat(pc.alphaIdx, 2u * p, clamp(c, 0.0, 1.0));
             }
+#endif // MPM_FEAT_CONCENTRATION
         }
+#endif // MPM_FEAT_TWO_PHASE
         // 密度ベース (MaterialParams::hardening > 0): 履歴の J を使わず現在の密度だけから圧力を決め、引張 (J > 1) は持たない。
         // 注いで攪拌するような大変形では J の積分誤差がすき間を押し広げたまま固定し、液面が平らにならない
+#if MPM_FEAT_FLUID_DENSITY_ONLY
         bool densityOnly = pc.materialCount > 0u && uintBitsToFloat(buffers[pc.materialsIdx].data[matId * 16u + 10u]) > 0.0;
-        J       = densityOnly ? clamp(Jd, 0.8, 1.0) : max(min(J, max(Jd, 0.8)), 1e-4);
+        if (densityOnly) J = clamp(Jd, 0.8, 1.0);
+        else
+#endif
+#if MPM_FLUID_J_CLAMP
+        J       = max(min(J, max(Jd, 0.8)), 1e-4);
+#else
+        J       = max(J, 1e-4);
+#endif
         F_new   = pow(J, 1.0 / 3.0) * mat3(1.0);
         mat3 Ds = 0.5 * (vgrad + transpose(vgrad));
         tau_new = fluidStressJ(J, mat_bulkK) + 2.0 * mat_visc * (Ds - (Ds[0][0] + Ds[1][1] + Ds[2][2]) / 3.0 * mat3(1.0));
-    } else if (mat_model == MAT_VON_MISES) {
+    }
+#endif
+#if MPM_MODEL_VON_MISES
+    else if (mat_model == MAT_VON_MISES) {
         mat3 U_e; vec3 eps_e;
         F_new   = projectVonMises(F_new, mat_mu, mat_lam, mat_qmax, U_e, eps_e);
         tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
-    } else if (mat_model == MAT_DRUCKER_PRAGER || mat_model == MAT_GRANULAR_POWDER) {
+    }
+#endif
+#if MPM_MODEL_DP
+    else if (mat_model == MAT_DRUCKER_PRAGER || mat_model == MAT_GRANULAR_POWDER) {
         mat3 U_e; vec3 eps_e;
         mat3 F_pre = F_new;
         F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, U_e, eps_e);
         // 破砕遷移: 射影前後の対数特異値の差 (塑性ひずみの増分) が閾値を超えた粒子は破砕先材料へ切り替える。
         // F の差で測ると、特異値が縮退した F=I で svd3 の符号 (反射) が揺れて静止粒子でも大きく変わるので使わない。
+#if MPM_FEAT_BREAK
         if (mat_brk > 0u) {
             mat3 U_o; vec3 s_o; mat3 V_o;
             svd3(F_pre, U_o, s_o, V_o);
             if (length(log(max(abs(s_o), vec3(1e-6))) - eps_e) > mat_brkStrain) wOut = uintBitsToFloat(mat_brk - 1u);
         }
+#endif
         tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
-    } else if (mat_model == MAT_NACC) {
+    }
+#endif
+#if MPM_FEAT_NACC
+    else if (mat_model == MAT_NACC) {
         mat3 U_e; vec3 eps_e;
         float alpha  = readFloat(pc.alphaIdx, 2u * p);
         float damage = readFloat(pc.alphaIdx, 2u * p + 1u);
@@ -320,9 +475,14 @@ void main() {
         writeFloat(pc.alphaIdx, 2u * p, alpha);
         writeFloat(pc.alphaIdx, 2u * p + 1u, damage);
         // 損傷が閾値を超えたら破砕先 (粘着の無い材料) へ。圧密で硬化しても元の粘着は戻らない
+#if MPM_FEAT_BREAK
         if (mat_brk > 0u && damage > mat_brkStrain) wOut = uintBitsToFloat(mat_brk - 1u);
+#endif
         tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
-    } else if (mat_model == MAT_VISCOPLASTIC_MUD) {
+    }
+#endif // MPM_FEAT_NACC
+#if MPM_MODEL_MUD
+    else if (mat_model == MAT_VISCOPLASTIC_MUD) {
         mat3 U_e; vec3 eps_e;
         F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, U_e, eps_e);
         tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
@@ -331,12 +491,21 @@ void main() {
         float trD  = D[0][0] + D[1][1] + D[2][2];
         mat3  devD = D - (trD / 3.0) * mat3(1.0);
         tau_new   += 2.0 * mat_visc * devD;
-    } else {
+    }
+#endif
+#if MPM_MODEL_ELASTIC
+    else {
         // MAT_ELASTIC (デフォルト)
         tau_new = henckyStress(F_new, mat_mu, mat_lam);
     }
+#else
+    else {
+        tau_new = mat3(0.0);
+    }
+#endif
 
     // 二相の塑性体: 塑性射影と壁の押し出しは体積の履歴を失うので、実際の密度より膨らんだ J を持たせない (詰まり込みを防ぐ)
+#if MPM_FEAT_TWO_PHASE
     if (pc.phaseIdx != 0u && (mat_model == MAT_DRUCKER_PRAGER || mat_model == MAT_VISCOPLASTIC_MUD)) {
         float J = determinant(F_new), Jt = max(Jg, 0.85);
         if (J > Jt) {
@@ -344,6 +513,7 @@ void main() {
             tau_new += (mat_lam + 2.0 * mat_mu / 3.0) * log(Jt / J) * mat3(1.0);
         }
     }
+#endif
 
     // ── J-クランプ: 極端な圧縮・膨張で弾性エネルギーをリセット ────────────
     // det(F) が物理的範囲 [0.15, 10] を超えた場合、数値発散の前兆と判定して
@@ -369,7 +539,7 @@ void main() {
         // FLIP: v_p_old + (v_pic_new - v_pic_old) を PIC とブレンド
         // velWrd.xyz は前ステップ末尾で書いた v_p_old
         vec3 v_flip = velWrd.xyz + (vpic - vpic_old);
-#ifndef NO_DEFORMATION
+#if MPM_FEAT_MAT_FLIP
         v_new = mix(vpic, v_flip, mat_flip > 0.0 ? mat_flip : pc.flip_ratio);
 #else
         v_new = mix(vpic, v_flip, pc.flip_ratio); // FLIPEngine には材料ごとの混合率が無い
@@ -385,13 +555,16 @@ void main() {
 #endif
 
     vec3 x_new = xp + pc.dt * v_new;
-#ifndef NO_DEFORMATION
+#if MPM_FEAT_MAT_SETTLE
     x_new.y -= pc.dt * mat_settle;
 #endif
 
     // ── コライダー 粒子レベル境界補正 ────────────────────────────────────
     // mpm_grid_updateはグリッドノードのみ修正するため静止/低速コライダーでは粒子がsdf<0の内部に取り残される。G2Pで直接補正し弾性エネルギー蓄積(速度爆発の原因)も防ぐ。
-    for (uint ci = 0u; ci < pc.colliderCount; ci++) {
+#if MPM_FEAT_G2P_COLLIDER
+    uint ciLo = 0u, ciHi = pc.colliderCount;
+    if (pc.g2pColliders != 0u) { ciLo = pc.g2pColliders & 0xFFFFu; ciHi = min((pc.g2pColliders >> 16) & 0x7FFFu, pc.colliderCount); }
+    for (uint ci = ciLo; ci < ciHi; ci++) {
         uint cbase = ci * 24u;
         uint ctype = buffers[pc.colliderIdx].data[cbase];
 
@@ -451,19 +624,29 @@ void main() {
 #ifndef NO_DEFORMATION
             // NACC (脆性固体) は応力を残す。ここで捨てると工具に触れた所が無応力になり、割れずに工具の形にえぐれる
             // 二相では体積の圧縮を残してせん断だけ捨てる (流体は元々等方なのでそのまま)
-            if (pc.phaseIdx != 0u && mat_model != MAT_NACC) {
+#if MPM_FEAT_NACC
+#define NOT_NACC (mat_model != MAT_NACC)
+#else
+#define NOT_NACC true
+#endif
+#if MPM_FEAT_TWO_PHASE
+            if (pc.phaseIdx != 0u && NOT_NACC) {
                 if (mat_model != MAT_FLUID) {
                     float J = clamp(determinant(F_new), 0.5, 1.0);
                     F_new   = pow(J, 1.0 / 3.0) * mat3(1.0);
                     tau_new = (mat_lam + 2.0 * mat_mu / 3.0) * log(J) * mat3(1.0);
                 }
-            } else if (mat_model != MAT_NACC) {
+            } else
+#endif
+            if (NOT_NACC) {
                 F_new   = mat3(1.0);
                 tau_new = mat3(0.0);
             }
 #endif
         }
     }
+
+#endif // MPM_FEAT_G2P_COLLIDER
 
     // ── ワールド境界クランプ ─────────────────────────────────────────────
     float margin = pc.cellSize * 1.5;
@@ -480,9 +663,12 @@ void main() {
     writeVec4(pc.posIdx, p, vec4(x_new, Vp));
     writeVec4(pc.velIdx, p, vec4(v_new, wOut));  // w=material id (破砕遷移した粒子は新しい id)
 #ifndef NO_DEFORMATION
-    writeMat3xyz(p, F_new, pc.F0Idx, pc.F1Idx, pc.F2Idx);
-    writeStressW(p, tau_new);
-    // APIC B 行列を xyz レーンに書き戻す (w レーンの応力は writeStressW が保持)
-    writeMat3xyz(p, B_new, pc.B0Idx, pc.B1Idx, pc.B2Idx);
+    // F / B の列を xyz、応力 (対称 6 成分) を w に詰めて 128bit で書く (応力のパック規約は mpm_common.glsl の writeStressW と同じ)
+    writeVec4(pc.F0Idx, p, vec4(F_new[0], tau_new[0][0]));
+    writeVec4(pc.F1Idx, p, vec4(F_new[1], tau_new[1][1]));
+    writeVec4(pc.F2Idx, p, vec4(F_new[2], tau_new[2][2]));
+    writeVec4(pc.B0Idx, p, vec4(B_new[0], tau_new[0][1]));
+    writeVec4(pc.B1Idx, p, vec4(B_new[1], tau_new[0][2]));
+    writeVec4(pc.B2Idx, p, vec4(B_new[2], tau_new[1][2]));
 #endif
 }

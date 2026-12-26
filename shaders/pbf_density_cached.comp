@@ -6,7 +6,10 @@
 // 近傍集合は substep 開始時の位置で固定 (Verlet list)。距離は最新の predPSorted で再評価する。
 // ただしリストが溢れた粒子は27セル走査する。
 
-layout(local_size_x = 256) in;
+#ifndef NBR_WG
+#define NBR_WG 256
+#endif
+layout(local_size_x = NBR_WG) in;
 
 float h, h2, rho0, poly6_coeff, spiky_coeff;
 vec3  pi;

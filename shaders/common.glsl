@@ -1,7 +1,12 @@
 #ifndef COMMON_GLSL
 #define COMMON_GLSL
 
+// COHERENT_BUFFERS: ワークグループ内で barrier() をはさんで他スレッドの書き込みを読むシェーダー (sb_solve_fused.comp) 用
+#ifdef COHERENT_BUFFERS
+layout(set = 0, binding = 0) coherent buffer StorageBuffers {
+#else
 layout(set = 0, binding = 0) buffer StorageBuffers {
+#endif
     uint data[];
 } buffers[];
 

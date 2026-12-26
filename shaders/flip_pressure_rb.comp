@@ -1,22 +1,22 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "mpm_common.glsl"
+#include "flip_common.glsl"
 
 // FLIP 圧力投影 ②: 赤黒 Gauss-Seidel の 1 色分。7 点ラプラシアン Σ_n (p_n - p_i) = b_i を解く。
 //   fluid 隣接: p_n, air 隣接: p_n = 0 (自由表面 Dirichlet), solid/グリッド外: 寄与なし (Neumann)
 //   p_i = (Σ_{n≠solid} p_n - b_i) / (非 solid 隣接数)
-// pc.pass = 更新する色 ((x+y+z)&1)。dispatch: (hashCells + 255) / 256
+// pc.pass = 更新する色 ((x+y+z)&1)。dispatch: pc.boxIdx != 0 なら activeBox の 3D indirect、0 なら (hashCells + 255) / 256 (flip_common.glsl)
 
-layout(local_size_x = 256) in;
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 4) in;
 
 void main() {
-  uint gid = gl_GlobalInvocationID.x;
-  uint NC  = pc.hashCells;
-  if(gid >= NC) return;
-  if(readUint(pc.flipGridIdx, 2u * NC + gid) != 1u) return;
-
-  ivec3 ijk = mortonDecodeI(gid);
+  uint gid;
+  ivec3 ijk;
+  if(!flipCell(gid, ijk)) return;
+  uint NC = pc.hashCells;
   if(uint((ijk.x + ijk.y + ijk.z) & 1) != pc.pass) return;
+  if(readUint(pc.flipGridIdx, 2u * NC + gid) != 1u) return;
 
   float sumP = 0.0;
   float cnt  = 0.0;

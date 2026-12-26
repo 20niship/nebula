@@ -24,6 +24,10 @@ public:
   void upload(const std::string& name, const void* data, VkDeviceSize byteSize, VkCommandPool cmdPool, VkQueue queue);
 
   // dstOffset バイト目から転送（境界粒子の追記用）
+  // beginBatch() から endBatch() までの uploadAt() は、データを溜めて endBatch() で 1 つのステージングバッファ・1 回の submit・1 回の待機にまとめる
+  // (粒子の追加で P/v/F/B/alpha を 10 回に分けて submit + QueueWaitIdle していた)
+  void beginBatch() { batching_ = true; }
+  void endBatch(VkCommandPool cmdPool, VkQueue queue);
   void uploadAt(const std::string& name, const void* data, VkDeviceSize byteSize, VkDeviceSize dstOffset, VkCommandPool cmdPool, VkQueue queue);
 
   // packed な count 要素を dstIndices[j] の要素位置へ1 submitのmulti-region copyで散布転送する(スロット再利用の穴埋め用; 単位は要素index)。
@@ -64,4 +68,10 @@ private:
   void createDescriptorSetLayout();
   void createDescriptorSet(VkDescriptorPool pool);
   void registerBuffer(uint32_t index, VkBuffer buffer);
+
+ private:
+  struct BatchItem { VkBuffer dst; VkDeviceSize dstOffset, srcOffset, size; };
+  bool batching_ = false;
+  std::vector<char> batchData_;
+  std::vector<BatchItem> batchItems_;
 };

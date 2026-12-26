@@ -169,7 +169,7 @@ MPMSimPC MPMHarness::makePC(float dt, float rho0, float mu, float lam, float gra
   pc.velIdx         = velIdx_;
   pc.F0Idx          = F0Idx_;
   pc.F1Idx          = F1Idx_;
-  pc.typeFlagIdx    = 0;
+  pc.g2pColliders   = 0;
   pc.particleCount  = maxParticles_;
   pc.hashCells      = totalCells();
   pc.F2Idx          = F2Idx_;

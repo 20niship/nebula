@@ -1,4 +1,6 @@
 #include "ComputePipeline.h"
+#include "ShaderCache.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -43,6 +45,10 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
   if(!file.is_open()) throw std::runtime_error("ComputePipeline: cannot open " + path);
   std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 
+  const std::string cacheKey = shadercache::key(SHADER_SRC_DIR, shaderSourceName, source, defines, isVertexShader ? 1 : 0);
+  std::vector<uint32_t> cached;
+  if(shadercache::load(cacheKey, cached)) return cached;
+
   shaderc::Compiler compiler;
   shaderc::CompileOptions options;
   options.SetIncluder(std::make_unique<GlslIncluder>());
@@ -55,7 +61,9 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
   if(result.GetCompilationStatus() != shaderc_compilation_status_success)
     throw std::runtime_error("ComputePipeline: compile failed (" + shaderSourceName + "): " + result.GetErrorMessage());
 
-  return {result.cbegin(), result.cend()};
+  std::vector<uint32_t> spirv(result.cbegin(), result.cend());
+  shadercache::store(cacheKey, spirv);
+  return spirv;
 }
 
 VkShaderModule ComputePipeline::loadShader(const std::string& path, const ShaderDefines& defines) {
@@ -119,6 +127,7 @@ void ComputePipeline::buildPipeline(VkShaderModule shaderModule) {
 void ComputePipeline::init(VkDevice device, VkDescriptorSetLayout bindlessLayout, const std::string& shaderPath, const ShaderDefines& defines) {
   device_             = device;
   bindlessSetLayout_  = bindlessLayout;
+  name                = shaderPath.substr(shaderPath.find_last_of('/') + 1);
   buildPipeline(loadShader(shaderPath, defines));
 }
 
@@ -149,4 +158,5 @@ void ComputePipeline::dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessS
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &bindlessSet, 0, nullptr);
   vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize, pcData);
   vkCmdDispatch(cmd, groupCountX, 1, 1);
+  if(dispatchHook) dispatchHook(cmd, *this);
 }

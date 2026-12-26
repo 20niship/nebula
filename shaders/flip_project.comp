@@ -1,20 +1,21 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "mpm_common.glsl"
+#include "flip_common.glsl"
 
 // FLIP 圧力投影 ③: v -= dt/ρ0 ∇p (中心差分)。solid/グリッド外の隣接は自ノード圧力 (法線勾配 0)、air は p=0。
-// solid ノード自身と質量のないノードは変更しない。dispatch: (hashCells + 255) / 256
+// solid ノード自身と質量のないノードは変更しない。dispatch: pc.boxIdx != 0 なら activeBox の 3D indirect、0 なら (hashCells + 255) / 256 (flip_common.glsl)
 
-layout(local_size_x = 256) in;
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 4) in;
 
 void main() {
-  uint gid = gl_GlobalInvocationID.x;
-  uint NC  = pc.hashCells;
-  if(gid >= NC) return;
+  uint gid;
+  ivec3 ijk;
+  if(!flipCell(gid, ijk)) return;
+  uint NC = pc.hashCells;
   if(readUint(pc.flipGridIdx, 2u * NC + gid) == 2u) return;
   if(decodeFixed(readUint(pc.gridMassIdx, gid)) < 1e-10) return;
 
-  ivec3 ijk = mortonDecodeI(gid);
   float pi  = readFloat(pc.flipGridIdx, gid);
   vec3 grad = vec3(0.0);
   for(int a = 0; a < 3; a++) {

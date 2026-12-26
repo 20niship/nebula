@@ -32,6 +32,11 @@ struct FluidConfig {
 
   // コライダー(境界粒子)がある時の速度制限 (predict_sdf.comp の LIMIT_VEL / LIMIT_VEL_CFL マクロ)。
   // 1 substep の移動量を limitVelCfl * cellSize に制限し、高速粒子の境界すり抜けを防ぐ。
+  // 近傍リスト (density が書き delta_p が読む) の 1 粒子あたりの上限 (<= 255)。上限を超えた近傍は delta_p から落ち、
+  // density 2 回目以降は 27 セル走査に戻る。粒子間隔 d に対して cellSize/d = 3 の密な流体は近傍が 110〜130 個あるので
+  // 旧既定 (96) では溢れて 2〜3 倍遅く、delta_p も一部の近傍を落としていたので、既定は 160 にしてある。メモリは 粒子数 × この値 × 4 B。
+  uint32_t maxNeighbors = 160;
+
   bool limitVel      = true;
   float limitVelCfl = 0.4f;
 
@@ -72,6 +77,12 @@ class FluidEngine : public EngineBase {
 public:
   void init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir, const FluidConfig& cfg = {});
   void cleanup();
+
+  // GPU タイムスタンプ (計測用)。enableGpuTimestamps を立てると step() の各パスの後に打ち、
+  // gpuPassTimesMs() が直近 step() のパス名ごとの合計 [ms] を返す (全サブステップ・全反復を合算)。
+  bool enableGpuTimestamps   = false;
+  float gpuTimestampPeriodNs = 1.0f; // VkPhysicalDeviceLimits::timestampPeriod
+  std::vector<std::pair<std::string, double>> gpuPassTimesMs() const;
 
   void emitFromEmitters(float dt);
 
@@ -190,7 +201,7 @@ private:
   void growFluidCapacity(uint32_t minRequired);
 
   // 近傍リストキャッシュ (issue #87 perf実験): 48だと高密度シーン(TC13, h=2*spacing)で近傍が切り捨てられ発散するため96
-  static constexpr uint32_t kMaxNeighbors = 96;
+  static constexpr uint32_t kScanWG = 32; // 近傍走査シェーダーの local_size_x
   // lifeIdx_ は廃止: 寿命はv.w(velIdx)に格納 (task2: バッファ統合)
   uint32_t emitterIdxIdx_ = 0; // 放出元エミッタindex (uint × N)
   bool lifetimeEnabled_   = false; // lifetime>0のEmitterが登録されたら有効(lifetimeパスを実行)
@@ -212,6 +223,11 @@ private:
   ComputePipeline kAbsorb_;       // 吸収パス（fluid_absorb.comp; pc_.absorberCount>0 のときのみ使用）
   ComputePipeline kFoamGenerate_; // 泡生成パス（pbf_foam_generate.comp; foamEnabled かつ maxDiffuseParticles>0 のときのみ使用）
   ComputePipeline kFoamAdvect_;   // 泡移流・分類パス（pbf_foam_advect.comp; 同上）
+  static constexpr uint32_t kTsMax = 256;
+  VkQueryPool tsPool_ = VK_NULL_HANDLE;
+  std::vector<const char*> tsNames_;
+  void beginStamps(VkCommandBuffer cmd);
+  void stamp(VkCommandBuffer cmd, const char* name);
   ComputePipeline kLifetime_;     // 寿命パス（fluid_lifetime.comp; lifetimeEnabled_ のときのみ使用）
 
   // ── kinematic staging (TC8) ──────────────────────────────────────────────

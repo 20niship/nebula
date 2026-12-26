@@ -56,6 +56,8 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/hash_scan_global.comp
     ${SHADER_SRC_DIR}/hash_add_base.comp
     ${SHADER_SRC_DIR}/solve_stretch.comp
+    ${SHADER_SRC_DIR}/sb_solve_fused.comp
+    ${SHADER_SRC_DIR}/sb_tile_bounds.comp
     ${SHADER_SRC_DIR}/particle.vert
     ${SHADER_SRC_DIR}/particle.frag
     ${SHADER_SRC_DIR}/particle_mat.vert
@@ -88,6 +90,8 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/mpm_sort_hist.comp
     ${SHADER_SRC_DIR}/mpm_sort_scan.comp
     ${SHADER_SRC_DIR}/mpm_sort_scatter.comp
+    ${SHADER_SRC_DIR}/mpm_reorder_gather.comp
+    ${SHADER_SRC_DIR}/mpm_reorder_apply.comp
     ${SHADER_SRC_DIR}/mpm_p2g.comp
     ${SHADER_SRC_DIR}/mpm_grid_update.comp
     ${SHADER_SRC_DIR}/mpm_g2p.comp

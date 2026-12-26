@@ -9,7 +9,7 @@ nebula で時間をかけてシミュレーションし、結果を Blender (`bp
 | 2. 海岸の波 (issue #137) | `demo_seashore` | `FLIPEngine` (非圧縮 FLIP + 泡) | 既定 約 610 万粒子 (`--spacing 0.055` で約 1000 万) + 泡 最大 400 万 | 水面等値面 + 泡の小球インスタンス + 岩 usdc (Cycles, 横動画) |
 | 3. 回転する車の風洞 | `demo_car_wind` | `PyroEngine` (オイラー格子, 回転コライダー) | 既定 1024×512×256 格子 (風下×幅×高さ, セル 1.17 cm, 領域 12×6×3 m) / 全長 4.4 m の手続き生成スポーツカー | Q 基準の渦の等値面を速度で着色 + 車メッシュ (PyVista) |
 | 4. ミルクとクッキーの撹拌 | `demo_milk_cookie` | `MPMEngine` (流体 + Von Mises 固体の 2 材料, APIC) | 既定 約 90 万粒子 (`--spacing 0.0018` で約 1000 万) / 円筒ジャー + 回転する十字の刃 | ミルクとクッキーの合成密度の等値面 + クッキー混合率の頂点色 (Cycles) |
-| 5. 爆発・火災・粉塵 (19 shot) | `demo_pyro` | `PyroEngine` + `PyroFx` (MacCormack, マルチグリッド圧力, 燃焼・放射冷却) | 既定は最長軸 192 セル (`--res` で変更) | 体積 (密度・黒体発光) + 手続き生成の背景 (Blender Cycles) |
+| 5. 爆発・火災・粉塵 (13 shot) | `demo_pyro` | `PyroEngine` + `PyroFx` (MacCormack, マルチグリッド圧力, 燃焼・放射冷却) | 既定は最長軸 192 セル (`--res` で変更) | 体積 (密度・黒体発光) + 手続き生成の背景 (Blender Cycles) |
 
 ## 使い方
 
@@ -128,20 +128,20 @@ uv run python render/render_milk_cookie.py out/milk_cookie --frames 0 288 --out 
 
 ### 爆発・火災・粉塵 (demo_pyro)
 
-火球・キノコ雲、燃料火災・火災旋風、解体の粉塵・砂塵嵐、爆発試験の 19 shot。1 shot = `pyro/shots/<name>.json` (計算条件・ソース・障害物・粒子・カメラ) と
+火球・キノコ雲、燃料火災、解体の粉塵・砂塵嵐、爆発試験の 13 shot。1 shot = `pyro/shots/<name>.json` (計算条件・ソース・障害物・粒子・カメラ) と
 `render/pyro/cat_<a|b|c|d>.py` (背景と見た目) の組で、カテゴリ (A: 火球 / B: 火災 / C: 粉塵 / D: 爆発試験) ごとにファイルが分かれている。
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DNEBULA_BUILD_DEMOS=ON && cmake --build build -j --target demo_pyro
 ./build/examples/demo/demo_pyro --list                                   # shot の一覧
-./build/examples/demo/demo_pyro --shot embergen-gasoline-explosion --out out/pyro/embergen
-./build/examples/demo/demo_pyro --shot moab-ground-fireball --res 256 --frames 60   # 解像度・フレーム数の上書き
+./build/examples/demo/demo_pyro --shot ground_explosion_refloop --out out/pyro/ground
+./build/examples/demo/demo_pyro --shot moab-dust-ring --res 256 --frames 60   # 解像度・フレーム数の上書き
 ./build/examples/demo/demo_pyro --shot bam-castor-bleve --set turbulence=18,cooling=0.3   # physics の値の上書き
 
 # 描画 (Blender 4.5 の Cycles。OptiX があれば GPU)
-blender -b -P examples/demo/render/render_pyro.py -- out/pyro/embergen --quality preview   # 全フレーム
-blender -b -P examples/demo/render/render_pyro.py -- out/pyro/embergen --quality final --times 0.3,0.9,1.5
-ffmpeg -framerate 30 -i out/pyro/embergen/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p embergen.mp4
+blender -b -P examples/demo/render/render_pyro.py -- out/pyro/ground --quality preview   # 全フレーム
+blender -b -P examples/demo/render/render_pyro.py -- out/pyro/ground --quality final --times 0.3,0.9,1.5
+ffmpeg -framerate 30 -i out/pyro/ground/png_preview/frame_%04d.png -c:v libx264 -pix_fmt yuv420p ground.mp4
 ```
 
 描画の速さと見た目は `render_pyro.py --look '{"キー": 値}'` で切り替えられる。粉塵の 3 shot (カテゴリ C) が使うもの:

@@ -15,15 +15,6 @@ def checker(c1, c2, size, y0):
     return m
 
 
-def embergen(shot):
-    Y = shot["domain"][1]
-    bpy.context.scene.cycles.transparent_max_bounces = 64  # 8 だと薄い体積の影が地面に黒い輪郭で残る
-    world((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    sun((0.45, -0.45, 0.8), 3.0)
-    sun((-0.5, -0.3, 0.8), 0.9).data.use_shadow = False  # 影が黒くつぶれないための補助光
-    box((6, Y - 6, -0.15), (16, 16, 0.3), checker((0.3, 0.3, 0.3), (0.42, 0.42, 0.42), 0.6, Y))
-
-
 def refloop(shot):
     Y = shot["domain"][1]
     bpy.context.scene.cycles.transparent_max_bounces = 64
@@ -33,11 +24,6 @@ def refloop(shot):
     ground("none")
     box((6, Y + 100, -0.15), (600, 300, 0.3), checker((0.07, 0.055, 0.035), (0.10, 0.08, 0.055), 0.6, Y))
     box((6, Y + 900, -0.2), (3000, 1300, 0.3), mat((0.06, 0.12, 0.22), 0.6, noise=0))
-
-
-def houdini(shot):
-    world((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    sun((0.3, -0.6, 0.8), 2.0)
 
 
 def haze_disc(center, radius, thick, color, density=0.06, glow=1.0, seed=0):
@@ -255,10 +241,7 @@ def petrol(shot):
 
 
 SHOTS = {
-    "embergen-gasoline-explosion": {"scene": embergen, "look": dict(FIREBALL, hot_clear=0.6, temp_bias=1100, emission=120, emission_start=260, emission_power=2.4, density_scale=45, albedo=(0.24, 0.23, 0.23), dense_albedo=((0.02, 0.018, 0.018), 0.25, 1.0))},
     "ground_explosion_refloop": {"scene": refloop, "look": dict(FIREBALL, hot_clear=0.65, density_scale=45, bounces=2, albedo=(0.8, 0.66, 0.52), glare=0.1, emission=30, temp_bias=1400, emission_start=300, emission_power=2.2, emission_tint=(1.0, 0.9, 0.8))},
-    "houdini-pyro-fireball": {"scene": houdini, "look": dict(FIREBALL, hot_clear=0.65, albedo=(0.34, 0.33, 0.32), emission=110, temp_bias=2200, emission_start=280, emission_power=2.4, density_scale=40, emission_tint=(1.0, 0.72, 0.8), glare=0.05)},
-    "moab-ground-fireball": {"scene": moab_site, "look": dict(FIREBALL, density_scale=4.6, anisotropy=0.15, step_scale=1.2, albedo_ramps=[(2, 0.8, 3.5, (0.72, 0.55, 0.36))], bounces=4, albedo=(0.86, 0.85, 0.83), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.35, glare_threshold=1.2)},
     "moab-dust-ring": {"scene": moab_site, "look": dict(FIREBALL, density_scale=4.6, anisotropy=0.15, step_scale=1.2, albedo_ramps=[(2, 0.8, 3.5, (0.72, 0.55, 0.36))], bounces=4, albedo=(0.85, 0.83, 0.79), emission=6, flame_emission=0.8, temp_bias=1500, emission_start=420, glare=0.3)},
     "castle-bravo-mushroom": {"scene": castle, "look": dict(FIREBALL, density_scale=2.0, bounces=4, albedo=(0.98, 0.95, 0.74), emission_mask=0.15, emission=0.7, flame_emission=0.3, temp_scale=0.9, temp_bias=2100, emission_start=60, emission_power=1.5, emission_tint=(1.0, 0.95, 0.55), glare=0.5)},
     "bam-castor-bleve": {"scene": bleve, "look": dict(FIREBALL, hot_clear=0.5, samples=18, step_scale=1.85, dense_albedo=((0.14, 0.065, 0.028), 0.8, 3.0), density_scale=3.0, bounces=1, albedo=(0.72, 0.42, 0.22), emission=2.1, flame_emission=0.45, temp_bias=800, temp_scale=1.0, emission_start=180, emission_power=1.6, emission_tint=(1.0, 0.6, 0.36), glare=0.05)},

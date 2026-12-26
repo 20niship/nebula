@@ -79,47 +79,6 @@ def parcel_volume(shot, group, look):
     return update
 
 
-def height_tint(shot, look, low, high, z0, z1, ramp=(1.2, 3.0)):
-    """流体の煙の散乱色を高さで変える (低い所は土砂を含んだ暗い柱、上の傘は白い水蒸気と塵)。
-    ramp [s] の間に効かせ始める。--look '{"height_tint": 0}' で切る。戻り値は per_time の hook。"""
-    main = sys.modules["__main__"]
-    if not shot["look"].get("height_tint", 1):
-        return lambda t: None
-    original = main.volume_material
-    state = {}
-    z0, z1 = shot["look"].get("tint_z", (z0, z1))
-
-    def make(lk):
-        m = original(lk)
-        if lk.get("height_tint_target"):
-            nt = m.node_tree
-            pv = next(n for n in nt.nodes if n.type == "PRINCIPLED_VOLUME")
-            geo = nt.nodes.new("ShaderNodeNewGeometry")
-            sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-            nt.links.new(geo.outputs["Position"], sep.inputs[0])
-            mr = nt.nodes.new("ShaderNodeMapRange")
-            mr.inputs["From Min"].default_value = z0
-            mr.inputs["From Max"].default_value = z1
-            nt.links.new(sep.outputs["Z"], mr.inputs["Value"])
-            mix = nt.nodes.new("ShaderNodeMix")
-            mix.data_type = "RGBA"
-            nt.links.new(mr.outputs["Result"], mix.inputs["Factor"])
-            mix.inputs["B"].default_value = (*high, 1)
-            nt.links.new(mix.outputs["Result"], pv.inputs["Color"])
-            state["a"] = mix.inputs["A"]
-        return m
-
-    main.volume_material = make
-    look["height_tint_target"] = True
-
-    def update(t):
-        if "a" in state:
-            u = min(1.0, max(0.0, (t - ramp[0]) / (ramp[1] - ramp[0])))
-            state["a"].default_value = (*[h + (l - h) * u for l, h in zip(low, high)], 1)
-
-    return update
-
-
 def body_objects(shot, materials, rough=0.12):
     """bodies_%04d.bin の剛体を直方体 (少し歪ませた数種の形) で描く。"""
     sim = shot["_sim_dir"]
@@ -162,50 +121,6 @@ def body_objects(shot, materials, rough=0.12):
     return update
 
 
-def cloth_object(shot, material):
-    sim = shot["_sim_dir"]
-    state = {"obj": None}
-
-    def update(f):
-        path = os.path.join(sim, "cloth_%04d.bin" % f)
-        if state["obj"]:
-            me = state["obj"].data
-            bpy.data.objects.remove(state["obj"])
-            bpy.data.meshes.remove(me)
-            state["obj"] = None
-        if not os.path.exists(path):
-            return
-        raw = open(path, "rb").read()
-        nv, nt = struct.unpack_from("<2I", raw)
-        x = np.frombuffer(raw, np.float32, nv * 3, 8).reshape(nv, 3)
-        idx = np.frombuffer(raw, np.uint32, nt * 3, 8 + nv * 12).reshape(nt, 3)
-        me = bpy.data.meshes.new("cloth")
-        me.from_pydata(x.tolist(), [], idx.tolist())
-        me.materials.append(material)
-        for p in me.polygons:
-            p.use_smooth = True
-        state["obj"] = link(bpy.data.objects.new("cloth", me))
-
-    return update
-
-
-def sheet_material(color=(0.85, 0.87, 0.9), translucency=0.45, rough=0.3):
-    m = bpy.data.materials.new("sheet")
-    m.use_nodes = True
-    nt = m.node_tree
-    b = nt.nodes["Principled BSDF"]
-    b.inputs["Base Color"].default_value = (*color, 1)
-    b.inputs["Roughness"].default_value = rough
-    tr = nt.nodes.new("ShaderNodeBsdfTranslucent")
-    tr.inputs["Color"].default_value = (*color, 1)
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    mix.inputs["Fac"].default_value = translucency
-    nt.links.new(b.outputs[0], mix.inputs[1])
-    nt.links.new(tr.outputs[0], mix.inputs[2])
-    nt.links.new(mix.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
-    return m
-
-
 def camera_shake(t0, amp, decay=3.0, freq=23.0, shot_tilt=False):
     """爆風がカメラに届いた瞬間からの減衰振動 [rad]。"""
     base = {}
@@ -218,22 +133,6 @@ def camera_shake(t0, amp, decay=3.0, freq=23.0, shot_tilt=False):
         a = amp * math.exp(-decay * u) if u > 0 else 0.0
         r = base["r"]
         cam.rotation_euler = (r[0] + a * math.sin(u * freq), r[1] + a * 0.4 * math.sin(u * freq * 1.7), r[2] + a * 0.6 * math.sin(u * freq * 1.31 + 1.0))
-
-    return update
-
-
-def camera_pullback(t0, t1, vfov, tilt=0.0):
-    """t0..t1 [s] で画角を vfov へ広げ (引き)、tilt [rad] だけ上を向く。撮影者の引きの再現 (演出)。"""
-    base = {}
-
-    def update(t):
-        cam = bpy.context.scene.camera
-        base.setdefault("v", cam.data.angle_y)
-        base.setdefault("x", cam.rotation_euler.x)
-        u = min(1.0, max(0.0, (t - t0) / (t1 - t0)))
-        u = u * u * (3.0 - 2.0 * u)
-        cam.data.angle_y = base["v"] + (math.radians(vfov) - base["v"]) * u
-        cam.rotation_euler.x = base["x"] + tilt * u  # camera_shake より先に呼ぶ
 
     return update
 
@@ -251,136 +150,10 @@ def hooks(shot, per_frame=(), per_time=()):
     return hook
 
 
-def bakerrisk(shot):
-    Y = shot["domain"][1]
-    world((0.24, 0.45, 0.72), (0.62, 0.74, 0.84), clouds=0.25)
-    sun((0.35, -0.55, 0.75), 3.8)
-    ground("concrete")
-    box((13, Y - 14, 0.003), (90, 26, 0.006), mat((0.42, 0.33, 0.22), 0.95, noise=0.3, noise_scale=1.2, bump=0.5))  # 土ぼこりをかぶった舗装
-    rng = random.Random(3)
-    # 手前の砂利と草
-    gravel = mat((0.30, 0.19, 0.10), 0.95, noise=0.5, noise_scale=0.15, bump=1.0)
-    box((13, Y - 26.5, 0.005), (60, 7.0, 0.01), gravel)
-    for _ in range(1400):
-        sphere((rng.uniform(-2, 28), Y - rng.uniform(23.2, 29), 0.01), rng.uniform(0.015, 0.06), gravel, scale=(1, 1, 0.6), rough=0.4, seed=rng.randint(0, 7), sub=1)
-    tufts(13, Y - 23.6, 22, 1.2, 70, 0.28, color=(0.08, 0.11, 0.03))
-    # 地面に這うケーブル
-    cable = mat((0.03, 0.03, 0.035), 0.6, noise=0)
-    for y0 in (Y - 13.5, Y - 15.5, Y - 18.5):
-        p = (-4.0, y0 - rng.uniform(-1, 1), 0.03)
-        for k in range(1, 17):
-            q = (-4.0 + k * 2.2, y0 - rng.uniform(-0.6, 0.6), 0.03)
-            cylinder(p, q, 0.035, cable, seg=5)
-            p = q
-    # 遠景の丘 (灌木に覆われた斜面)
-    hill = mat((0.065, 0.07, 0.03), 1.0, noise=0.7, noise_scale=1.6, bump=1.0)
-    ridge(Y + 70, 27, hill, x0=-160, x1=190, seed=3, step=3.0, depth=45)
-    for _ in range(3600):
-        x, u = rng.uniform(-55, 85), rng.random()
-        # ridge の斜面 (手前の麓 y=Y+25 → 稜線 y=Y+70) に灌木を置く
-        tree((x, Y + 25.0 + u * 45.0, u * 20.0 - 0.5), rng.uniform(1.0, 2.4), color=(0.062 + 0.06 * rng.random(), 0.068 + 0.045 * rng.random(), 0.03), seed=rng.randint(0, 40), trunk=False)
-    steel = mat((0.05, 0.04, 0.032), 0.55, metal=0.6, noise=0.5, noise_scale=0.3)
-    rust = mat((0.085, 0.048, 0.028), 0.65, metal=0.5, noise=0.6, noise_scale=0.25)
-    # 波板の囲い
-    x0, x1, y0, y1, H = 5.0, 21.0, Y - 7.5, Y - 11.0, 2.3  # y0 が奥、y1 が手前
-    n = 64
-    for k in range(n + 1):
-        x = x0 + (x1 - x0) * k / n
-        for y in (y0, y1):
-            box((x, y, H / 2), ((x1 - x0) / n * 0.82, 0.1, H * (0.97 + 0.03 * rng.random())), rust if k % 3 else steel)
-            cylinder((x + 0.11, y - 0.06, 0), (x + 0.11, y - 0.06, H), 0.03, steel, seg=6)
-    for x in (x0, x1):
-        box((x, (y0 + y1) / 2, H / 2), (0.15, y0 - y1, H), rust)
-    for z in (0.25, H - 0.1):
-        cylinder((x0, y1 - 0.09, z), (x1, y1 - 0.09, z), 0.045, steel, seg=8)
-    # 背後のフェンス
-    for i in range(20):
-        x = -2 + i * 1.7
-        cylinder((x, Y + 3, 0), (x, Y + 3, 4.3), 0.06, steel, seg=6)
-    for z in (3.3, 4.25):
-        cylinder((-2, Y + 3, z), (30.3, Y + 3, z), 0.05, steel, seg=6)
-    # 計器箱と看板
-    box((10.6, Y - 13.4, 0.3), (1.0, 0.6, 0.45), steel, bevel=0.05)
-    sx, sy = 14.3, Y - 18.5
-    box((sx, sy, 0.88), (2.5, 0.08, 1.15), mat((0.68, 0.7, 0.7), 0.5, noise=0.05))
-    ink = mat((0.02, 0.02, 0.025), 0.8, noise=0)
-    box((sx - 1.02, sy - 0.05, 1.3), (0.26, 0.01, 0.16), mat((0.45, 0.03, 0.03), 0.6, noise=0))
-    for row in range(4):
-        z = 1.12 - row * 0.2
-        for x0_, w in ((-1.1, 0.95), (0.15, 0.85)):
-            x = sx + x0_
-            while x < sx + x0_ + w:
-                ww = rng.uniform(0.04, 0.12)
-                box((x + ww / 2, sy - 0.05, z), (ww, 0.01, rng.uniform(0.06, 0.09)), ink)
-                x += ww + 0.035
-    for x in (sx - 1.0, sx + 1.0):
-        cylinder((x, sy, 0), (x, sy, 0.35), 0.045, steel, seg=8)
-        sphere((x, sy, 0.07), 0.08, ink, sub=2)
-    merge_background(shot)
-    water = parcel_volume(shot, 0, dict(density_scale=0.1, albedo=(0.995, 0.998, 1.0), anisotropy=0.0, density_cut=0.02, fill=0.02))
-    cloth = cloth_object(shot, sheet_material((0.72, 0.84, 1.0), translucency=0.06, rough=0.25))
-    return hooks(shot, per_frame=(cloth, water), per_time=(camera_shake(0.08, 0.006, 4.0),))
-
-
-def pine(x, y, h, rng, needle, trunk):
-    """幹の高い松 (樹冠は上部に寄る)。"""
-    cylinder((x, y, 0), (x, y, h * 0.75), h * 0.012, trunk, r1=h * 0.006, seg=6)
-    for i in range(7):
-        u = i / 6
-        r = h * (0.13 - 0.07 * u) * rng.uniform(0.8, 1.25)
-        o = link(bpy.data.objects.new("pine", _clump_mesh(needle, rng.randint(0, 4))))
-        o.location = (x + rng.uniform(-1, 1) * h * 0.04, y - rng.uniform(-1, 1) * h * 0.04, h * (0.52 + 0.46 * u))
-        o.scale = (r, r, r * 0.7)
-        o.rotation_euler.z = rng.uniform(0, 6.28)
-
-
 def merge_background(shot):
     """木や小石などの静止物をマテリアルごとに結合する (--look '{"merge_static": 0}' で切る)。フレームごとに作る物より先に呼ぶ。"""
     if shot["look"].get("merge_static", 1):
         merge_static([o for o in bpy.context.scene.collection.objects if o.modifiers])
-
-
-def woodworks(shot):
-    Y = shot["domain"][1]
-    world((0.045, 0.13, 0.36), (0.36, 0.52, 0.74), clouds=0.12)
-    sun((0.55, -0.55, 0.6), 4.6, color=(1.0, 0.93, 0.82))
-    ground("sand")
-    box((15, Y - 26, 0.008), (50, 34, 0.016), mat((0.34, 0.30, 0.23), 0.95, noise=0.35, noise_scale=1.5, bump=0.8))
-    rng = random.Random(5)
-    needle, trunk = (0.014, 0.028, 0.012), mat((0.06, 0.035, 0.02), 0.95, noise_scale=0.3)
-    for _ in range(420):
-        x = rng.uniform(-55, 95)
-        pine(x, Y - rng.uniform(-78, -48), rng.uniform(9, 17) * (1.0 if x < 18 or x > 36 else 0.85), rng, needle, trunk)
-    treeline(Y + 46, -60, 100, 5.0, 240, color=(0.018, 0.033, 0.012), depth=5)
-    for _ in range(500):
-        sphere((rng.uniform(-10, 45), Y - rng.uniform(24, 50), 0.02), rng.uniform(0.03, 0.12), mat((0.2, 0.17, 0.12), 0.95), scale=(1, 1, 0.5), rough=0.4, seed=rng.randint(0, 9), sub=1)
-    # CLT の 2 階建て試験体
-    clt = mat((0.50, 0.25, 0.075), 0.6, noise=0.35, noise_scale=0.35)
-    seam, dark = mat((0.16, 0.07, 0.025), 0.8), mat((0.015, 0.012, 0.01), 0.9, noise=0)
-    conc = mat((0.62, 0.6, 0.55), 0.85, noise=0.15, noise_scale=1.0)
-    for x, y in ((23.3, Y - 13), (26.6, Y - 13)):
-        box((x, y, 2.6), (2.8, 4.5, 5.2), clt, bevel=0.03)
-        for z in (0.06, 2.6, 5.2):
-            box((x, y, z), (2.95, 4.65, 0.14), seam)
-        for k in range(-2, 3):
-            box((x + k * 0.55, y - 2.26, 2.6), (0.025, 0.01, 5.2), seam)
-    box((30.0, Y - 15, 1.2), (2.2, 3.0, 2.4), clt, bevel=0.03)
-    box((34.0, Y - 20, 1.9), (5.0, 4.0, 3.8), conc, bevel=0.06)
-    box((34.3, Y - 22.01, 1.45), (2.4, 0.04, 2.9), dark)
-    for dx in (-1.3, 1.3):
-        box((34.3 + dx, Y - 22.05, 1.5), (0.14, 0.1, 3.0), conc)
-    for _ in range(14):
-        box((rng.uniform(-3, 6), Y - rng.uniform(8, 16), 0.3), (rng.uniform(0.8, 2.5), 0.8, rng.uniform(0.3, 0.7)), clt, yaw=rng.uniform(-0.4, 0.4))
-    tint = height_tint(shot, shot["look"], (0.3, 0.29, 0.27), (0.97, 0.96, 0.94), 4.0, 11.0)
-    stem = parcel_volume(shot, 0, dict(height_tint_target=False, density_scale=0.9, albedo=(0.17, 0.16, 0.15), anisotropy=0.2, density_cut=0.04))
-    dust = parcel_volume(shot, 1, dict(height_tint_target=False, density_scale=1.0, albedo=(0.80, 0.73, 0.62), anisotropy=0.2, bounces=3, density_cut=0.04))
-    merge_background(shot)
-    flash = point_light((15, Y - 20, 4.0), 0.0, (1.0, 0.55, 0.2), radius=3.0)
-
-    def light(t):
-        flash.data.energy = 60000.0 * math.exp(-max(t - 0.05, 0.0) / shot["look"].get("flash_tau", 0.35))
-
-    return hooks(shot, per_frame=(stem, dust), per_time=(light, tint, camera_pullback(1.4, 3.6, 36.5, 0.045), camera_shake(0.1, 0.007, 3.0, shot_tilt=True)))
 
 
 def sea(y0, size=60000.0):
@@ -566,8 +339,6 @@ def blast(shot):
 
 
 SHOTS = {
-    "bakerrisk-natural-gas-vce": {"scene": bakerrisk, "look": dict(density_scale=1.5, albedo=(0.82, 0.86, 0.9), hot_albedo=(0.82, 0.74, 0.66), bounces=2, step_scale=1.8, flame_power=2.0, emission=0.8, emission_start=720, flame_emission=0.3, temp_bias=650, emission_tint=(1.0, 0.72, 0.45), view="Standard", exposure=-0.15, debris_color=(0.8, 0.8, 0.82), glare=0.15)},
-    "woodworks-clt-blast-wall": {"scene": woodworks, "look": dict(density_scale=1.3, density_cut=0.1, tint_z=(3.0, 9.0), bounces=3, step_scale=2.2, albedo=(0.92, 0.90, 0.88), emission=2.8, emission_start=700, flame_emission=0.5, temp_bias=650, emission_tint=(1.0, 0.76, 0.34), flame_sigma=3.0, flame_radiance=6.0, flash_tau=0.18, view="Standard", exposure=-0.3, glare=0.15)},
     "swordfish-underwater-eruption": {"scene": swordfish, "look": dict(bounces=6, step_scale=1.8, view="Standard", glare=0.1, exposure=0.0)},
     "building-blast-debris": {"scene": blast, "look": dict(density_scale=4.0, albedo=(0.33, 0.31, 0.28), emission=14, flame_emission=2.2, temp_bias=850, bounces=2, step_scale=1.8, view="Standard", glare=0.3)},
 }

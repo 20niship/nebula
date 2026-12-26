@@ -85,11 +85,6 @@ def _leaves(color, seed):
     return me
 
 
-def beam(p0, p1, w, material):
-    """角材 (2 点を結ぶ断面 w の四角柱)。"""
-    return cylinder(p0, p1, w * 0.707, material, seg=4, smooth=False)
-
-
 def wet_apron(Y):
     """濡れたエプロン: ノイズで水溜まり (暗く滑らか) と乾いた舗装を分けた地面。"""
     m = mat((0.17, 0.165, 0.17), 0.8, noise=0.0)
@@ -627,86 +622,6 @@ def usfs(shot):
     return hook
 
 
-def whirl(shot):
-    """Texas A&M の火災旋風装置: 三角形に立てた鋼製スタッドの壁 3 枚と斜め支柱。"""
-    world((0.07, 0.16, 0.45), (0.38, 0.48, 0.66), clouds=1.0, cloud_color=(0.8, 0.8, 0.82), cloud_scale=3.2)
-    sun((0.15, -0.8, 0.6), 4.0)
-    cam = Cam(shot)
-    Y = shot["domain"][1]
-    ground("asphalt")
-    box((3.5, Y - 6.5, -0.04), (60, 22, 0.09), mat((0.30, 0.22, 0.17), 0.95, noise=0.75, noise_scale=0.035, bump=1.0))
-    rng = random.Random(4)
-    for _ in range(2500):  # 砂利
-        px, py = 3.5 + rng.uniform(-7, 7), rng.uniform(Y - 4.5, Y - 11.0)
-        sphere((px, py, 0.0), rng.uniform(0.008, 0.022), mat(rng.choice([(0.32, 0.28, 0.25), (0.16, 0.13, 0.11), (0.45, 0.4, 0.36)]), 0.9, noise=0), sub=1)
-    galv = mat((0.27, 0.28, 0.285), 0.45, metal=0.8, noise=0.3, noise_scale=0.25, bump=0.15)
-    sheet = mat((0.11, 0.115, 0.12), 0.5, metal=0.8, noise=0.4, noise_scale=0.5, bump=0.2)
-    hole = mat((0.015, 0.015, 0.015), 0.8, noise=0)
-    silver = mat((0.45, 0.46, 0.47), 0.35, metal=0.9, noise=0.25, noise_scale=0.2, bump=0)
-    for o in shot["obstacles"]:
-        (cx, cy, _), (L, th, H), yaw = o["center"], o["size"], math.radians(o["yaw"])
-        along, front = (math.cos(yaw), math.sin(yaw)), (math.sin(yaw), -math.cos(yaw))  # 壁に沿う向きと表側の法線
-
-        def w(u, z, v=0.0):
-            return (cx + along[0] * u + front[0] * v, cy + along[1] * u + front[1] * v, z)
-
-        box(w(0, H / 2), (L, 0.03, H), sheet, yaw=yaw)
-        n = int(L / 0.2) + 1
-        for i in range(n):
-            u = -L / 2 + i * L / (n - 1)
-            end = i in (0, n - 1)
-            for v in (0.045, -0.045):
-                box(w(u, H / 2, v), (0.09 if end else 0.04, 0.06, H), galv, yaw=yaw)
-            for j in range(14):
-                box(w(u, 0.3 + j * 0.33, 0.077), (0.018, 0.004, 0.04), hole, yaw=yaw)
-        for z in (0.05, H * 0.83, H):
-            box(w(0, z, 0.085), (L, 0.04, 0.09), galv, yaw=yaw)
-    # 前面の斜め支柱と地面の枠 (参考映像の画素位置に合わせる)
-    beam(cam.ground(205, 668), cam.at(590, 5, 6.85), 0.11, silver)
-    beam(cam.ground(1235, 676), cam.at(815, 20, 6.85), 0.11, silver)
-    beam(cam.ground(150, 582), cam.at(442, 135, 8.9), 0.08, silver)
-    beam(cam.ground(1285, 560), cam.at(1008, 128, 8.9), 0.08, silver)
-    for a, b in (((-40, 672), (668, 656)), ((770, 622), (1250, 660)), ((-20, 590), (440, 588)), ((1040, 566), (1300, 574))):
-        beam(cam.ground(*a, z=0.06), cam.ground(*b, z=0.06), 0.09, silver)
-    for px in (422, 490, 582):
-        g = cam.ground(px, 640)
-        cylinder(g, (g[0], g[1], 1.0), 0.025, hole, seg=6)
-    for px, py in ((848, 615), (1085, 612), (1192, 590)):
-        g = cam.ground(px, py)
-        cylinder(g, (g[0], g[1], 1.1), 0.03, hole, seg=6)
-    # 黄色の区画線・コンクリートの重し・青いバケツ
-    beam(cam.ground(60, 718, z=0.012), cam.ground(238, 505, z=0.012), 0.11, mat((0.55, 0.36, 0.02), 0.7, noise=0.3, noise_scale=0.1))
-    g = cam.ground(70, 660)
-    cylinder(g, (g[0], g[1], 0.42), 0.28, mat((0.28, 0.27, 0.25), 0.9, noise=0.4, noise_scale=0.15))
-    g = cam.ground(1220, 610)
-    cylinder(g, (g[0], g[1], 0.38), 0.13, mat((0.02, 0.05, 0.25), 0.4))
-    # 壁の裏の建屋、遠景の車両・人・樹木
-    box(cam.at(410, 345, 13.0), (0.85, 1.5, 6.6), mat((0.42, 0.34, 0.24), 0.9, noise=0.2, noise_scale=0.6), bevel=0.03)
-    box(cam.at(1150, 462, 20), (6.0, 1.0, 0.75), mat((0.36, 0.31, 0.25), 0.9, noise=0.2, noise_scale=0.6))
-    white = mat((0.75, 0.76, 0.78), 0.3, metal=0.2)
-    dark = mat((0.01, 0.01, 0.012), 0.6)
-    for px, py, d, sz in ((215, 462, 30, (2.8, 2.0, 1.6)), (360, 466, 36, (1.6, 2.0, 1.7)), (300, 462, 42, (1.4, 2.0, 1.6))):
-        p = cam.at(px, py, d)
-        box(p, sz, white, bevel=0.3)
-        for dx in (-sz[0] * 0.32, sz[0] * 0.32):
-            cylinder((p[0] + dx, p[1] - 1.0, 0.38), (p[0] + dx, p[1] - 1.15, 0.38), 0.38, dark, seg=16)
-    sphere(cam.at(262, 440, 34), 0.75, white)
-    for px, col in ((148, (0.12, 0.2, 0.35)), (163, (0.03, 0.03, 0.04))):
-        g = cam.at(px, 472, 27)
-        person((g[0], g[1], 0), color=col)
-    for i in range(46):
-        px = -120 + i * 34 + rng.uniform(-18, 18)
-        d = rng.uniform(46, 70)
-        top = rng.uniform(268, 360) if (px < 390 or px > 1000) else rng.uniform(330, 400)
-        h = cam.at(px, top, d)[2]
-        x, y, _ = cam.at(px, 450, d)
-        broadleaf((x, y, 0), h, h * rng.uniform(0.6, 0.85), color=(0.045, 0.085, 0.022), seed=i, trunk=i % 3 == 0)
-    for i in range(60):
-        x, y, _ = cam.at(-150 + i * 27, 450, 80)
-        broadleaf((x, y, 0), rng.uniform(4, 6.5), 5.0, color=(0.03, 0.06, 0.02), seed=i + 100, trunk=False)
-    static_merge(shot)
-
-
 # 火災 shot の速度設定 (preview のみ効く。--look '{"samples": 24, "step_scale": 2, "volume_bounces": 1, "max_bounces": 8}' で回2の画質に戻る)
 FAST = dict(samples=10, step_scale=3.0, volume_bounces=0, max_bounces=3)
 
@@ -722,7 +637,4 @@ SHOTS = {
     "usfs-prescribed-burn-line": {"scene": usfs, "look": dict(FIRE, density_scale=0.55, albedo=(0.5, 0.5, 0.52), hot_clear=0.9, emission=0.1, emission_start=150,
                                                             flame_sigma=9.0, flame_power=1.6, flame_radiance=9.0, emission_power=2.0, temp_bias=900,
                                                             emission_tint=(1.0, 0.92, 0.85), glare=0.15, view="Standard", exposure=0.0, **FAST)},
-    "fire-whirl-texas-am": {"scene": whirl, "look": dict(FIRE, density_scale=3.5, albedo=(0.09, 0.085, 0.08), hot_clear=0.9, flame_sigma=3.5, flame_power=4.5,
-                                                        flame_radiance=7.0, emission_power=5.0, emission_start=200, temp_bias=180, emission_tint=(1.0, 0.92, 0.85),
-                                                        glare=0.08, view="Standard", exposure=-0.7, **dict(FAST, samples=16, step_scale=2.0))},
 }

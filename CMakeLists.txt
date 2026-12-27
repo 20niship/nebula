@@ -31,10 +31,10 @@ find_path(SHADERC_INCLUDE_DIR shaderc/shaderc.hpp
     REQUIRED
 )
 find_library(SHADERC_LIB
-    # Ubuntu の libshaderc_combined.a は glslang/SPIRV-Tools を含まず単体で
-    # リンクできないため、共有ライブラリ (libshaderc.so) を優先する。
-    # Vulkan SDK では shaderc_combined (完全な静的ライブラリ) に落ちる。
-    NAMES shaderc shaderc_combined
+    # 依存を解決済みの共有ライブラリを優先する (Ubuntu の libshaderc_combined.a は
+    # 単体でリンクできない)。共有ライブラリが無ければ Vulkan SDK の shaderc_combined。
+    # 名前を shaderc にすると静的な libshaderc.a が選ばれてリンクに失敗することがある。
+    NAMES libshaderc_shared.so libshaderc.so shaderc_combined
     HINTS "${VULKAN_SDK}/lib"
     REQUIRED
 )

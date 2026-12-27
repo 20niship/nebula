@@ -1,5 +1,5 @@
 #include "App.h"
-#include "engine/ClothSceneEngine.h"
+#include "engine/cloth/ClothSceneEngine.h"
 #include "graphics/ClothRenderer.h"
 #include "graphics/GraphicsPipeline.h"
 
@@ -9,6 +9,8 @@
 #include <chrono>
 #include <stdexcept>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -81,7 +83,7 @@ private:
     sim_.addForce(gravity_);
     sim_.addForce(wind_);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, sim_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, sim_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     clothRenderer_.init(base_.ctx.device, base_.ctx.allocator, base_.ctx.renderPass, sim_.descriptorSetLayout, SHADER_DIR_STR);
     clothRenderer_.uploadIndices(sim_.getMesh(0).triIndices, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue);
@@ -139,7 +141,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     const uint32_t clothN = sim_.totalParticleCount();
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx           = sim_.posIdx;
     pc.velIdx           = sim_.velIdx;
     pc.particleCount    = clothN;

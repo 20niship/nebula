@@ -3,11 +3,12 @@
 #include <cstdint>
 #include <algorithm>
 
+namespace nebula::detail {
+
 // issue #46: ボリュームドメインの立方体制約撤廃(直方体対応)。
 // 各エンジンの *Config は domainSize(vec3, ドメイン物理サイズ[m]) + cellSize(float,
 // 全軸共通のセルサイズ[m]) を入力として持ち、実セル数・空間ハッシュ用バッファサイズは
 // ここで定義するヘルパー経由で導出する。
-namespace domain {
 
 // domainSize/cellSize から各軸の実セル数を導出する (ceil、最低1セル/軸を保証)。
 // PBF/XPBD/MPM の境界クランプ・近傍探索の範囲判定 (GLSL側 pc.gridRes) に使う。
@@ -38,7 +39,7 @@ inline uint32_t bitsNeeded(uint32_t n) {
 // 済みだが、セル数は bx+by+bz ビット分 (=2^bx*2^by*2^bz、上記の例では
 // 65,536 = 従来比1/32)まで縮小できる。
 //
-// shaders/common.glsl の cellId()/mortonAxisTriples() 実装、および各エンジンが
+// shaders/common/common.glsl の cellId()/mortonAxisTriples() 実装、および各エンジンが
 // ここから生成する ADAPTIVE_MASK/ADAPTIVE_COMMON_BITS/ADAPTIVE_SHIFT_X,Y,Z の
 // #define 定数と対になっているため、変更する場合は両方を同時に更新すること。
 struct AdaptiveMortonParams {
@@ -109,4 +110,4 @@ inline uint32_t linearCells(const glm::uvec3& res) { return res.x * res.y * res.
 
 inline uint32_t nGroups(uint32_t cells) { return (cells + 255u) / 256u; }
 
-} // namespace domain
+} // namespace nebula::detail

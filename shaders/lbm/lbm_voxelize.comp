@@ -1,0 +1,85 @@
+#version 450
+
+// STL メッシュの GPU ボクセル化 (Phase 3 項目2)。
+// グリッド点ごとに全三角形への最近傍距離と内外符号を求め、符号付き
+// 距離を書き出す。符号判定は CPU 版 bakeLocalMeshSDF と同じ規則
+// (最近傍三角形の法線との内積。距離が並ぶ辺・頂点では最も正面を向く
+// 面の法線を優先する)。法線が 0 の三角形は幾何法線で代用する。
+// 用途は 2 つ: LocalMeshSDF のベイク (Collider 接続、移動・回転は
+// 既存のメッシュ SDF Collider) と、LBM 格子セル中心での固体マスク生成。
+// bindless スロットを消費しないよう、専用 descriptor set (binding 0 =
+// 三角形、binding 1 = 出力) で dispatch する一時パイプライン用。
+layout(local_size_x = 256) in;
+
+// 三角形は MeshTriangle と同じ float 12 個 (法線 + 頂点 3) の詰め込み配置
+layout(set = 0, binding = 0) readonly buffer Triangles { float triData[]; };
+vec3 triVec(uint base, uint k) {
+    return vec3(triData[base + k * 3u], triData[base + k * 3u + 1u],
+                triData[base + k * 3u + 2u]);
+}
+layout(set = 0, binding = 1) buffer Output { float sdf[]; };
+
+layout(push_constant) uniform PC {
+    uint triCount;
+    uint resX;
+    uint resY;
+    uint resZ;
+    vec3 origin;   // グリッド点 (0,0,0) の位置 [m]
+    float cellSize;
+} pc;
+
+// 点→三角形最近傍点 (Ericson RTCD、CPU 版 closestPtOnTriangle と同一)
+vec3 closestPtOnTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+    vec3 ab = b - a, ac = c - a, ap = p - a;
+    float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return a;
+    vec3 bp = p - b;
+    float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return b;
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) return a + (d1 / (d1 - d3)) * ab;
+    vec3 cp = p - c;
+    float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return c;
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) return a + (d2 / (d2 - d6)) * ac;
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0)
+        return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
+    float sum = va + vb + vc;
+    return a + (vb / sum) * ab + (vc / sum) * ac;
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x +
+               gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * 256u);
+    uint total = pc.resX * pc.resY * pc.resZ;
+    if (gid >= total) return;
+    uint ix = gid % pc.resX;
+    uint t = gid / pc.resX;
+    ivec3 idx = ivec3(int(ix), int(t % pc.resY), int(t / pc.resY));
+    vec3 p = pc.origin + (vec3(idx) + 0.5) * pc.cellSize;
+
+    float bestDist2 = 1e30;
+    float bestAlign = 0.0;
+    bool outer = true;
+    float tie = 1e-6 * pc.cellSize * pc.cellSize;
+    for (uint i = 0u; i < pc.triCount; ++i) {
+        uint base = i * 12u;
+        vec3 n = triVec(base, 0u);
+        vec3 v0 = triVec(base, 1u);
+        vec3 v1 = triVec(base, 2u);
+        vec3 v2 = triVec(base, 3u);
+        vec3 d = p - closestPtOnTriangle(p, v0, v1, v2);
+        float d2 = dot(d, d);
+        if (dot(n, n) == 0.0) n = cross(v1 - v0, v2 - v0);
+        float align = d2 > 0.0 ? abs(dot(d, n)) / (sqrt(d2) * length(n)) : 1.0;
+        if (d2 < bestDist2 - tie || (d2 <= bestDist2 + tie && align > bestAlign)) {
+            bestDist2 = min(d2, bestDist2);
+            bestAlign = align;
+            outer = dot(d, n) >= 0.0;
+        }
+    }
+    float dist = sqrt(bestDist2);
+    sdf[gid] = outer ? dist : -dist;
+}

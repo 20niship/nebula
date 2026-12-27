@@ -4,11 +4,11 @@
  * 可視化は不要 (ウィンドウ/ImGui なし)。複数の Emitter (炎/煙の発生源、位置違い・
  * 一部は移動) + 1個の移動 STL 障害物 (--obstacle-rebuild-interval フレームごとに
  * SDF 再構築) を設定し、--n-frames 回 step() を回して --dump-every フレームごとに
- * ボクセルを .pvox としてダンプする。可視化は tools/pyro_raymarch.py (Python) 側で行う。
+ * ボクセルを .pvox としてダンプする。可視化は examples/pyro_raymarch.py (Python) 側で行う。
  */
 
 #include "core/MeshSDF.h"
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;

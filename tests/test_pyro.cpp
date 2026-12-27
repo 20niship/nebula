@@ -2,7 +2,7 @@
 // PyroEngine の公開 API (init/step/addEmitter/setColliderSDF/getXxxBuffer) が
 // HeadlessCtx 上でそのままテストハーネスとして使えるため、専用 Harness は作らない。
 #include "core/MeshSDF.h" 
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <doctest/doctest.h>
 
@@ -14,6 +14,8 @@
 #include <glm/glm.hpp>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADERS = SHADER_DIR;
 
@@ -505,7 +507,7 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
   ctx.cleanup();
 }
 
-// 圧力・発散は赤黒の色ごとに連続した配列 (色優先レイアウト、shaders/pyro_common.glsl の pyroRBIndex) に置く。
+// 圧力・発散は赤黒の色ごとに連続した配列 (色優先レイアウト、shaders/pyro/pyro_common.glsl の pyroRBIndex) に置く。
 // GPU の圧力場を、CPU で同じ赤黒 Gauss-Seidel を実行した結果と全セルで比較する (幅が奇数でも偶数でも、添字が 1 つでも違えば一致しない)。
 // 障害物なし・開境界なし・初期圧力 0 の 1 ステップなので、CPU 側は div (GPU が計算したもの) と赤黒 GS だけで再現できる。
 namespace {

@@ -1,11 +1,13 @@
 #pragma once
 
-#include "Force.h"
+#include "core/Force.h"
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace nebula {
 
 // issue #30: Engine::addForce()/removeForce()/setForces() が呼ばれるたびに、
 // 登録済み Force 一覧の variables()/glslApplyVelocity()/glslApplyConstraint()
@@ -24,7 +26,7 @@
 //   vec4 p              - 現在位置 (読み取り専用)
 class ForceShaderCompiler {
 public:
-  // shaderSourceName: SHADER_SRC_DIR からの相対ファイル名 (例: "predict.comp")。
+  // shaderSourceName: SHADER_SRC_DIR からの相対ファイル名 (例: "pbd/predict.comp")。
   // extraDefines: 追加の#define注入 (例: FluidEngineの--largeモード用HALF_VEC4)。既定は空。
   // 失敗時 (BEGIN/ENDマーカー未検出・コンパイルエラー) は std::runtime_error を投げる。
   // POST_BEGIN/POST_ENDマーカーは任意 (見つからなければ何もしない)。
@@ -46,3 +48,5 @@ private:
   static std::string replaceMarkerBlock(const std::string& source, const std::string& beginMarker, const std::string& endMarker,
                                          const std::string& replacement, bool required, const std::string& shaderSourceName);
 };
+
+} // namespace nebula

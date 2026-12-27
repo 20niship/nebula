@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <doctest/doctest.h>
 
+using namespace nebula;
+
 static bool checkGpuAvailable() {
   HeadlessCtx ctx;
   try {

@@ -1,5 +1,5 @@
 #include "App.h"
-#include "engine/SoftBodyEngine.h"
+#include "engine/softbody/SoftBodyEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -7,6 +7,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
@@ -90,7 +92,7 @@ private:
     engine_.addForce(gravity_);
     engine_.numSubsteps = args.substeps;
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/sb_wire.vert.spv", SHADER_DIR_STR + "/sb_wire.frag.spv", VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/sb_wire.vert.spv", SHADER_DIR_STR + "/render/sb_wire.frag.spv", VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
 
     base_.createFrameData();
   }
@@ -145,7 +147,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     // sb_wire.vert: posIdx + stretchEdgesIdx でエッジワイヤーフレームを描画
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx          = engine_.posIdx;
     renderPc.stretchEdgesIdx = engine_.edgeDataIdx;
     renderPc.worldMin        = glm::vec3(0.0f);

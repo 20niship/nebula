@@ -1,13 +1,15 @@
 #pragma once
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Force.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Force.h"
 #include "HeadlessCtx.h"
-#include "SimPC.h"
+#include "core/SimPC.h"
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace nebula {
 
 // GPU PBF fluid test harness (headless GPU).
 // typeFlag=1 fluid + optional typeFlag=3 boundary particles.
@@ -56,6 +58,10 @@ private:
   uint32_t sortedIdx_  = 0;
   uint32_t densityIdx_ = 0;
   uint32_t lambdaIdx_  = 0;
+  // フォールバック経路の近傍読み用スナップショット (pc.predPSortedIdx / pc.velSortedIdx に割り当てる)。
+  // delta_p は predP、viscosity は vel を in-place で書くため、近傍はパス前コピーから読む。
+  uint32_t predPNeighborIdx_ = 0;
+  uint32_t velSnapIdx_   = 0;
 
   // Force (issue #30): cfg.gravity 互換の既定Forceを一度だけ登録する
   std::vector<std::shared_ptr<Force>> forces_;
@@ -75,5 +81,8 @@ private:
 
   void computeBarrier(VkCommandBuffer cmd);
   void fillBarrier(VkCommandBuffer cmd, VkBuffer buf);
+  void copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName, VkDeviceSize bytes);
   void recordSubstep(VkCommandBuffer cmd, float subDt);
 };
+
+} // namespace nebula

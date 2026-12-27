@@ -1,7 +1,8 @@
 # 開発ルール
 
-- **右手系 Z-up** で統一する。
+- **右手系 Z-up** 
 - オイラー角は **roll・pitch・yaw** (それぞれ X・Y・Z 軸まわり) で、順序は**R = Rz(yaw) · Ry(pitch) · Rx(roll)** 
+- namespaceはすべて`nebula`または`nebula::detail`(GPUやエンジン内部実装などユーザが触らない部分)のみ使用許可
 
 ## 力は Force で加える (up 軸を埋め込まない)
 
@@ -17,10 +18,11 @@
 >
 > 実装中にこれらのシステムを扱う時があり、修正を事前にした方が今後のメンテナンス性のために良い場合はユーザに提案すること
 
-- `PyroEngine` の地面ブロック・成層・上面スポンジ (`shaders/pyro_post.comp`、`PyroConfig` の `groundBlock` / `stratify` / `sponge`): +Z を上として計算する。
+- `PyroEngine` の地面ブロック・成層・上面スポンジ (`shaders/pyro/pyro_post.comp`、`PyroConfig` の `groundBlock` / `stratify` / `sponge`): +Z を上として計算する。
 - `MPMEngine` の二相の沈降 (`settleRate` / `settleFloor`): 格子の +Z 隣接節点を参照する。
 - `FLIPEngine` / PBF の泡の重力は各 `FoamParams::gravity` (`vec3`) で指定する。
 - `FragmentSolver::gravity` (CPU, `vec3`)。
+- `LBMEngine` の体積力 (`config.bodyForce`): LBM の力は分布関数の衝突項 (Guo forcing) に入るためシェーダー注入方式と合わず、Force システムは使わない。
 
 ## ビルドとテスト
 

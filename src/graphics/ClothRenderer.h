@@ -1,10 +1,12 @@
 #pragma once
 
-#include "SimPC.h"
+#include "core/SimPC.h"
 #include <string>
 #include <vector>
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
+
+namespace nebula {
 
 // 布メッシュを三角形で描画するグラフィクスパイプライン
 class ClothRenderer {
@@ -16,7 +18,7 @@ public:
   void uploadIndices(const std::vector<uint32_t>& triIndices, VkCommandPool cmdPool, VkQueue queue);
 
   // vertexOffset: 複数メッシュ使用時のグローバル頂点オフセット (vkCmdDrawIndexed の vertexOffset)
-  void draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t vertexCount, int32_t vertexOffset = 0);
+  void draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t vertexCount, int32_t vertexOffset = 0);
 
 private:
   VkDevice device_        = VK_NULL_HANDLE;
@@ -31,3 +33,5 @@ private:
 
   VkShaderModule loadShader(const std::string& path);
 };
+
+} // namespace nebula

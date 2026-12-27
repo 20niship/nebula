@@ -2,9 +2,11 @@
 // 既存データを保持したまま容量を拡張できること、拡張後も読み書きできることを確認する。
 #include <doctest/doctest.h>
 #include "helpers/HeadlessCtx.h"
-#include "AttributeBuffer.h"
+#include "core/AttributeBuffer.h"
 #include <glm/glm.hpp>
 #include <vector>
+
+using namespace nebula;
 
 TEST_CASE("AttributeBuffer - resizeAttribute preserves existing data and grows capacity") {
     HeadlessCtx ctx; ctx.init();

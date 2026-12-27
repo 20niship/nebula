@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 enum class ForceType : uint32_t {
   GRAVITY       = 0u,
   CONSTANT_WIND = 1u,
@@ -442,3 +444,5 @@ void forceApplyVelocity_lift(inout vec3 v, vec3 forcePos, uint forceTypeFlag, fl
 )";
   }
 };
+
+} // namespace nebula

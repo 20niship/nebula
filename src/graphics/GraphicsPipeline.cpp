@@ -1,9 +1,11 @@
-#include "GraphicsPipeline.h"
+#include "graphics/GraphicsPipeline.h"
 #include <array>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
 #include <vector>
+
+namespace nebula {
 
 VkShaderModule GraphicsPipeline::loadShader(const std::string& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -48,7 +50,7 @@ void GraphicsPipeline::buildPipeline(VkRenderPass renderPass, VkDescriptorSetLay
   VkPushConstantRange pcRange{};
   pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
   pcRange.offset     = 0;
-  pcRange.size       = sizeof(SimPC);
+  pcRange.size       = sizeof(detail::SimPC);
 
   VkPipelineLayoutCreateInfo layoutInfo{};
   layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -142,9 +144,11 @@ void GraphicsPipeline::cleanup() {
   vkDestroyPipelineLayout(device_, pipelineLayout, nullptr);
 }
 
-void GraphicsPipeline::draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t particleCount) {
+void GraphicsPipeline::draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t particleCount) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &bindlessSet, 0, nullptr);
-  vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimPC), &pc);
+  vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(detail::SimPC), &pc);
   vkCmdDraw(cmd, particleCount, 1, 0, 0);
 }
+
+} // namespace nebula

@@ -1,12 +1,14 @@
 // 泡 (spray/foam/bubble) 二次パーティクル GPU テスト (issue #47)
 // FluidEngine を直接操作する HeadlessCtx パターン (test_pbf_fluid.cpp の TC9/TC10 と同型)。
-#include "FluidEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "core/Emitter.h"
 #include "helpers/HeadlessCtx.h"
 #include <doctest/doctest.h>
 #include <glm/glm.hpp>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADERS = SHADER_DIR;
 

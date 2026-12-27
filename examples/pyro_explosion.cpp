@@ -7,7 +7,7 @@
  * ドームは高さ方向を広めに取り、傘の広がりが見えるようにする。
  */
 
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 

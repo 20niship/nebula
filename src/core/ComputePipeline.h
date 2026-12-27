@@ -1,25 +1,20 @@
 #pragma once
 
-#include "MPMSimPC.h"
-#include "PyroSimPC.h"
-#include "SimPC.h"
+#include "core/SimPC.h"
 #include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 #include <vulkan/vulkan.h>
 
-// buildPipeline() は全パイプライン共通で push constant range を sizeof(SimPC) に固定する
-// (下記 initFromSpirv のコメント参照)。MPMSimPC/PyroSimPC がこの範囲に収まることを保証する。
-static_assert(sizeof(MPMSimPC) <= sizeof(SimPC), "MPMSimPC must fit within the shared push constant range (sizeof(SimPC))");
-static_assert(sizeof(PyroSimPC) <= sizeof(SimPC), "PyroSimPC must fit within the shared push constant range (sizeof(SimPC))");
+namespace nebula {
 
 using ShaderDefines = std::vector<std::pair<std::string, std::string>>;
 
 class ComputePipeline {
 public:
   // defines が空なら shaderPath (.spv) をそのまま読む。非空なら shaderPath のファイル名から
-  // ".spv" を除いたソース名 (例: "hash_count.comp") を SHADER_SRC_DIR から読み、
+  // ".spv" を除いたソース名 (例: "pbd/hash_count.comp") を SHADER_SRC_DIR から読み、
   // defines を #define 注入して実行時コンパイルする (ドメイン形状依存のMorton定数等の焼き込み用)。
   void init(VkDevice device, VkDescriptorSetLayout bindlessLayout, const std::string& shaderPath, const ShaderDefines& defines = {});
   // SHADER_SRC_DIR からの相対ソース名を defines 付きで SPIR-V にコンパイルする。
@@ -33,12 +28,12 @@ public:
   void cleanup();
 
   // フレームごとに dispatch (barrier は呼び出し側で挿入)
-  void dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t particleCount);
+  void dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t particleCount);
   // SimPC以外のpush constant構造体(MPMSimPC/PyroSimPC等)を使う場合の汎用dispatch
   void dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX, uint32_t groupCountY = 1);
 
   // 計測用フック: 設定すると dispatchRaw() が dispatch の直後に呼ぶ (nullptr なら何もしない)。
-  // name は init() に渡した SPIR-V のファイル名 (例: "hash_count.comp.spv")。
+  // name は init() に渡した SPIR-V のファイル名 (例: "pbd/hash_count.comp.spv")。
   using DispatchHook = void (*)(VkCommandBuffer cmd, const ComputePipeline& pipeline);
   static inline DispatchHook dispatchHook = nullptr;
   std::string name;
@@ -53,3 +48,5 @@ private:
   VkShaderModule createShaderModuleFromSpirv(const uint32_t* code, size_t wordCount);
   void buildPipeline(VkShaderModule shaderModule);
 };
+
+} // namespace nebula

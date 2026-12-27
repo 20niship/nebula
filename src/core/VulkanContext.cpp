@@ -1,5 +1,5 @@
 #define VMA_IMPLEMENTATION
-#include "VulkanContext.h"
+#include "core/VulkanContext.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -10,6 +10,8 @@
 #include <set>
 #include <stdexcept>
 #include <vector>
+
+namespace nebula {
 
 // ── Debug messenger ───────────────────────────────────────────────────────
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
@@ -162,15 +164,21 @@ void VulkanContext::selectPhysicalDevice() {
     VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures{};
     indexingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
 
+    VkPhysicalDeviceVulkan11Features vk11Features{};
+    vk11Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+
     VkPhysicalDeviceTimelineSemaphoreFeatures timelineFeatures{};
     timelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
     timelineFeatures.pNext = &indexingFeatures;
+    indexingFeatures.pNext = &vk11Features;
 
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features2.pNext = &timelineFeatures;
 
     vkGetPhysicalDeviceFeatures2(pd, &features2);
+    // 16bit storage は必須にせず、対応していれば LBM FP16 native 格納に使う
+    supportsFp16Native = (vk11Features.storageBuffer16BitAccess == VK_TRUE);
 
     if(!timelineFeatures.timelineSemaphore) continue;
     if(!indexingFeatures.runtimeDescriptorArray) continue;
@@ -226,6 +234,11 @@ void VulkanContext::createLogicalDevice() {
   indexingFeatures.descriptorBindingVariableDescriptorCount   = VK_TRUE;
   indexingFeatures.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
   indexingFeatures.descriptorBindingPartiallyBound            = VK_TRUE;
+
+  VkPhysicalDeviceVulkan11Features vk11Features{};
+  vk11Features.sType                    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+  vk11Features.storageBuffer16BitAccess = supportsFp16Native ? VK_TRUE : VK_FALSE;
+  indexingFeatures.pNext                = &vk11Features;
 
   VkPhysicalDeviceTimelineSemaphoreFeatures timelineFeatures{};
   timelineFeatures.sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
@@ -590,3 +603,5 @@ void VulkanContext::saveScreenshotPPM(const std::string& path, uint32_t imageIdx
   vmaUnmapMemory(allocator, stagingAlloc);
   vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
 }
+
+} // namespace nebula

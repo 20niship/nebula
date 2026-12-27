@@ -1,7 +1,7 @@
 #include "App.h"
 #include "core/Emitter.h"
 #include "core/Force.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "FluidStats.h"
 #include "graphics/GraphicsPipeline.h"
 
@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 #include <vk_mem_alloc.h>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -179,7 +181,7 @@ private:
     src->step_count         = -1; // 初回 1 回のみ
     engine_.addEmitter(src);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     base_.createFrameData();
   }
@@ -247,7 +249,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     // typeFlagIdx を渡して吸収済み粒子 (typeFlag==0) をクリップ
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx        = engine_.posIdx();
     pc.velIdx        = engine_.velIdx();
     pc.typeFlagIdx   = engine_.typeFlagIdx();

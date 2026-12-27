@@ -1,0 +1,89 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// 周期境界の端セルを fast path で処理するための halo コピー (単一タイル用)。
+// fast path は近傍添字を定数オフセットで求めるため、周期境界を跨ぐ
+// 人口は内部バッファの halo 層へ読み書きされる。ここでその halo 層と
+// 反対側の端セルの間で、境界を跨ぐ方向スロットだけをコピーして
+// 従来 (slow path が wrap して直接読み書きする) と同じ結果にする。
+//
+//   LBM_PERIODIC_HALO_PRE (AA 奇相の step 直前):
+//     端セル x が近傍 x-e_i (周期境界の外) の opp(i) スロットを読むため、
+//     巻き戻し先セル wrap(x-e_i) の opp(i) スロットを halo セル x-e_i へ
+//     コピーする。読む側 (x) が fast のときだけ必要。
+//   LBM_PERIODIC_HALO_POST (AB の step 直後 / AA 奇相の step 直後):
+//     fast な送り側セルが halo へ書いた人口を、受け側端セル x の
+//     i スロットへコピーする。送り側が slow の場合は受け側へ直接
+//     書かれているためコピーしない (上書き防止)。
+//
+// dispatch は面スラブ単位 (軸 × 辺)。pc.nx/ny/nz = スラブ寸法、
+// pc.faceParam[0].xyz = スラブ原点 (受け側担当セル座標)、
+// pc.faceParam[1].x = 軸、pc.faceParam[1].y = 辺 (0: 低側、1: 高側)。
+// 方向スロットは「最初に境界を跨ぐ軸」のスラブだけが担当し、
+// 辺・角で二重コピーしない。コピーは格納ビット列のまま行う
+// (FP16 の偏差形変換を挟まないため結果はビット一致する)。
+layout(local_size_x = LBM_WORKGROUP) in;
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    uint sx = gid % pc.nx;
+    uint t = gid / pc.nx;
+    ivec3 slab = ivec3(int(sx), int(t % pc.ny), int(t / pc.ny));
+    ivec3 cell = ivec3(pc.faceParam[0].xyz) + slab; // 受け側担当セル座標
+    int axis = int(pc.faceParam[1].x);
+    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    uint destIdx = lbmInternalIndex(cell);
+    uint destFlag = lbmFlagRaw(destIdx);
+    if ((destFlag & LBM_FLAG_TYPE_MASK) != LBM_FLUID) return;
+#ifdef LBM_PERIODIC_HALO_PRE
+    if ((destFlag & LBM_FLAG_FAST) == 0u) return; // slow 側は wrap して直接読む
+#endif
+
+    for (int i = 0; i < LBM_Q; ++i) {
+        ivec3 srcRaw = cell - LBM_E[i];
+        int firstOutside = -1;
+        bool outsideNonPeriodic = false;
+        for (int a = 0; a < 3; ++a) {
+            int c = (a == 0) ? srcRaw.x : (a == 1) ? srcRaw.y : srcRaw.z;
+            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+            if (c >= 0 && c < n) continue;
+            if (firstOutside < 0) firstOutside = a;
+            if ((pc.modeFlags & (1u << (8u + uint(a)))) == 0u) outsideNonPeriodic = true;
+        }
+        if (firstOutside != axis || outsideNonPeriodic) continue;
+        ivec3 src = srcRaw;
+        for (int a = 0; a < 3; ++a) {
+            int c = (a == 0) ? src.x : (a == 1) ? src.y : src.z;
+            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+            if (c < 0) c += n;
+            else if (c >= n) c -= n;
+            if (a == 0) src.x = c;
+            else if (a == 1) src.y = c;
+            else src.z = c;
+        }
+        uint srcIdx = lbmInternalIndex(src);
+        uint srcFlag = lbmFlagRaw(srcIdx);
+        if ((srcFlag & LBM_FLAG_TYPE_MASK) != LBM_FLUID) continue;
+#ifdef LBM_PERIODIC_HALO_PRE
+        lbmCopyDistRaw(pc.distIdxA, LBM_OPP[i], srcIdx, lbmInternalIndex(srcRaw));
+#else
+        // 送り側が fast のときだけ halo へ書かれている。slow の送り側は
+        // 受け側スロットへ直接書いているので触らない。
+        if ((srcFlag & LBM_FLAG_FAST) == 0u) continue;
+        ivec3 halo = cell;
+        for (int a = 0; a < 3; ++a) {
+            int c = (a == 0) ? srcRaw.x : (a == 1) ? srcRaw.y : srcRaw.z;
+            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+            int h = (a == 0) ? cell.x : (a == 1) ? cell.y : cell.z;
+            if (c < 0) h += n;
+            else if (c >= n) h -= n;
+            if (a == 0) halo.x = h;
+            else if (a == 1) halo.y = h;
+            else halo.z = h;
+        }
+        lbmCopyDistRaw(pc.distIdxA, i, lbmInternalIndex(halo), destIdx);
+#endif
+    }
+}

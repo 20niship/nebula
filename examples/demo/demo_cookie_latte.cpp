@@ -5,12 +5,12 @@
 // 欠片とミルクは別の速度場を持つ (MPMEngine の二相。抗力と静水圧近似の浮力で結合)。--drag 0 で単一の速度場に戻る。
 // milk_%05d.conc は milk_*.nbp と同じ順の濃度 (0..255)。欠片から溶け出した細かい粉を模した受動スカラーで、描画の色に使う。
 // 状態には位置・速度・材料・濃度だけを保存するので、ショットの境目で変形勾配 F は単位行列に戻る (流体と欠片なので見た目への影響は小さい)。
-#include "Collider.h"
-#include "Force.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "core/Force.h"
+#include "engine/mpm/MaterialParams.h"
 #include "NbpDump.h"
-#include "engine/FragmentSolver.h"
-#include "engine/MPMEngine.h"
+#include "engine/fragment/FragmentSolver.h"
+#include "engine/mpm/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -20,6 +20,8 @@
 #include <map>
 #include <random>
 #include <set>
+
+using namespace nebula;
 
 struct Args : public argparse::Args {
   std::string& shot   = kwarg("shot", "milk | froth | choco | whip");

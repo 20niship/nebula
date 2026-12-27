@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 inline void writeNbp(const std::string& path, const std::vector<glm::vec4>& pos, const std::vector<glm::vec4>& vel, glm::vec3 lo, glm::vec3 hi, float speedMax) {
   FILE* f = std::fopen(path.c_str(), "wb");
   if(!f) throw std::runtime_error("cannot open " + path);
@@ -49,3 +51,5 @@ inline void writeNbf(const std::string& path, const std::vector<glm::vec4>& pos,
   std::fwrite(kind.data(), 1, n, f);
   std::fclose(f);
 }
+
+} // namespace nebula

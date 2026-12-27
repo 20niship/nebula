@@ -1,9 +1,11 @@
 #pragma once
 
-#include "SimPC.h"
+#include "core/SimPC.h"
 #include <string>
 #include <vector>
 #include <vulkan/vulkan.h>
+
+namespace nebula {
 
 class GraphicsPipeline {
 public:
@@ -12,7 +14,7 @@ public:
   void initVertFromSpirv(VkDevice device, VkRenderPass renderPass, VkDescriptorSetLayout bindlessLayout, const std::vector<uint32_t>& vertSpirv, const std::string& fragPath, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST, bool enableBlend = false);
   void cleanup();
 
-  void draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t particleCount);
+  void draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t particleCount);
 
   VkPipeline pipeline             = VK_NULL_HANDLE;
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
@@ -25,3 +27,5 @@ private:
 
   void buildPipeline(VkRenderPass renderPass, VkDescriptorSetLayout bindlessLayout, VkShaderModule vertMod, VkShaderModule fragMod, VkPrimitiveTopology topology, bool enableBlend);
 };
+
+} // namespace nebula

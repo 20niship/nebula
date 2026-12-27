@@ -1,7 +1,7 @@
 #include "App.h"
 #include "core/Emitter.h"
 #include "core/Force.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "FluidStats.h"
 #include "graphics/GraphicsPipeline.h"
 
@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 #include <vk_mem_alloc.h>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -198,7 +200,7 @@ private:
     src->particleType       = 1u;
     engine_.addEmitter(src);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     base_.createFrameData();
   }
@@ -262,7 +264,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     // 流体粒子 + 境界（スクリュー）を描画（バッファ上は非連続のため2回に分けて描画）
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx   = engine_.posIdx();
     pc.velIdx   = engine_.velIdx();
     pc.worldMin = glm::vec3(0.0f);

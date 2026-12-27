@@ -29,6 +29,7 @@ add_executable(vulkan_tests
     test_attribute_buffer.cpp
     test_domain.cpp
     test_cloth_softbody.cpp
+    test_lbm.cpp
 )
 
 add_dependencies(vulkan_tests shaders)

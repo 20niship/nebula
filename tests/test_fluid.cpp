@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADERS = SHADER_DIR;
 
 // 2x2x2 = 8粒子をグリッド状にワールド中央上方に配置するヘルパー

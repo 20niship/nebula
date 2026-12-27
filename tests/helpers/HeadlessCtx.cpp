@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 #ifdef __APPLE__
 // ObjC++ wrapper: catches NSException from MoltenVK/Metal and rethrows as std::runtime_error
 extern "C" VkResult tryVkCreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance*);
@@ -90,8 +92,23 @@ void HeadlessCtx::init() {
   // Use VkPhysicalDeviceVulkan12Features to enable required bindless flags
   // without a separate VkPhysicalDeviceDescriptorIndexingFeatures struct that
   // can crash older or alternate MoltenVK builds via pNext mishandling.
+  // 16bit storage の対応有無を問い合わせてから有効化する (非対応デバイスで
+  // vkCreateDevice を失敗させない)。LBM FP16 native 格納用。
+  VkPhysicalDeviceVulkan11Features vk11Query{};
+  vk11Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+  VkPhysicalDeviceFeatures2 featuresQuery{};
+  featuresQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+  featuresQuery.pNext = &vk11Query;
+  vkGetPhysicalDeviceFeatures2(physicalDevice, &featuresQuery);
+  supportsFp16Native = (vk11Query.storageBuffer16BitAccess == VK_TRUE);
+
+  VkPhysicalDeviceVulkan11Features vk11{};
+  vk11.sType                    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+  vk11.storageBuffer16BitAccess = supportsFp16Native ? VK_TRUE : VK_FALSE;
+
   VkPhysicalDeviceVulkan12Features vk12{};
   vk12.sType                                      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+  vk12.pNext                                      = &vk11;
   vk12.runtimeDescriptorArray                     = VK_TRUE;
   vk12.descriptorBindingVariableDescriptorCount   = VK_TRUE;
   vk12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
@@ -217,3 +234,5 @@ void HeadlessCtx::readBuffer(VkBuffer src, VkDeviceSize srcOffset, void* dst, Vk
   memcpy(dst, info.pMappedData, size);
   vmaDestroyBuffer(allocator, stageBuf, stageAlloc);
 }
+
+} // namespace nebula

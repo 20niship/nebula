@@ -1,8 +1,8 @@
 #include "App.h"
-#include "Collider.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "engine/mpm/MaterialParams.h"
 #include "core/SimPC.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -15,6 +15,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -151,7 +153,7 @@ private:
 
   // 地形メッシュSDF(MESH_SDF、ワールド原点・無回転・静止として登録)。smooth版使用(高周波rough/texture除外でSDF境界を安定させる)+cs*0.5の安全マージン。ドメインが立方体(全軸同解像度)前提。
   LocalMeshSDF buildTerrainMeshSDF() {
-    const glm::uvec3 G = domain::gridRes(engine_.domainSize, engine_.cellSize);
+    const glm::uvec3 G = detail::gridRes(engine_.domainSize, engine_.cellSize);
     const float cs     = engine_.cellSize;
     const float W      = engine_.domainSize.x; // 地形関数は等方(cube)前提のスカラーWを使用
     const uint32_t res = std::max({G.x, G.y, G.z});
@@ -254,7 +256,7 @@ private:
     placeSnow();
     createVelStaging(engine_.maxParticles);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
     base_.createFrameData();
   }
 
@@ -307,7 +309,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx        = engine_.posIdx;
     renderPc.velIdx        = engine_.velIdx;
     renderPc.particleCount = engine_.liveParticleCount();

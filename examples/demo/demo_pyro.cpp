@@ -12,7 +12,7 @@
  *   shot.json          描画スクリプトが読む情報 (カメラと見た目)
  *   stats.json         計算時間・メモリ
  */
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include "pyro/Lagrangian.h"
 
@@ -31,6 +31,8 @@
 #include <optional>
 #include <random>
 #include <thread>
+
+using namespace nebula;
 
 namespace fs = std::filesystem;
 using Clock  = std::chrono::steady_clock;
@@ -218,7 +220,7 @@ struct Shot {
   std::vector<Source> sources;
   std::vector<Obstacle> obstacles;
   std::vector<Emit> particles;
-  lag::Config lagrangian;
+  detail::Config lagrangian;
   std::vector<vec2> fireline;
   Visual visual;
 };
@@ -1165,12 +1167,12 @@ static Shot underwaterEruption() {
   s.lagrangian.parcels = {
       {.turbulence = 32, .turbScale = 55, .fade = 0.25f,
         .emitters = {
-          {.type = lag::ParcelEmitter::Dome, .t = 0, .duration = 0.25f, .count = 3200000, .jets = 22000, .origin = {650, 368, 0}, .originSize = {480, 0, 0}, .radialPow = 0.68f, .falloff = 2,
+          {.type = detail::ParcelEmitter::Dome, .t = 0, .duration = 0.25f, .count = 3200000, .jets = 22000, .origin = {650, 368, 0}, .originSize = {480, 0, 0}, .radialPow = 0.68f, .falloff = 2,
               .profilePow = 1.7f, .speed = {16, 154}, .lump = 0.34f, .lumpSize = 60, .radialSpeed = 26, .jitter = 0.14f, .thickness = 0.085f, .along = 0.92f, .alongPow = 1, .blob = 7,
               .drag = 0.0056f, .life = {12, 18}, .weight = 1},
-          {.type = lag::ParcelEmitter::Jet, .t = 0.25f, .duration = 0.6f, .count = 40000, .jets = 60, .origin = {650, 368, 40}, .originSize = {35, 35, 10}, .speed = {118, 148}, .jitter = 0.08f,
+          {.type = detail::ParcelEmitter::Jet, .t = 0.25f, .duration = 0.6f, .count = 40000, .jets = 60, .origin = {650, 368, 40}, .originSize = {35, 35, 10}, .speed = {118, 148}, .jitter = 0.08f,
               .thickness = 0.02f, .along = 0.8f, .alongPow = 1, .blob = 2, .drag = 0.0058f, .life = {9, 14}, .weight = 0.7f, .dir = {0, 0, 1}, .spread = 0.12f},
-          {.type = lag::ParcelEmitter::Ring, .t = 0.6f, .duration = 3, .count = 500000, .jets = 700, .origin = {650, 368, 1}, .originSize = {200, 200, 20}, .speed = {30, 120}, .thickness = 0.06f,
+          {.type = detail::ParcelEmitter::Ring, .t = 0.6f, .duration = 3, .count = 500000, .jets = 700, .origin = {650, 368, 1}, .originSize = {200, 200, 20}, .speed = {30, 120}, .thickness = 0.06f,
               .along = 0.9f, .blob = 8, .drag = 0.012f, .life = {10, 14}, .weight = 0.8f, .up = 0.14f},
         }},
   };
@@ -1236,20 +1238,20 @@ static Shot buildingBlast() {
   s.lagrangian.parcels = {
       {.turbulence = 1.2f, .turbScale = 0.7f, .gravity = 6, .fade = 0.5f,
         .emitters = {
-          {.type = lag::ParcelEmitter::Jet, .t = 0.3f, .duration = 0.45f, .count = 200000, .jets = 35, .origin = {6.6f, 12.4f, 2.2f}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {12, 36},
+          {.type = detail::ParcelEmitter::Jet, .t = 0.3f, .duration = 0.45f, .count = 200000, .jets = 35, .origin = {6.6f, 12.4f, 2.2f}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {12, 36},
               .jitter = 0.2f, .thickness = 0.07f, .along = 0.9f, .alongPow = 1, .blob = 0.35f, .drag = 0.16f, .life = {1.6f, 3}, .weight = 1.2f, .dir = {-0.75f, -0.35f, 0.8f}, .spread = 0.22f},
-          {.type = lag::ParcelEmitter::Jet, .t = 0.36f, .duration = 0.45f, .count = 200000, .jets = 40, .origin = {11.6f, 12.3f, 2.6f}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {12, 36},
+          {.type = detail::ParcelEmitter::Jet, .t = 0.36f, .duration = 0.45f, .count = 200000, .jets = 40, .origin = {11.6f, 12.3f, 2.6f}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {12, 36},
               .jitter = 0.2f, .thickness = 0.07f, .along = 0.9f, .alongPow = 1, .blob = 0.35f, .drag = 0.16f, .life = {1.6f, 3}, .weight = 1.2f, .dir = {0.65f, -0.45f, 0.85f}, .spread = 0.2f},
-          {.type = lag::ParcelEmitter::Jet, .t = 0.45f, .duration = 0.6f, .count = 50000, .jets = 60, .origin = {7.5f, 12.2f, 1}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {5, 16}, .jitter = 0.2f,
+          {.type = detail::ParcelEmitter::Jet, .t = 0.45f, .duration = 0.6f, .count = 50000, .jets = 60, .origin = {7.5f, 12.2f, 1}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {5, 16}, .jitter = 0.2f,
               .thickness = 0.05f, .along = 0.9f, .alongPow = 1, .blob = 0.25f, .drag = 0.16f, .life = {1.6f, 3}, .weight = 0.8f, .dir = {-0.2f, -1, 0.2f}, .spread = 0.6f},
-          {.type = lag::ParcelEmitter::Jet, .t = 0.5f, .duration = 0.6f, .count = 40000, .jets = 60, .origin = {13, 12.2f, 1}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {5, 16}, .jitter = 0.2f,
+          {.type = detail::ParcelEmitter::Jet, .t = 0.5f, .duration = 0.6f, .count = 40000, .jets = 60, .origin = {13, 12.2f, 1}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {5, 16}, .jitter = 0.2f,
               .thickness = 0.05f, .along = 0.9f, .alongPow = 1, .blob = 0.25f, .drag = 0.16f, .life = {1.6f, 3}, .weight = 0.8f, .dir = {0.15f, -1, 0.25f}, .spread = 0.6f},
         }},
       {.turbulence = 2.2f, .turbScale = 0.45f, .gravity = -0.6f, .fade = 0.5f,
         .emitters = {
-          {.type = lag::ParcelEmitter::Jet, .t = 0.45f, .duration = 0.7f, .count = 300000, .jets = 110, .origin = {16.3f, 11, 0.8f}, .originSize = {0.9f, 0.4f, 0.5f}, .speed = {2, 26},
+          {.type = detail::ParcelEmitter::Jet, .t = 0.45f, .duration = 0.7f, .count = 300000, .jets = 110, .origin = {16.3f, 11, 0.8f}, .originSize = {0.9f, 0.4f, 0.5f}, .speed = {2, 26},
               .jitter = 0.3f, .thickness = 0.13f, .along = 0.1f, .alongPow = 1, .blob = 0.55f, .drag = 0.3f, .life = {2, 3.5f}, .weight = 2.4f, .dir = {-0.06f, -0.22f, 1}, .spread = 0.2f},
-          {.type = lag::ParcelEmitter::Jet, .t = 0.4f, .duration = 0.6f, .count = 30000, .jets = 40, .origin = {6, 12.2f, 1.2f}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {3, 10}, .jitter = 0.2f,
+          {.type = detail::ParcelEmitter::Jet, .t = 0.4f, .duration = 0.6f, .count = 30000, .jets = 40, .origin = {6, 12.2f, 1.2f}, .originSize = {0.6f, 0.3f, 0.6f}, .speed = {3, 10}, .jitter = 0.2f,
               .thickness = 0.05f, .along = 0.9f, .alongPow = 1, .blob = 0.25f, .drag = 0.4f, .life = {1.6f, 3}, .weight = 0.6f, .dir = {-0.3f, -0.8f, 0.5f}, .spread = 0.5f},
         }},
   };
@@ -1528,10 +1530,10 @@ int main(int argc, char* argv[]) {
     const std::string out  = args.out.empty() ? "out/pyro/" + name : args.out;
     fs::create_directories(out);
 
-    std::vector<lag::Box> solids; // 剛体の破片がぶつかる固定の箱
+    std::vector<detail::Box> solids; // 剛体の破片がぶつかる固定の箱
     for(const Obstacle& o : shot.obstacles)
       if(o.solid && o.bodySolid && o.shape.kind == Kind::Box) solids.push_back({o.shape.center, o.shape.size * 0.5f});
-    lag::System lagr; // shot に parcels / bodies があるときだけ使う
+    detail::System lagr; // shot に parcels / bodies があるときだけ使う
     lagr.init(shot.lagrangian, solids, float(shot.res), domain, SEED, !args.no_parcels, !args.no_bodies, !args.no_body_collide, !args.no_body_break);
     // 前回の実行の出力が残っていると、切った要素が描かれてしまう
     for(const auto& e : fs::directory_iterator(out)) {

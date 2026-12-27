@@ -6,9 +6,11 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Force.h"
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
+#include "core/Force.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+
+namespace nebula {
 
 // 5つの物理エンジン (ClothSceneEngine/
 // FluidEngine/SoftBodyEngine/MPMEngine/PyroEngine) に共通するVulkanリソース
@@ -49,11 +51,15 @@ protected:
   std::vector<ComputePipeline> retired_;
   // forces_ の各要素に advanceTime(dt) を適用してから pack() し SSBO へアップロードする。
   void uploadForces(VkCommandBuffer cmd, float dt);
+  // "predP" (vec4 x count) を "predPSnap" へコピーし、後続 compute が読めるようバリアを張る。
+  // solve_density / sb_particle_collision が近傍位置をスナップショットから読む (Jacobi) ための前提。
+  // 呼び出し側は事前に "predPSnap" 属性を確保し、pc.predPNeighborIdx にその index を設定すること。
+  void snapshotPredP(VkCommandBuffer cmd, uint32_t count);
 
   // Force対象のComputePipelineへの参照 (Engineごとに kPredict_/kPredictSdf_/
   // kGridUpdate_/kForces_ 等、既存メンバをそのまま返す)。
   virtual ComputePipeline& forceTargetPipeline() = 0;
-  // ForceShaderCompiler::compile() に渡すシェーダーファイル名 (例: "predict.comp")。
+  // ForceShaderCompiler::compile() に渡すシェーダーファイル名 (例: "pbd/predict.comp")。
   virtual const char* forceShaderName() const = 0;
 
   VkDevice device_        = VK_NULL_HANDLE;
@@ -80,3 +86,5 @@ protected:
   bool forceShaderDirty_  = false;
   void compileForceShaderIfDirty();
 };
+
+} // namespace nebula

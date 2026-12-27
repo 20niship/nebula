@@ -7,6 +7,8 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
+namespace nebula {
+
 // MoltenVK上限31に対し、FluidEngineのfoam有効時最大24スロット(issue #87)を確保。
 static constexpr uint32_t MAX_BINDLESS_BUFFERS = 48;
 
@@ -74,3 +76,5 @@ private:
   std::vector<char> batchData_;
   std::vector<BatchItem> batchItems_;
 };
+
+} // namespace nebula

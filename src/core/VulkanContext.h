@@ -7,6 +7,8 @@
 #include <vector>
 #include <vk_mem_alloc.h>
 
+namespace nebula {
+
 class VulkanContext {
 public:
   void init(GLFWwindow* window);
@@ -29,6 +31,9 @@ public:
   uint32_t computeFamily  = UINT32_MAX;
 
   bool vsync = false;
+  // VK_KHR_16bit_storage (storageBuffer16BitAccess) を有効化できたか。
+  // LBM FP16 native 格納の前提。非対応時は LBMEngine がフォールバックする。
+  bool supportsFp16Native = false;
 
   // ── Swapchain ────────────────────────────────────────────────────────
   VkSwapchainKHR swapchain   = VK_NULL_HANDLE;
@@ -76,3 +81,5 @@ private:
   bool checkValidationLayerSupport();
   std::vector<const char*> getRequiredInstanceExtensions();
 };
+
+} // namespace nebula

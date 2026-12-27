@@ -118,7 +118,7 @@ Warp 側（`benchmarks/warp/warp_bench.py`）は、同じシーンを `newton.Mo
 
 ## サンプル
 
-`examples/` の 1 サンプルにつき 1 つの GIF を載せています。各サンプルは重力・解像度・反復回数などをコマンドライン引数 (`--help`) で指定できます。`pyro_*` は headless 実行で `.pvox` を書き出し、`tools/pyro_raymarch.py` でレンダリングします。
+`examples/` の 1 サンプルにつき 1 つの GIF を載せています。各サンプルは重力・解像度・反復回数などをコマンドライン引数 (`--help`) で指定できます。`pyro_*` は headless 実行で `.pvox` を書き出し、`examples/pyro_raymarch.py` でレンダリングします。
 
 ### 布 (XPBD)
 
@@ -156,6 +156,22 @@ Warp 側（`benchmarks/warp/warp_bench.py`）は、同じシーンを `newton.Mo
 <tr><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/db93238e-eb6c-4ba9-acc8-c6b87a1ebe09" alt="pyro_basic" width="360"></p><p align="center"><b><code>pyro_basic</code></b><br>複数ソースと移動球障害物のグリッド燃焼・煙 (headless)</p></td><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/3d188b26-538c-43a5-8e09-027f5435a696" alt="pyro_explosion" width="360"></p><p align="center"><b><code>pyro_explosion</code></b><br>地表爆発のキノコ雲 (headless)</p></td></tr>
 <tr><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/bb22bbb4-3361-4610-bfad-76d2e88b60a9" alt="pyro_cow_blast" width="360"></p><p align="center"><b><code>pyro_cow_blast</code></b><br>牛形 STL 障害物に当たる高密度爆風 (headless)</p></td><td></td></tr>
 </table>
+
+### LBM (格子ボルツマン法)
+
+headless サンプル (内蔵レンダラなし): 物理演算のみで、VTK `.vti`
+(密度 / 速度 / 渦度 / 固体マスク) と統計 `.csv` を出力する。
+描画は PyVista で: `uv run examples/lbm_view.py lbm_cavity2d.vti`。
+
+- `lbm_cavity2d` — 2D lid-driven cavity
+- `lbm_cylinder2d` — チャネル内円柱まわり流れ (Zou-He 入口/出口、
+  運動量交換 drag/lift を CSV に出力)
+- `lbm_cavity3d` — 3D lid-driven cavity
+
+いずれも Vulkan compute のみで実行し (CPU solver なし)、`--lattice`
+(D2Q5/D2Q9/D2Q13/D2Q17/D2Q21 または D3Q7/D3Q13/D3Q15/D3Q19/D3Q27/D3Q33/D3Q39)、
+`--collision bgk|trt|regularized`、`--streaming aa|ab`、
+`--storage fp32|fp16`、`--steps`、`--re` 等を受け付ける (`--help`)。
 
 ---
 
@@ -223,11 +239,47 @@ MPM/PBFのような粒子ベースではなく、Houdini Pyroに近い **Euleria
 6. **圧力投影**（非圧縮化）: 発散を計算し、**Jacobi反復**（`numJacobiIters`回）でポアソン方程式を解いて速度場から発散を除去
 7. **移流**: semi-Lagrangian法でA→Bバッファへ全チャンネルを移流
 
-可視化用のパーティクル/メッシュを持たないヘッドレス実行で、`.pvox` 独自バイナリ形式へ density/temperature/fuel/flame/velocity/sdf の全チャンネルをダンプし、Python側 (`tools/pyro_raymarch.py`) でレイマーチングレンダリングする。障害物STLは `MeshSDF.h` の `buildMeshSDF()` で任意タイミングに再構築でき、移動・回転する障害物にも対応（`pyro_basic`）。
+可視化用のパーティクル/メッシュを持たないヘッドレス実行で、`.pvox` 独自バイナリ形式へ density/temperature/fuel/flame/velocity/sdf の全チャンネルをダンプし、Python側 (`examples/pyro_raymarch.py`) でレイマーチングレンダリングする。障害物STLは `MeshSDF.h` の `buildMeshSDF()` で任意タイミングに再構築でき、移動・回転する障害物にも対応（`pyro_basic`）。
 
 ### 6. 布↔流体 双方向連成（`MultiPhysicsEngine`）
 
 XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPUパイプラインに統合し、両者の間に**連成力パス**（`kCouplingCloth_`）を追加。`enableCoupling` で流体が布を押す/布が流体を押す相互作用のON/OFFを切替できる。
+
+
+### 7. 格子ボルツマン法 (`LBMEngine`)
+
+等温単相流向けの弱圧縮性 LBM ソルバー。**物理演算は全て Vulkan compute**
+(`src/engine/lbm/LBMEngine`、シェーダー `shaders/lbm/*.comp`) で行い、CPU solver は持たない。
+ホストは初期条件・境界マスク構築、dispatch 制御、VTK/CSV 出力のみで、
+初期平衡人口の構築も GPU 初期化カーネルで行う。
+
+- **格子**: D2Q5 / D2Q9 / D2Q13 / D2Q17 / D2Q21、D3Q7 / D3Q13 / D3Q15 /
+  D3Q19 / D3Q27 / D3Q33 / D3Q39 を同一バイナリで実行時切替
+  (シェーダーは defines バリアント。Q・方向・重みは GLSL 側で静的に決まる)。
+  拡散格子 (D2Q5/D3Q7) と多速度格子には制約があり、使えない組み合わせ
+  (4次等方性なしでの regularized/LES、多速度格子での Zou-He) は理由付きで弾く。
+- **衝突**: BGK、TRT (magic parameter Lambda = 3/16)、regularized
+  (非平衡部を応力テンソルから再構成)。Smagorinsky LES オプション付き。
+  平衡分布・Guo 体積力・移動壁・Zou-He は格子ごとの cs^2 に一般化済み。
+- **streaming**: AB (two-grid push) / AA (in-place 単一バッファ)、fused
+  collide-stream、`AttributeBuffer` の bindless SSBO に SoA 配置。
+- **境界・機能**: 周期、halfway bounce-back 固体マスク (形状/SDF から生成)、
+  移動壁、Zou-He 速度入口/密度出口、Guo 体積力、sparse brick スキップ、
+  halo exchange カーネル付き単一 GPU domain decomposition (AA/AB)、
+  GPU reduction による運動量交換固体力集計。
+- **メモリ**: 巨視量 (密度・速度) を常駐させず出力時に再計算する。FP16 人口
+  格納 (偏差形 `f_i - w_i`、演算 FP32。`VK_KHR_16bit_storage` が使えれば
+  `uint16_t` 配列、無ければ `packHalf2x16` フォールバック) により
+  D3Q19 + AA + FP16 で理論 39 bytes/cell (FluidX3D 公称 55 は rho/u 常駐を含む)。
+  全格子の bytes/cell 表は `docs/LBM.md`。
+- **出力**: VTK `.vti` (appended binary) + 統計 CSV。可視化は PyVista
+  (`examples/lbm_view.py`) に任せ、内蔵レンダラは持たない。
+
+検証 (全格子の平衡モーメント・質量保存・スモーク、Poiseuille/Couette 解析解、
+Taylor-Green 減衰、lid-driven cavity vs Ghia et al. 1982、AA vs AB、
+sparse vs dense、decomposition vs 単一、FP16 native/packed vs FP32、
+Zou-He + 固体力、高 Re LES 安定性) は `vulkan_tests` で実行し、
+`lbm_*` の example は MLUPS を表示する。詳細は `docs/LBM.md`。
 
 ### 共通基盤: 空間ハッシュグリッド
 
@@ -246,7 +298,8 @@ src/
   core/          Vulkanコンテキスト、コンピュートパイプライン、属性バッファ、
                  マテリアルパラメータ、コライダー、MeshSDF、Sourceエミッタ
   engine/        SimulationEngine（XPBD布）、ClothSceneEngine、SoftBodyEngine、
-                 FluidEngine（PBF）、MPMEngine、PyroEngine、MultiPhysicsEngine
+                 FluidEngine（PBF）、MPMEngine、PyroEngine、MultiPhysicsEngine、
+                 LBMEngine（格子ボルツマン法、Vulkan compute のみ）
   graphics/      レンダリングパイプライン、布レンダラー
 shaders/         GLSL コンピュート・グラフィクスシェーダー（SPIR-V にコンパイル）
 examples/        シーンごとのエントリーポイント（18シーン）
@@ -274,7 +327,7 @@ tools/           .sb ソフトボディ生成、STL地形/牛/球体生成、Pyr
 | Vulkan SDK | 1.3.280.1（LunarG または Homebrew） |
 | Task | 最新版 |
 | GLFW, GLM | Homebrew または apt 経由 |
-| Python 3 | `tools/` スクリプト・`pyro_raymarch.py`・`tools/capture_sim.py` 用 |
+| Python 3 | `tools/` スクリプト・`examples/pyro_raymarch.py`・`tools/capture_sim.py` 用 |
 
 **現状 macOS のみ対応**（MoltenVK / Metal 使用）。Linux 対応は可能ですが未検証です。
 

@@ -2,13 +2,13 @@
 // 既存の compute シェーダー (predict / solve_stretch / solve_density 等) を流用し、
 // string2d.vert/.frag で LINE_STRIP + POINT_LIST の 2D 正射影描画を行う。
 
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Domain.h"
-#include "Force.h"
-#include "ForceShaderCompiler.h"
-#include "SimPC.h"
-#include "VulkanContext.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Domain.h"
+#include "core/Force.h"
+#include "core/ForceShaderCompiler.h"
+#include "core/SimPC.h"
+#include "core/VulkanContext.h"
 
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
@@ -21,6 +21,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -71,7 +73,7 @@ public:
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 
   void init(VkDevice device, VkRenderPass rp, VkDescriptorSetLayout dsLayout, const std::string& shaderDir);
-  void draw(VkCommandBuffer cmd, VkDescriptorSet ds, const SimPC& pc, uint32_t n);
+  void draw(VkCommandBuffer cmd, VkDescriptorSet ds, const detail::SimPC& pc, uint32_t n);
   void cleanup();
 
 private:
@@ -84,7 +86,7 @@ void LineRenderer::init(VkDevice device, VkRenderPass rp, VkDescriptorSetLayout 
 
   VkPushConstantRange pcRange{};
   pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-  pcRange.size       = sizeof(SimPC);
+  pcRange.size       = sizeof(detail::SimPC);
 
   VkPipelineLayoutCreateInfo li{};
   li.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -94,8 +96,8 @@ void LineRenderer::init(VkDevice device, VkRenderPass rp, VkDescriptorSetLayout 
   li.pPushConstantRanges    = &pcRange;
   if(vkCreatePipelineLayout(device_, &li, nullptr, &pipelineLayout) != VK_SUCCESS) throw std::runtime_error("LineRenderer: failed to create pipeline layout");
 
-  VkShaderModule vert = loadSPV(device_, shaderDir + "/string2d.vert.spv");
-  VkShaderModule frag = loadSPV(device_, shaderDir + "/string2d.frag.spv");
+  VkShaderModule vert = loadSPV(device_, shaderDir + "/render/string2d.vert.spv");
+  VkShaderModule frag = loadSPV(device_, shaderDir + "/render/string2d.frag.spv");
 
   linePipeline  = buildPipeline(rp, vert, frag, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
   pointPipeline = buildPipeline(rp, vert, frag, VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
@@ -170,11 +172,11 @@ VkPipeline LineRenderer::buildPipeline(VkRenderPass rp, VkShaderModule vert, VkS
   return pipeline;
 }
 
-void LineRenderer::draw(VkCommandBuffer cmd, VkDescriptorSet ds, const SimPC& pc, uint32_t n) {
+void LineRenderer::draw(VkCommandBuffer cmd, VkDescriptorSet ds, const detail::SimPC& pc, uint32_t n) {
   // 糸を折れ線で描画
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &ds, 0, nullptr);
-  vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimPC), &pc);
+  vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(detail::SimPC), &pc);
   vkCmdDraw(cmd, n, 1, 0, 0);
 
   // 粒子位置を点で描画
@@ -225,6 +227,7 @@ private:
   AttributeBuffer attrBuf_;
 
   uint32_t predPIdx_        = 0;
+  uint32_t predPNeighborIdx_    = 0;
   uint32_t invMassIdx_      = 0;
   uint32_t typeFlagIdx_     = 0;
   uint32_t cellCountIdx_    = 0;
@@ -245,11 +248,12 @@ private:
   void uploadForces();
 
   ComputePipeline kPredict_, kSdfCollision_;
-  ComputePipeline kHashCount_, kHashScanLocal_, kHashScanGlobal_, kHashSort_;
+  ComputePipeline kHashCount_, kHashScanLocal_, kHashScanGlobal_, kHashAddBase_, kHashSort_;
   ComputePipeline kSolveDensity_, kSolveStretch_;
   ComputePipeline kSdfVelocity_; // issue #66: 末尾のSDF境界再衝突+速度更新を統合(sdf_collision_velocity.comp)
 
   void computeBarrier(VkCommandBuffer cmd);
+  void snapshotPredP(VkCommandBuffer cmd); // predP -> predPSnap (solve_density 近傍読み用)
 };
 
 void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir) {
@@ -264,6 +268,7 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   posIdx      = attrBuf_.addAttribute("P", sizeof(glm::vec4), STR_N);
   velIdx      = attrBuf_.addAttribute("v", sizeof(glm::vec4), STR_N);
   predPIdx_   = attrBuf_.addAttribute("predP", sizeof(glm::vec4), STR_N);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnap", sizeof(glm::vec4), STR_N);
   invMassIdx_ = attrBuf_.addAttribute("invMass", sizeof(glm::vec4), STR_N);
   // typeFlag: uint32 per 粒子 (readUint(typeFlagIdx, i) = data[i] が正しく動く)
   typeFlagIdx_     = attrBuf_.addAttribute("typeFlag", sizeof(uint32_t), STR_N);
@@ -331,23 +336,24 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   legacyWind_->affectMask = ForceAffectTypeFlag(2u); // 布頂点 (typeFlag==2) のみ
   forces_                 = {legacyGravity_, legacyWind_};
   {
-    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "predict.comp");
+    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "pbd/predict.comp");
     kPredict_.initFromSpirv(device, attrBuf_.descriptorSetLayout, spirv);
   }
 
   // ── Compute パイプライン ───────────────────────────────────────────
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kSdfCollision_, "sdf_collision.comp");
-  load(kHashScanLocal_, "hash_scan_local.comp");
-  load(kHashScanGlobal_, "hash_scan_global.comp");
-  load(kSolveStretch_, "solve_stretch.comp");
-  load(kSdfVelocity_, "sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
+  load(kSdfCollision_, "pbd/sdf_collision.comp");
+  load(kHashScanLocal_, "pbd/hash_scan_local.comp");
+  load(kHashScanGlobal_, "pbd/hash_scan_global.comp");
+  load(kHashAddBase_, "pbd/hash_add_base.comp");
+  load(kSolveStretch_, "pbd/solve_stretch.comp");
+  load(kSdfVelocity_, "pbd/sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
 
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
   // 実行時コンパイルする (FluidEngine::init() 等と同じ理由・同じパターン)。
   // このシーンは常に立方体ドメイン (STR_GRID 一律) を想定している。
-  const domain::AdaptiveMortonParams morton = domain::computeAdaptiveMortonParams(glm::uvec3(STR_GRID));
+  const detail::AdaptiveMortonParams morton = detail::computeAdaptiveMortonParams(glm::uvec3(STR_GRID));
   const std::vector<std::pair<std::string, std::string>> mortonDefines = {
       {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},
       {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"},
@@ -358,9 +364,9 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
-  loadAdaptive(kHashCount_, "hash_count.comp");
-  loadAdaptive(kHashSort_, "hash_sort.comp");
-  loadAdaptive(kSolveDensity_, "solve_density.comp");
+  loadAdaptive(kHashCount_, "pbd/hash_count.comp");
+  loadAdaptive(kHashSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kSolveDensity_, "pbd/solve_density.comp");
 
   printf("[String2D] %u particles, %u edges, %d colors\n", STR_N, totalEdges, nColors_);
 }
@@ -371,6 +377,19 @@ void String2DSim::computeBarrier(VkCommandBuffer cmd) {
   b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
   b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+
+void String2DSim::snapshotPredP(VkCommandBuffer cmd) {
+  VkMemoryBarrier b{};
+  b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+  b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+  VkBufferCopy region{0, 0, VkDeviceSize(STR_N) * sizeof(glm::vec4)};
+  vkCmdCopyBuffer(cmd, attrBuf_.getBuffer("predP"), attrBuf_.getBuffer("predPSnap"), 1, &region);
+  b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
 void String2DSim::uploadForces() {
@@ -391,10 +410,11 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
   float subDt = dt / std::max(1, numSubsteps);
 
   for(int sub = 0; sub < numSubsteps; ++sub) {
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx            = posIdx;
     pc.velIdx            = velIdx;
     pc.predPIdx          = predPIdx_;
+    pc.predPNeighborIdx      = predPNeighborIdx_;
     pc.invMassIdx        = invMassIdx_;
     pc.typeFlagIdx       = typeFlagIdx_;
     pc.cellCountIdx      = cellCountIdx_;
@@ -452,7 +472,7 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kSolveStretch_.pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kSolveStretch_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-        vkCmdPushConstants(cmd, kSolveStretch_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+        vkCmdPushConstants(cmd, kSolveStretch_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
         vkCmdDispatch(cmd, ((end - start) + 255u) / 256u, 1, 1);
         computeBarrier(cmd);
       }
@@ -483,22 +503,29 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
 
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanLocal_.pipeline);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanLocal_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-      vkCmdPushConstants(cmd, kHashScanLocal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+      vkCmdPushConstants(cmd, kHashScanLocal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
       vkCmdDispatch(cmd, (STR_CELLS + 255u) / 256u, 1, 1);
       computeBarrier(cmd);
 
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanGlobal_.pipeline);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanGlobal_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-      vkCmdPushConstants(cmd, kHashScanGlobal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+      vkCmdPushConstants(cmd, kHashScanGlobal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
       vkCmdDispatch(cmd, 1, 1, 1);
+      computeBarrier(cmd);
+
+      // グループ別 exclusive prefix を各セルへ加算する。これが無いと cellOffset が
+      // グループ内オフセットのままになり、sortedIdx スロットがセルグループ間で衝突する。
+      kHashAddBase_.dispatch(cmd, ds, pc, STR_CELLS);
       computeBarrier(cmd);
 
       kHashSort_.dispatch(cmd, ds, pc, STR_N);
       computeBarrier(cmd);
 
-      // Jacobi solve x2
+      // Jacobi solve x2 (近傍は predPSnap から読む)
+      snapshotPredP(cmd);
       kSolveDensity_.dispatch(cmd, ds, pc, STR_N);
       computeBarrier(cmd);
+      snapshotPredP(cmd);
       kSolveDensity_.dispatch(cmd, ds, pc, STR_N);
       computeBarrier(cmd);
 
@@ -516,6 +543,7 @@ void String2DSim::cleanup() {
   kHashCount_.cleanup();
   kHashScanLocal_.cleanup();
   kHashScanGlobal_.cleanup();
+  kHashAddBase_.cleanup();
   kHashSort_.cleanup();
   kSolveDensity_.cleanup();
   kSolveStretch_.cleanup();
@@ -748,7 +776,7 @@ void String2DApp::recordGraphicsCmd(VkCommandBuffer cmd, uint32_t imageIdx) {
   sc.extent = ctx_.swapchainExtent;
   vkCmdSetScissor(cmd, 0, 1, &sc);
 
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.posIdx   = sim_.posIdx;
   pc.velIdx   = sim_.velIdx;
   pc.worldMin = glm::vec3(0.0f);

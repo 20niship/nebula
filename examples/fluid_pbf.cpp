@@ -1,8 +1,8 @@
 #include "App.h"
 #include "core/Emitter.h"
 #include "core/Force.h"
-#include "engine/FLIPEngine.h"
-#include "engine/FluidEngine.h"
+#include "engine/flip/FLIPEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "FluidStats.h"
 #include "graphics/GraphicsPipeline.h"
 
@@ -15,6 +15,8 @@
 #include <stdexcept>
 #include <string>
 #include <vk_mem_alloc.h>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -170,12 +172,12 @@ private:
     }
 
     // fluid_particle.vert は typeFlagIdx==0 のとき死粒子判定を行わないため FLIP の粒子バッファもそのまま描画できる
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     // 泡 (spray/foam/bubble) 描画パイプライン (issue #47)。maxDiffuseParticles==0 でも
     // パイプライン自体は安価に作れるため無条件で初期化し、draw() 呼び出し側で
     // maxDiffuse>0 のときのみ描画する。
-    foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/foam_particle.vert.spv", SHADER_DIR_STR + "/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
+    foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/render/foam_particle.vert.spv", SHADER_DIR_STR + "/render/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
     if(cfg.maxDiffuseParticles > 0 && !flip_) {
       engine_.foamEnabled = true;
       engine_.setFoamParams(foamParams_);
@@ -241,7 +243,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.worldMin = glm::vec3(0.0f);
     uint32_t nDraw;
     if(flip_) {
@@ -262,7 +264,7 @@ private:
 
     // 泡 (spray/foam/bubble) 描画（issue #47; maxDiffuseParticles==0 のとき完全スキップ）
     if(maxDiffuse() > 0) {
-      SimPC foamPc{};
+      detail::SimPC foamPc{};
       foamPc.posIdx        = flip_ ? flipEngine_.foamPosIdx() : engine_.foamPosIdx();
       foamPc.velIdx        = flip_ ? flipEngine_.foamVelIdx() : engine_.foamVelIdx();
       foamPc.typeFlagIdx   = flip_ ? flipEngine_.foamKindIdx() : engine_.foamKindIdx(); // foam_particle.vert は kind==0 をクリップする

@@ -1,5 +1,5 @@
-#include "ForceShaderCompiler.h"
-#include "ShaderCache.h"
+#include "core/ForceShaderCompiler.h"
+#include "core/ShaderCache.h"
 
 #include <fstream>
 #include <shaderc/shaderc.hpp>

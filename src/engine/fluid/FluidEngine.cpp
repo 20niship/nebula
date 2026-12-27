@@ -1,7 +1,7 @@
 #include <glm/gtc/packing.hpp>
-#include "FluidEngine.h"
-#include "BoundaryParticles.h"
-#include "../core/Profiling.h"
+#include "engine/fluid/FluidEngine.h"
+#include "engine/fluid/BoundaryParticles.h"
+#include "core/Profiling.h"
 
 #include <algorithm>
 #include <cmath>

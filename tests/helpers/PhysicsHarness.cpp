@@ -1,6 +1,6 @@
 #include "PhysicsHarness.h"
-#include "Domain.h"
-#include "ForceShaderCompiler.h"
+#include "core/Domain.h"
+#include "core/ForceShaderCompiler.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>

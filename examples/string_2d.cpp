@@ -2,13 +2,13 @@
 // 既存の compute シェーダー (predict / solve_stretch / solve_density 等) を流用し、
 // string2d.vert/.frag で LINE_STRIP + POINT_LIST の 2D 正射影描画を行う。
 
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Domain.h"
-#include "Force.h"
-#include "ForceShaderCompiler.h"
-#include "SimPC.h"
-#include "VulkanContext.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Domain.h"
+#include "core/Force.h"
+#include "core/ForceShaderCompiler.h"
+#include "core/SimPC.h"
+#include "core/VulkanContext.h"
 
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>

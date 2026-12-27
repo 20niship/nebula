@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "core/SimPC.h"
 
 // LBM (格子ボルツマン法) 専用 Push Constants (252 bytes)。
 // shaders/lbm_common.glsl の PC ブロックと手作業で同一レイアウトに保つこと。
@@ -85,3 +86,6 @@ struct LBMSimPC {
   uint32_t colliderIdx; // 248 ColliderPrimitive 配列 (最大 64 個)
 };
 static_assert(sizeof(LBMSimPC) == 252, "LBMSimPC layout must match shaders/lbm_common.glsl");
+
+// push constant range は全パイプライン共通で sizeof(SimPC) (ComputePipeline::buildPipeline)
+static_assert(sizeof(LBMSimPC) <= sizeof(SimPC), "LBMSimPC must fit within the shared push constant range (sizeof(SimPC))");

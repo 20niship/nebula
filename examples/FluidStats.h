@@ -1,9 +1,9 @@
 #pragma once
 
 #include "core/Domain.h"
-#include "engine/FLIPEngine.h"
-#include "engine/FluidEngine.h"
-#include "engine/ParticleGridEngine.h"
+#include "engine/flip/FLIPEngine.h"
+#include "engine/fluid/FluidEngine.h"
+#include "engine/mpm/ParticleGridEngine.h"
 
 #include <algorithm>
 #include <chrono>

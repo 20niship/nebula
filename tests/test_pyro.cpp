@@ -2,7 +2,7 @@
 // PyroEngine の公開 API (init/step/addEmitter/setColliderSDF/getXxxBuffer) が
 // HeadlessCtx 上でそのままテストハーネスとして使えるため、専用 Harness は作らない。
 #include "core/MeshSDF.h" 
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <doctest/doctest.h>
 

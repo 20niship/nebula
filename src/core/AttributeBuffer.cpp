@@ -1,5 +1,5 @@
-#include "AttributeBuffer.h"
-#include "Profiling.h"
+#include "core/AttributeBuffer.h"
+#include "core/Profiling.h"
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include <stdexcept>

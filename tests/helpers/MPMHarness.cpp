@@ -1,6 +1,6 @@
 #include "MPMHarness.h"
-#include "ForceShaderCompiler.h"
-#include "MaterialParams.h"
+#include "core/ForceShaderCompiler.h"
+#include "engine/mpm/MaterialParams.h"
 #include <cstring>
 #include <glm/glm.hpp>
 #include <vector>

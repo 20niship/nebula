@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ParticleGridEngine.h"
+#include "engine/mpm/ParticleGridEngine.h"
 
 // MLS-MPM: 変形勾配 F + 構成則 (弾性/塑性/弱圧縮流体) による固体・粉体・流体。粒子-格子転写は ParticleGridEngine。
 class MPMEngine : public ParticleGridEngine {

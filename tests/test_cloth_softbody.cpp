@@ -1,6 +1,6 @@
 // ClothSceneEngine / SoftBodyEngine のスモークテスト: 同じインスタンスを cleanup() 後に init() し直しても同じ結果になること。
-#include "ClothSceneEngine.h"
-#include "SoftBodyEngine.h"
+#include "engine/cloth/ClothSceneEngine.h"
+#include "engine/softbody/SoftBodyEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <cmath>
 #include <doctest/doctest.h>
@@ -74,10 +74,10 @@ TEST_CASE("SoftBody - re-initialised engine reproduces the first run") {
 // (lavapipe 実測: solve_density 30回中30種、sb 30回中6種の checksum)。
 // hash 順序由来の非決定性 (hash_sort の atomic 到着順、意図したもの) と切り分けるため、
 // solve_density 側は cellCount/cellOffset/sortedIdx を手作りで固定して dispatch する。
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Domain.h"
-#include "SimPC.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Domain.h"
+#include "core/SimPC.h"
 #include <cstdint>
 #include <cstring>
 #include <string>

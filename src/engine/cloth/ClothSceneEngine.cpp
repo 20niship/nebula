@@ -1,5 +1,5 @@
-#include "ClothSceneEngine.h"
-#include "../core/Profiling.h"
+#include "engine/cloth/ClothSceneEngine.h"
+#include "core/Profiling.h"
 
 #include <algorithm>
 #include <cstring>

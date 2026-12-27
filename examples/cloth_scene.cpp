@@ -1,8 +1,8 @@
 #include "App.h"
 #include "core/Force.h"
-#include "engine/ClothConstraint.h"
-#include "engine/ClothMesh.h"
-#include "engine/ClothSceneEngine.h"
+#include "engine/cloth/ClothConstraint.h"
+#include "engine/cloth/ClothMesh.h"
+#include "engine/cloth/ClothSceneEngine.h"
 #include "graphics/ClothRenderer.h"
 #include "graphics/GraphicsPipeline.h"
 

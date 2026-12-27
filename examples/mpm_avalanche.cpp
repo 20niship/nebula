@@ -1,8 +1,8 @@
 #include "App.h"
-#include "Collider.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "engine/mpm/MaterialParams.h"
 #include "core/SimPC.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>

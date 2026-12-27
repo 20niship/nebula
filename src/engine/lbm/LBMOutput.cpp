@@ -1,4 +1,4 @@
-#include "LBMOutput.h"
+#include "engine/lbm/LBMOutput.h"
 
 #include <algorithm>
 #include <cmath>

@@ -4,9 +4,9 @@
 // CPU solver との一致テストは持たない (CPU solver 自体が無い)。
 #include "core/Collider.h"
 #include "core/Emitter.h"
-#include "core/LBMLattice.h"
-#include "engine/LBMEngine.h"
-#include "engine/LBMOutput.h"
+#include "engine/lbm/LBMLattice.h"
+#include "engine/lbm/LBMEngine.h"
+#include "engine/lbm/LBMOutput.h"
 #include "helpers/HeadlessCtx.h"
 #include <doctest/doctest.h>
 

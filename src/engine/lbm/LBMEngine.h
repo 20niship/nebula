@@ -12,12 +12,12 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Collider.h"
-#include "../core/Emitter.h"
-#include "../core/LBMLattice.h"
-#include "../core/LBMSimPC.h"
-#include "ComputePipeline.h"
-#include "EngineBase.h"
+#include "core/Collider.h"
+#include "core/Emitter.h"
+#include "engine/lbm/LBMLattice.h"
+#include "engine/lbm/LBMSimPC.h"
+#include "core/ComputePipeline.h"
+#include "engine/EngineBase.h"
 
 // ── LBM (格子ボルツマン法) Vulkan compute エンジン ──────────────────────────
 // 物理演算 (衝突・streaming・境界補正・初期人口構築・halo exchange・固体力

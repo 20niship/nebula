@@ -1,6 +1,6 @@
 // lbm_validate: LBM Vulkan 経路の検証レポート (Markdown) を生成する。
 // 解析解・文献値・自己一致で検証し、数値をそのまま表に出す。
-#include "engine/LBMEngine.h"
+#include "engine/lbm/LBMEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <argparse/argparse.hpp>
 

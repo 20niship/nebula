@@ -5,7 +5,7 @@
 // (高さに 512 を割り当てるとセルは 2cm 止まり)。Pyro のバッファは線形配置 (nx*ny*nz = 約 1.34 億セル) で、速度場しか使わないので
 // 密度・温度・燃料・炎・渦度のバッファを持たず (config.scalars = false ほか) 1 セル約 44 byte、合計約 10.3GB で 12GB GPU に載る (全チャンネルだと約 20.7GB)。
 #include "core/MeshSDF.h"
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>

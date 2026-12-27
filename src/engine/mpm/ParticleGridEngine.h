@@ -9,14 +9,14 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Domain.h"
-#include "../core/Emitter.h"
-#include "Collider.h"
-#include "ComputePipeline.h"
-#include "EngineBase.h"
-#include "MPMFeatures.h"
-#include "MPMSimPC.h"
-#include "MaterialParams.h"
+#include "core/Domain.h"
+#include "core/Emitter.h"
+#include "core/Collider.h"
+#include "core/ComputePipeline.h"
+#include "engine/EngineBase.h"
+#include "engine/mpm/MPMFeatures.h"
+#include "engine/mpm/MPMSimPC.h"
+#include "engine/mpm/MaterialParams.h"
 
 // 粒子-格子転写 (P2G→グリッド更新→G2P) の共通基盤。MPM(F+構成則)と FLIP(圧力投影)は数理モデルが別物なので is-a にせず、共通部のみ持つ。
 class ParticleGridEngine : public EngineBase {

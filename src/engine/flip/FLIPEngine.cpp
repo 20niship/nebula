@@ -1,5 +1,5 @@
-#include "FLIPEngine.h"
-#include "../core/Profiling.h"
+#include "engine/flip/FLIPEngine.h"
+#include "core/Profiling.h"
 
 #include <cstring>
 #include <stdexcept>

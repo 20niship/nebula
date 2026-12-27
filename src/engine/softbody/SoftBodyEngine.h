@@ -6,10 +6,10 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Domain.h"
-#include "ComputePipeline.h"
-#include "EngineBase.h"
-#include "SimPC.h"
+#include "core/Domain.h"
+#include "core/ComputePipeline.h"
+#include "engine/EngineBase.h"
+#include "core/SimPC.h"
 
 struct SoftBodyInstance {
   std::string sbPath;

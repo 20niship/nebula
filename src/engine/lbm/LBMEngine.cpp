@@ -1,4 +1,4 @@
-#include "LBMEngine.h"
+#include "engine/lbm/LBMEngine.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <limits>
 #include <stdexcept>
 
-#include "LBMOutput.h"
+#include "engine/lbm/LBMOutput.h"
 
 namespace {
 

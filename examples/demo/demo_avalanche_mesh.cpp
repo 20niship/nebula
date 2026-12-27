@@ -1,10 +1,10 @@
 // 数百万粒子の MPM (Drucker-Prager) 雪崩。地形 (ハイトフィールド)・樹木・岩を障害物として配置し、結果を .nbp で dump する。
 // Blender 側 (render/render_avalanche.py) が粒子の密度場から数百万三角形の雪面メッシュを再構成し、地形メッシュ・樹木インスタンスと合わせてレンダリングする。
-#include "Collider.h"
-#include "Force.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "core/Force.h"
+#include "engine/mpm/MaterialParams.h"
 #include "NbpDump.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>

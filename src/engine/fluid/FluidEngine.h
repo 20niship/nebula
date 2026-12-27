@@ -9,11 +9,11 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Domain.h"
-#include "../core/Emitter.h"
-#include "ComputePipeline.h"
-#include "EngineBase.h"
-#include "SimPC.h"
+#include "core/Domain.h"
+#include "core/Emitter.h"
+#include "core/ComputePipeline.h"
+#include "engine/EngineBase.h"
+#include "core/SimPC.h"
 
 struct FluidConfig {
   float particleRadius = 20.0f / 192.0f / 2.0f; // 唯一のサイズ知識源 (spacing = 2*radius)

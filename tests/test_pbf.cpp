@@ -1,8 +1,8 @@
 // test_pbf.cpp - plan/phase4_plan.md section 8: TC1/TC2/TC3
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Domain.h"
-#include "SimPC.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Domain.h"
+#include "core/SimPC.h"
 #include "helpers/HeadlessCtx.h"
 #include "helpers/PBFHarness.h"
 #include <algorithm>

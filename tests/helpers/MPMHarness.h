@@ -1,10 +1,10 @@
 #pragma once
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Force.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Force.h"
 #include "HeadlessCtx.h"
-#include "MPMSimPC.h"
-#include "MaterialParams.h"
+#include "engine/mpm/MPMSimPC.h"
+#include "engine/mpm/MaterialParams.h"
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <memory>

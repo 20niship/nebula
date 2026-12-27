@@ -1,5 +1,5 @@
-#include "PyroEngine.h"
-#include "../core/Profiling.h"
+#include "engine/pyro/PyroEngine.h"
+#include "core/Profiling.h"
 
 #include <algorithm>
 #include <cmath>

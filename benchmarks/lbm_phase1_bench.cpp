@@ -22,7 +22,7 @@
 //   ./build/lbm_phase1_bench --cases wall --variants base,wall_lean
 #include "core/Collider.h"
 #include "core/Emitter.h"
-#include "engine/LBMEngine.h"
+#include "engine/lbm/LBMEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <argparse/argparse.hpp>
 

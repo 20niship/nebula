@@ -1,7 +1,7 @@
 #include "App.h"
-#include "Collider.h"
-#include "MaterialParams.h"
-#include "engine/MPMEngine.h"
+#include "core/Collider.h"
+#include "engine/mpm/MaterialParams.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>

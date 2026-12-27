@@ -1,6 +1,6 @@
-#include "ParticleGridEngine.h"
-#include "../core/Profiling.h"
-#include "BoundaryParticles.h"
+#include "engine/mpm/ParticleGridEngine.h"
+#include "core/Profiling.h"
+#include "engine/fluid/BoundaryParticles.h"
 
 #include <algorithm>
 #include <cmath>

@@ -10,7 +10,7 @@
  */
 
 #include "core/MeshSDF.h"
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>

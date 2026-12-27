@@ -1,5 +1,5 @@
-#include "SoftBodyEngine.h"
-#include "../core/Profiling.h"
+#include "engine/softbody/SoftBodyEngine.h"
+#include "core/Profiling.h"
 
 #include <algorithm>
 #include <cstring>

@@ -1,5 +1,5 @@
 #include "App.h"
-#include "engine/SoftBodyEngine.h"
+#include "engine/softbody/SoftBodyEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>

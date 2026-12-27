@@ -1,8 +1,8 @@
 #include "App.h"
 #include "core/Emitter.h"
 #include "core/Force.h"
-#include "engine/FLIPEngine.h"
-#include "engine/FluidEngine.h"
+#include "engine/flip/FLIPEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "FluidStats.h"
 #include "graphics/GraphicsPipeline.h"
 

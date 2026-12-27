@@ -2,7 +2,7 @@
 // 代表格子 (D2Q9/D3Q15/D3Q19/D3Q27) × AA/AB × FP32/FP16 を計測し、
 // MLUPS と bytes/cell (理論値・実確保量) を CSV に出す。
 // 注意: lavapipe (CPU ソフトウェア Vulkan) での数値は実 GPU 性能ではない。
-#include "engine/LBMEngine.h"
+#include "engine/lbm/LBMEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <argparse/argparse.hpp>
 

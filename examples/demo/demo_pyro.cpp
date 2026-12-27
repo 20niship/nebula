@@ -12,7 +12,7 @@
  *   shot.json          描画スクリプトが読む情報 (カメラと見た目)
  *   stats.json         計算時間・メモリ
  */
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include "pyro/Lagrangian.h"
 

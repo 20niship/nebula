@@ -1,5 +1,5 @@
 // FLIPEngine GPU テスト: 圧力投影による非圧縮性 (静水プールの体積保存)・コライダー貫通なし・泡生成。
-#include "FLIPEngine.h"
+#include "engine/flip/FLIPEngine.h"
 #include "../examples/FluidStats.h"
 #include "core/Collider.h"
 #include "core/Emitter.h"

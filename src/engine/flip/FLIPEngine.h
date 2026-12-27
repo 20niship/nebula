@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ParticleGridEngine.h"
+#include "engine/mpm/ParticleGridEngine.h"
 
 // 非圧縮 FLIP 流体。粒子-格子転写は ParticleGridEngine を共有し、GridUpdate 後に圧力投影
 // (flip_classify → flip_divergence → flip_pressure_rb × 反復 → flip_project) で非圧縮性を課す。

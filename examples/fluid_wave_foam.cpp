@@ -5,9 +5,9 @@
 #include "FluidStats.h"
 #include "core/Emitter.h"
 #include "core/Force.h"
-#include "engine/BoundaryParticles.h"
-#include "engine/FLIPEngine.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/BoundaryParticles.h"
+#include "engine/flip/FLIPEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>

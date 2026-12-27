@@ -6,9 +6,9 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Force.h"
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
+#include "core/Force.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
 
 // 5つの物理エンジン (ClothSceneEngine/
 // FluidEngine/SoftBodyEngine/MPMEngine/PyroEngine) に共通するVulkanリソース

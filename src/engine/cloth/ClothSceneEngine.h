@@ -6,12 +6,12 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Domain.h"
-#include "ClothConstraint.h"
-#include "ClothMesh.h"
-#include "ComputePipeline.h"
-#include "EngineBase.h"
-#include "SimPC.h"
+#include "core/Domain.h"
+#include "engine/cloth/ClothConstraint.h"
+#include "engine/cloth/ClothMesh.h"
+#include "core/ComputePipeline.h"
+#include "engine/EngineBase.h"
+#include "core/SimPC.h"
 
 // 複数布メッシュを1統合バッファで解くVellumスタイルエンジン。
 // addCloth() → addConstraint() → init() の順に呼ぶ。

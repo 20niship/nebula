@@ -2,8 +2,8 @@
 // セクション1-2: CPU-onlyテスト (形状関数、構成式)
 // セクション2-6: GPUテスト (P2G/GridUpdate/G2P/統合)
 #include "core/Emitter.h"
-#include "Force.h"
-#include "engine/MPMEngine.h"
+#include "core/Force.h"
+#include "engine/mpm/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include "helpers/MPMHarness.h"
 #include <cmath>

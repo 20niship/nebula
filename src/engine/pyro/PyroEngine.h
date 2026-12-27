@@ -9,12 +9,12 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
-#include "../core/Domain.h"
-#include "../core/Emitter.h"
-#include "../core/PyroConfig.h"
-#include "../core/PyroSimPC.h"
-#include "ComputePipeline.h"
-#include "EngineBase.h"
+#include "core/Domain.h"
+#include "core/Emitter.h"
+#include "engine/pyro/PyroConfig.h"
+#include "engine/pyro/PyroSimPC.h"
+#include "core/ComputePipeline.h"
+#include "engine/EngineBase.h"
 
 // Houdini Pyro 的なグリッド(オイラー)ソルバー。煙・火炎・爆発・粉塵。
 // 設定は config (core/PyroConfig.h)、発生源は Emitter、力は Force。使う機能の組に合わせてシェーダーを #define 付きでコンパイルする。

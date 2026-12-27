@@ -1,4 +1,4 @@
-#include "Collider.h"
+#include "core/Collider.h"
 
 #include <algorithm>
 #include <cmath>

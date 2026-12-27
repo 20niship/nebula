@@ -8,19 +8,19 @@ add_library(nebula STATIC
     graphics/GraphicsPipeline.cpp
     graphics/ClothRenderer.cpp
     engine/EngineBase.cpp
-    engine/ClothMesh.cpp
-    engine/ClothSceneEngine.cpp
-    engine/FluidEngine.cpp
-    engine/BoundaryParticles.cpp
-    engine/SoftBodyEngine.cpp
-    engine/ParticleGridEngine.cpp
-    engine/MPMEngine.cpp
-    engine/FragmentSolver.cpp
-    engine/FLIPEngine.cpp
-    engine/PyroEngine.cpp
-    core/LBMLattice.cpp
-    engine/LBMEngine.cpp
-    engine/LBMOutput.cpp
+    engine/cloth/ClothMesh.cpp
+    engine/cloth/ClothSceneEngine.cpp
+    engine/fluid/FluidEngine.cpp
+    engine/fluid/BoundaryParticles.cpp
+    engine/softbody/SoftBodyEngine.cpp
+    engine/mpm/ParticleGridEngine.cpp
+    engine/mpm/MPMEngine.cpp
+    engine/fragment/FragmentSolver.cpp
+    engine/flip/FLIPEngine.cpp
+    engine/pyro/PyroEngine.cpp
+    engine/lbm/LBMLattice.cpp
+    engine/lbm/LBMEngine.cpp
+    engine/lbm/LBMOutput.cpp
     App.cpp
 )
 
@@ -30,9 +30,6 @@ endif()
 
 target_include_directories(nebula PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/core
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine
-    ${CMAKE_CURRENT_SOURCE_DIR}/graphics
     ${CMAKE_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include
     ${CMAKE_SOURCE_DIR}/third_party/argparse/include
     ${SHADERC_INCLUDE_DIR}  # shaderc: #include <shaderc/shaderc.hpp> (issue #30 Force動的コンパイル用)
@@ -78,6 +75,6 @@ add_dependencies(nebula shaders)
 # FragmentSolver の接触計算は OpenMP があれば並列化する (無くても動く)
 find_package(OpenMP QUIET)
 if(OpenMP_CXX_FOUND)
-    set_source_files_properties(engine/FragmentSolver.cpp PROPERTIES COMPILE_OPTIONS "${OpenMP_CXX_FLAGS}")
+    set_source_files_properties(engine/fragment/FragmentSolver.cpp PROPERTIES COMPILE_OPTIONS "${OpenMP_CXX_FLAGS}")
     target_link_libraries(nebula PUBLIC OpenMP::OpenMP_CXX)
 endif()

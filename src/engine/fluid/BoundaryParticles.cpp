@@ -1,7 +1,7 @@
 #define TINYOBJLOADER_IMPLEMENTATION
 #include <tiny_obj_loader.h>
 
-#include "BoundaryParticles.h"
+#include "engine/fluid/BoundaryParticles.h"
 
 #include <cmath>
 #include <stdexcept>

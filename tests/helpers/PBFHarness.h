@@ -1,9 +1,9 @@
 #pragma once
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Force.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Force.h"
 #include "HeadlessCtx.h"
-#include "SimPC.h"
+#include "core/SimPC.h"
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>

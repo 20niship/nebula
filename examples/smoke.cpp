@@ -1,6 +1,6 @@
 #include "App.h"
 #include "core/Emitter.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>

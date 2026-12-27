@@ -1,5 +1,5 @@
 #pragma once
-#include "MeshSDF.h" // MeshTriangle/closestPtOnTriangleを共有(ワールド空間ベイクのPyro用と同じ幾何プリミティブ)
+#include "core/MeshSDF.h" // MeshTriangle/closestPtOnTriangleを共有(ワールド空間ベイクのPyro用と同じ幾何プリミティブ)
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>

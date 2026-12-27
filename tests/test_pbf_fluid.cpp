@@ -1,6 +1,6 @@
 // PBF 流体シミュレーション GPU テスト
 // 衝突判定 (SDF ボックス壁) + PBF 不圧縮拘束の動作を検証する。
-#include "FluidEngine.h" // FLUID_GRID_RES, FLUID_NX (コンパイル時定数)
+#include "engine/fluid/FluidEngine.h" // FLUID_GRID_RES, FLUID_NX (コンパイル時定数)
 #include "helpers/HeadlessCtx.h"
 #include "helpers/PBFHarness.h"
 #include <algorithm>

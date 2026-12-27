@@ -7,11 +7,11 @@
 //   --scene dual   : 床ジェット + 側面ジェットの 2 inflow
 // 未対応: outflow-box / whitewater / marching-cubes メッシュ出力 (粒子描画のみ)。
 #include "App.h"
-#include "Collider.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "engine/mpm/MaterialParams.h"
 #include "core/SimPC.h"
-#include "engine/FLIPEngine.h"
-#include "engine/MPMEngine.h"
+#include "engine/flip/FLIPEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "FluidStats.h"
 #include "graphics/GraphicsPipeline.h"
 

@@ -1,4 +1,4 @@
-#include "LBMLattice.h"
+#include "engine/lbm/LBMLattice.h"
 
 #include <algorithm>
 #include <cmath>

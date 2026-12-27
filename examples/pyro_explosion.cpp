@@ -7,7 +7,7 @@
  * ドームは高さ方向を広めに取り、傘の広がりが見えるようにする。
  */
 
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>

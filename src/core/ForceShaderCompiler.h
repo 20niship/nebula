@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Force.h"
+#include "core/Force.h"
 #include <cstdint>
 #include <map>
 #include <memory>

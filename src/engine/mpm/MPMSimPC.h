@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <glm/glm.hpp>
+#include "core/SimPC.h"
 
 // MPM 専用 Push Constants — 208 bytes。各vec3系フィールド直前のスカラー数を4の倍数に揃え16byte境界に一致させている(要再検証)。hashCellsは空間ハッシュ/MPMグリッドバッファの実要素数(cubeRes^3)。worldMinは廃止(ワールド座標=ローカル座標)。colliderForceIdx/colliderTorqueIdxは末尾に追加。
 // mpm_p2g.comp の local_size_x (P2G_WG)。dispatch のグループ数計算に使う
@@ -78,3 +79,6 @@ struct MPMSimPC {
   float surfaceTension; // 204 表面張力係数 σ [N/m]。0=無効 (既定)。格子の質量から曲率を求め、界面の節点に圧力の飛びを与える (MPM のみ)
 };
 static_assert(sizeof(MPMSimPC) == 208, "MPMSimPC must be 208 bytes");
+
+// push constant range は全パイプライン共通で sizeof(SimPC) (ComputePipeline::buildPipeline)
+static_assert(sizeof(MPMSimPC) <= sizeof(SimPC), "MPMSimPC must fit within the shared push constant range (sizeof(SimPC))");

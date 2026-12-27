@@ -1,5 +1,5 @@
 #include "App.h"
-#include "engine/ClothSceneEngine.h"
+#include "engine/cloth/ClothSceneEngine.h"
 #include "graphics/ClothRenderer.h"
 #include "graphics/GraphicsPipeline.h"
 

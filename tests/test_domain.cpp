@@ -2,7 +2,7 @@
 // domain::gridRes()/hashCells()/hashCellsCube()/bitsNeeded()/
 // computeAdaptiveMortonParams() はGPU非依存の純粋関数のため、
 // HeadlessCtx を介さずにロジックのみを検証する。
-#include "Domain.h"
+#include "core/Domain.h"
 #include <doctest/doctest.h>
 #include <glm/glm.hpp>
 

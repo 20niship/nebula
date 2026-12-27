@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "../core/LBMLattice.h"
+#include "engine/lbm/LBMLattice.h"
 
 namespace lbm {
 

@@ -983,6 +983,9 @@ void LBMEngine::setColliders(const ColliderSet& cols) {
       throw std::runtime_error("LBMEngine::setColliders: cylinder half height must be >= 0 [m]");
     if(type == ColliderType::PLANE && c.nx * c.nx + c.ny * c.ny + c.nz * c.nz <= 0.0f)
       throw std::runtime_error("LBMEngine::setColliders: plane normal must be nonzero");
+    if(type == ColliderType::MESH_SDF && c.pad2 != 0.0f)
+      throw std::runtime_error("LBMEngine::setColliders: mesh SDF softBand is not supported "
+                               "(bounce-back uses the cell-center inside test only)");
     if(type == ColliderType::MESH_SDF && c.radius <= 0.0f)
       throw std::runtime_error("LBMEngine::setColliders: mesh SDF cellSize must be > 0 [m] "
                                "(upload the SDF with uploadColliderMeshSDF first)");
@@ -1307,9 +1310,14 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
   field.origin  = {origin.x + 0.5 * field.spacing, origin.y + 0.5 * field.spacing,
                    origin.z + 0.5 * field.spacing};
   computeMacroscopicAndReadback(field.density, field.velocity);
-  const double velScale = field.spacing / dt; // 格子速度 → [m/s]
+  // 格子速度 → [m/s]。spacing は出力の格子間隔だけを変え、速度の値は変えない
+  const double velScale = static_cast<double>(cellSize) / dt;
   for(float& v : field.velocity) v = static_cast<float>(v * velScale);
   field.solidMask = solidMask_;
+  // Collider の固体セルは巨視量の密度が 0 になる
+  if(collidersEnabled_)
+    for(size_t i = 0; i < field.solidMask.size(); ++i)
+      if(field.density[i] == 0.0f && !inactiveMask_[i]) field.solidMask[i] = 1;
   lbm::writeVTI(path, field);
 }
 

@@ -100,7 +100,8 @@ push constants 構築と GPU pass) で行う:
   (`setViscosityPhysical()` で tau へ換算、`viscosityPhysical()` で逆換算)
 - `config` 側の量 (tau、面速度、bodyForce、solidVelocity、初期速度) は
   従来どおり格子単位。`writeVTI()` は速度を物理速度 [m/s]、格子間隔を
-  cellSize [m] で書き出す (spacing 明示時はその値 / dt で換算)。
+  cellSize [m] で書き出す (spacing は格子間隔だけを変える)。`solid_mask` には
+  Collider の固体セルも含まれる。
 
 ### Emitter (PyroEngine と同じ書き方)
 
@@ -141,6 +142,10 @@ FP32 / FP16 (native / packed)・sparse・domain decomposition の全組み合わ
 `clearColliders()` で静的 flags へ戻る。メッシュ SDF は
 `uploadColliderMeshSDF()` (init 後) でアップロードして index を
 `ColliderSet::addMeshSDF()` へ渡す。
+
+Collider の形状は周期境界で折り返されない (境界をまたぐ物体は周期像を
+追加で登録する)。流体に戻ったセルの埋め直しは質量・運動量を保存しない。
+メッシュ SDF の `softBand` は未対応 (指定するとエラー)。
 
 追加メモリは Collider 有効時のみタイルごとに baseFlags (flags と同量) +
 壁速度 12 B/内部セル + プリミティブ配列で、`memoryReport()` の auxiliary

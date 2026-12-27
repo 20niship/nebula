@@ -577,6 +577,14 @@ TEST_CASE("LBM units, emitter/collider validation errors") {
   for(int i = 0; i < 65; ++i) many.addSphere({0, 0, 0}, 0.1f);
   CHECK_THROWS(engine.setColliders(many));
 
+  LocalMeshSDF soft;
+  soft.res      = 2;
+  soft.cellSize = 0.1f;
+  soft.data.assign(8, 1.0f);
+  ColliderSet banded;
+  banded.addMeshSDF(0, soft, {0, 0, 0}, glm::quat(1, 0, 0, 0), {0, 0, 0}, {0, 0, 0}, 0.3f, 0.0f, 0.1f);
+  CHECK_THROWS(engine.setColliders(banded));
+
   LBMEngine badUnits;
   badUnits.cellSize = 0.0f;
   CHECK_THROWS(badUnits.addEmitter(sphere));
@@ -826,4 +834,45 @@ TEST_CASE("LBM emitter inflow (all shapes, center_vel, step_count, radial)") {
   CHECK(vel[(27 + 48 * 16) * 3 + 0] > 0.02f);  // 中心 +x 側は +x 向き
   CHECK(vel[(21 + 48 * 16) * 3 + 0] < -0.02f); // 中心 -x 側は -x 向き
   engine2.cleanup();
+}
+
+TEST_CASE("LBM moving collider across a periodic boundary") {
+  // 周期ドメインは並進不変なので、x=0 をまたぐ球と中央の球は
+  // 半分ずらせば同じ流れ場になる (接線方向の壁速度も含めて)。
+  Harness h;
+  constexpr int N = 32;
+  for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB}) {
+    auto run = [&](float centerX) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, N, N, 1);
+      cfg.streaming   = streaming;
+      LBMEngine engine;
+      engine.config = cfg;
+      engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+      h.initEngine(engine);
+      ColliderSet cols;
+      cols.addSphere({centerX, 16.0f, 0.5f}, 4.0f, 0.3f, 0.0f, {0.0f, 0.05f, 0.0f});
+      // Collider 形状は折り返されないので、端の球には周期像を足す
+      if(centerX == 0.0f)
+        cols.addSphere({float(N), 16.0f, 0.5f}, 4.0f, 0.3f, 0.0f, {0.0f, 0.05f, 0.0f});
+      engine.setColliders(cols);
+      h.run(engine, 20);
+      std::vector<float> rho, vel;
+      engine.computeMacroscopicAndReadback(rho, vel);
+      engine.cleanup();
+      return vel;
+    };
+    const std::vector<float> center = run(16.0f);
+    const std::vector<float> edge   = run(0.0f);
+    double maxDiff = 0.0, maxVel = 0.0;
+    for(int y = 0; y < N; ++y)
+      for(int x = 0; x < N; ++x)
+        for(int k = 0; k < 2; ++k) {
+          const double a = center[(((x + N / 2) % N) + N * y) * 3 + k];
+          maxDiff = std::max(maxDiff, std::abs(a - edge[(x + N * y) * 3 + k]));
+          maxVel  = std::max(maxVel, std::abs(a));
+        }
+    CAPTURE(static_cast<int>(streaming));
+    CHECK(maxVel > 0.02);
+    CHECK(maxDiff < 1e-5);
+  }
 }

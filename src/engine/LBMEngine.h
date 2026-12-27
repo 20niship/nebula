@@ -160,8 +160,8 @@ public:
   std::array<double, 3> solidForce();
   // .vti 出力 (密度・速度・渦度・固体マスク。可視化は PyVista)。
   // spacing <= 0 なら cellSize [m] を使い、速度は物理速度 [m/s] で書き出す
-  // (原点はセル中心位置に合わせる)。spacing を明示した場合はその格子間隔で、
-  // 速度換算も spacing / dt に従う。
+  // (原点はセル中心位置に合わせる)。spacing を明示した場合は格子間隔だけが
+  // 変わり、速度は cellSize / dt で換算する。solid_mask には Collider も含む。
   void writeVTI(const std::string& path, double spacing = 0.0);
 
   lbm::MemoryReport memoryReport() const;

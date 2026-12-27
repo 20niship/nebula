@@ -82,9 +82,9 @@ void main() {
             // セルごとの壁速度 v + omega x r (格子単位) を使う。
             vec3 uw = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
 #ifdef LBM_COLLIDERS
-            if (tf == LBM_SOLID && all(greaterThanEqual(targetRaw, ivec3(0))) &&
-                all(lessThan(targetRaw, globalN)))
-                uw = lbmWallVel(ti);
+            // 周期軸をまたぐ先も巻き戻したセル ti の値を読む。非周期面の
+            // ドメイン外は ghost なのでここに来ない。
+            if (tf == LBM_SOLID) uw = lbmWallVel(ti);
 #endif
             for (int axis = 0; axis < LBM_DIM; ++axis) {
                 if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue;

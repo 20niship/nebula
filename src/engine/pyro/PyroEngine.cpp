@@ -217,7 +217,7 @@ void PyroEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool 
       fuelC_        = add(fuelCName_, sizeof(float), NC);
     }
   }
-  // 圧力・発散は赤黒の色ごとに連続した配列 (色優先レイアウト: shaders/pyro_common.glsl の pyroRBIndex)。行ごとに色あたり ceil(nx/2) 個
+  // 圧力・発散は赤黒の色ごとに連続した配列 (色優先レイアウト: shaders/pyro/pyro_common.glsl の pyroRBIndex)。行ごとに色あたり ceil(nx/2) 個
   const glm::uvec3 res = gridRes();
   const uint32_t NRB   = 2u * ((res.x + 1u) / 2u) * res.y * res.z;
   pressureIdx_         = add("pres", sizeof(float), NRB);
@@ -360,7 +360,7 @@ void PyroEngine::emit(VkCommandBuffer cmd, const PyroSimPC& pc, float dt) {
     p.velRadial   = glm::vec4(e.inflowVelocity, e.radialSpeed);
     p.noiseParams = glm::vec4(e.velRate, e.noise, e.breakup, e.noiseScale);
     p.seedPad     = glm::vec4(e.seed, 0.0f, 0.0f, 0.0f);
-    dispatch(cmd, pipeline("pyro_emit.comp", d), &p, sizeof(p), grp3(glm::uvec3(hi - lo)), "emit");
+    dispatch(cmd, pipeline("pyro/pyro_emit.comp", d), &p, sizeof(p), grp3(glm::uvec3(hi - lo)), "emit");
   }
 }
 
@@ -375,13 +375,13 @@ void PyroEngine::coarsenSolid(VkCommandBuffer cmd) {
     m.sdfIdx = colliderSDFIdx_, m.mgSolid = mgSolidIdx_, m.level = uint32_t(l - 1);
     m.offF = mgLevels_[l - 1].offset, m.offC = mgLevels_[l].offset;
     m.resF = glm::uvec4(mgLevels_[l - 1].res, 0u), m.resC = glm::uvec4(mgLevels_[l].res, 0u);
-    dispatch(cmd, pipeline("pyro_mg.comp", d), &m, sizeof(m), grp3(mgLevels_[l].res), "mg_solid");
+    dispatch(cmd, pipeline("pyro/pyro_mg.comp", d), &m, sizeof(m), grp3(mgLevels_[l].res), "mg_solid");
   }
 }
 
 void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
   const glm::uvec3 res  = gridRes();
-  ComputePipeline& gs   = pipeline("pyro_pressure_gs.comp", solidDefines());
+  ComputePipeline& gs   = pipeline("pyro/pyro_pressure_gs.comp", solidDefines());
   // 1 色 = 全セルの半分。x 方向を 2 セル間隔で担当する 3D dispatch
   const glm::uvec3 gsGroups(((res.x + 1u) / 2u + 15u) / 16u, (res.y + 3u) / 4u, (res.z + 3u) / 4u);
   auto fineSmooth = [&](int sweeps) {
@@ -403,7 +403,7 @@ void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
   for(int mode = 1; mode <= 5; mode++) {
     ShaderDefines d = solidDefines();
     d.push_back({"MG_MODE", std::to_string(mode)});
-    mgPipe[mode] = &pipeline("pyro_mg.comp", d);
+    mgPipe[mode] = &pipeline("pyro/pyro_mg.comp", d);
   }
   static const char* kMgLabels[6] = {"mg_solid", "mg_restrict_fine", "mg_smooth", "mg_restrict", "mg_prolong", "mg_prolong_fine"};
   auto mg                         = [&](int mode, size_t lf, size_t lc, uint32_t color) {
@@ -438,7 +438,7 @@ void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
   if(fusedFrom < nl) {
     ShaderDefines d;
     if(hasCollider_) d.push_back({"COLLIDER", "1"});
-    fusedPipe = &pipeline("pyro_mg_fused.comp", d);
+    fusedPipe = &pipeline("pyro/pyro_mg_fused.comp", d);
   }
   auto fused = [&] {
     MGFusedPC f{};
@@ -511,7 +511,7 @@ void PyroEngine::post(VkCommandBuffer cmd, const PyroSimPC& pc) {
   p.diss   = glm::vec4(c.densDiss, c.densDissCore, c.fuelDiss, c.spongeRate);
   p.sponge = glm::vec4(float(c.spongeCells), c.stratLapse, c.stratHeight, cellSize);
   p.rad    = glm::vec4(c.radOpacity, c.radLength, 0.0f, 0.0f);
-  dispatch(cmd, pipeline("pyro_post.comp", d), &p, sizeof(p), {nGroups(), 1u, 1u}, "post");
+  dispatch(cmd, pipeline("pyro/pyro_post.comp", d), &p, sizeof(p), {nGroups(), 1u, 1u}, "post");
 }
 
 void PyroEngine::upres(VkCommandBuffer cmd, float dt) {
@@ -520,7 +520,7 @@ void PyroEngine::upres(VkCommandBuffer cmd, float dt) {
             glm::uvec4(r, 0u), glm::vec4(dt, cellSize, config.upresTurb, config.upresRate), glm::vec4(config.upresShell, config.radEscape ? config.radOpacity : 0.0f, config.radLength, time_)};
   static const char* kUpresLabels[4] = {"upres_advect", "upres_low", "upres_correct", "upres_mask"};
   for(int mode : {3, 0, 1, 2}) // 3: 物がある粗いセルの印
-    dispatch(cmd, pipeline("pyro_upres.comp", {{"UPRES_MODE", std::to_string(mode)}}), &p, sizeof(p), grp3(mode == 1 || mode == 3 ? r : r * 2u), kUpresLabels[mode]);
+    dispatch(cmd, pipeline("pyro/pyro_upres.comp", {{"UPRES_MODE", std::to_string(mode)}}), &p, sizeof(p), grp3(mode == 1 || mode == 3 ? r : r * 2u), kUpresLabels[mode]);
 }
 
 // ── GPUパス単位プロファイリング ──────────────────────────────────────────
@@ -673,10 +673,10 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
   };
 
   // ⓪ 移動コライダー: colliderSDF を現在の姿勢で焼き直す。固体が変わったら粗い格子のフラグも作り直す
-  if(moving_) dispatchGrid(cmd, pipeline("pyro_rotate_sdf.comp", solid), pc, "rotate_sdf");
+  if(moving_) dispatchGrid(cmd, pipeline("pyro/pyro_rotate_sdf.comp", solid), pc, "rotate_sdf");
   if(hasCollider_ && (moving_ || solidDirty_)) {
     coarsenSolid(cmd);
-    dispatchGrid3D(cmd, pipeline("pyro_solid_mask.comp"), &pc, sizeof(pc), "solid_mask");
+    dispatchGrid3D(cmd, pipeline("pyro/pyro_solid_mask.comp"), &pc, sizeof(pc), "solid_mask");
     solidDirty_ = false;
   }
 
@@ -691,27 +691,27 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
     if(config.mixing > 0.0f) copySnapshot(cmd, fuelName_[cur_], fuelName_[1 - cur_]);
     CombustPC p{pc.densityIdxA, pc.temperatureIdxA, pc.fuelIdxA, flameIdx_, expIdx_, pc.cells, dt, config.burnRate, config.ignitionK, config.heatK, config.maxTempK, config.sootYield, config.expansionRate, config.flameGain, config.flameDecay, config.mixing, glm::uvec4(pc.gridRes, 0u), pc.fuelIdxB, 0u, 0u, 0u};
     const ShaderDefines d = with(with({}, "COMBUST_MIXING", config.mixing > 0.0f), "EXPANSION", locked_.expansion);
-    dispatch(cmd, pipeline("pyro_combustion.comp", d), &p, sizeof(p), {nGroups(), 1u, 1u}, "combustion");
+    dispatch(cmd, pipeline("pyro/pyro_combustion.comp", d), &p, sizeof(p), {nGroups(), 1u, 1u}, "combustion");
   }
 
   // ③ 力 (浮力・風・乱流など) と渦度閉じ込め
-  if(locked_.vorticity && config.vorticityEps > 0.0f) dispatchGrid(cmd, pipeline("pyro_curl.comp"), pc, "curl");
+  if(locked_.vorticity && config.vorticityEps > 0.0f) dispatchGrid(cmd, pipeline("pyro/pyro_curl.comp"), pc, "curl");
   dispatchGrid(cmd, kForces_, pc, "forces");
 
   // ④ 圧力投影 (非圧縮化)
-  if(hasCollider_) dispatchGrid(cmd, pipeline("pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
-  dispatchGrid(cmd, pipeline("pyro_divergence.comp", with(solid, "EXPANSION", locked_.expansion)), pc, "divergence");
+  if(hasCollider_) dispatchGrid(cmd, pipeline("pyro/pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
+  dispatchGrid(cmd, pipeline("pyro/pyro_divergence.comp", with(solid, "EXPANSION", locked_.expansion)), pc, "divergence");
   solvePressure(cmd, pc);
-  dispatchGrid(cmd, pipeline("pyro_project.comp", solid), pc, "project");
-  if(hasCollider_) dispatchGrid(cmd, pipeline("pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
+  dispatchGrid(cmd, pipeline("pyro/pyro_project.comp", solid), pc, "project");
+  if(hasCollider_) dispatchGrid(cmd, pipeline("pyro/pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
 
   // ⑤ 移流 (A→B)。MacCormack は補正結果を作業用 C に書いて B と入れ替える
-  dispatchGrid3D(cmd, pipeline("pyro_advect.comp", with(solid, "SCALARS", locked_.scalars)), &pc, sizeof(pc), "advect");
+  dispatchGrid3D(cmd, pipeline("pyro/pyro_advect.comp", with(solid, "SCALARS", locked_.scalars)), &pc, sizeof(pc), "advect");
   const int next = 1 - cur_;
   if(locked_.macCormack) {
     AdvectPC p{pc.velIdxA, pc.velIdxB, velC_, pc.densityIdxA, pc.densityIdxB, densityC_, pc.temperatureIdxA, pc.temperatureIdxB, temperatureC_,
                pc.fuelIdxA, pc.fuelIdxB, fuelC_, pc.cells, dt, cellSize, pc.colliderSDFIdx, glm::uvec4(pc.gridRes, 0u)};
-    dispatchGrid3D(cmd, pipeline("pyro_maccormack.comp", with(solid, "SCALARS", locked_.scalars)), &p, sizeof(p), "maccormack");
+    dispatchGrid3D(cmd, pipeline("pyro/pyro_maccormack.comp", with(solid, "SCALARS", locked_.scalars)), &p, sizeof(p), "maccormack");
     std::swap(velIdx_[next], velC_), std::swap(velName_[next], velCName_);
     std::swap(densityIdx_[next], densityC_), std::swap(densityName_[next], densityCName_);
     std::swap(temperatureIdx_[next], temperatureC_), std::swap(temperatureName_[next], temperatureCName_);
@@ -722,7 +722,7 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
   // ⑥ 冷却・減衰・境界
   pc = buildPC(dt); // 現在値の添字に更新
   post(cmd, pc);
-  if(hasCollider_) dispatchGrid(cmd, pipeline("pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
+  if(hasCollider_) dispatchGrid(cmd, pipeline("pyro/pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
 
   if(moving_ && bodyAutoAdvance_) { // 移動コライダーを一定の線速度・角速度で進める
     body_.position += body_.linearVelocity * dt;

@@ -38,7 +38,7 @@ inline uint32_t bitsNeeded(uint32_t n) {
 // 済みだが、セル数は bx+by+bz ビット分 (=2^bx*2^by*2^bz、上記の例では
 // 65,536 = 従来比1/32)まで縮小できる。
 //
-// shaders/common.glsl の cellId()/mortonAxisTriples() 実装、および各エンジンが
+// shaders/common/common.glsl の cellId()/mortonAxisTriples() 実装、および各エンジンが
 // ここから生成する ADAPTIVE_MASK/ADAPTIVE_COMMON_BITS/ADAPTIVE_SHIFT_X,Y,Z の
 // #define 定数と対になっているため、変更する場合は両方を同時に更新すること。
 struct AdaptiveMortonParams {

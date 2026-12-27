@@ -106,7 +106,7 @@ public:
 
 protected:
   ComputePipeline& forceTargetPipeline() override { return kPredictSdf_; }
-  const char* forceShaderName() const override { return "predict_sdf.comp"; }
+  const char* forceShaderName() const override { return "pbd/predict_sdf.comp"; }
 
 public:
   // pc_ と同名同義の項目(restitution/cfmEpsilon等)は個別メンバを持たずpc_を直接書き換える。

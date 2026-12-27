@@ -66,9 +66,17 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
   return spirv;
 }
 
+namespace {
+// ".../pyro/pyro_post.comp.spv" -> "pyro/pyro_post.comp" (シェーダーは shaders/<フォルダ>/ の 1 段下にある)
+std::string sourceName(const std::string& spvPath) {
+  const std::filesystem::path p(spvPath);
+  return (p.parent_path().filename() / p.stem()).generic_string();
+}
+} // namespace
+
 VkShaderModule ComputePipeline::loadShader(const std::string& path, const ShaderDefines& defines) {
   if(!defines.empty()) {
-    const std::vector<uint32_t> spirv = compileShader(std::filesystem::path(path).stem().string(), defines);
+    const std::vector<uint32_t> spirv = compileShader(sourceName(path), defines);
     return createShaderModuleFromSpirv(spirv.data(), spirv.size());
   }
   std::ifstream file(path, std::ios::binary | std::ios::ate);

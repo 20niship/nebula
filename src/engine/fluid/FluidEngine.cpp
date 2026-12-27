@@ -136,25 +136,25 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
     k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
   // sdf_collision_velocity/absorb/lifetime もハーフフロート対応のため loadAdaptive 経由でコンパイル
-  loadAdaptive(kSdfVelocity_, "sdf_collision_velocity.comp"); // issue #66: kSdfCollision_+kUpdateVelocity_ 統合
-  loadAdaptive(kAbsorb_, "fluid_absorb.comp");
-  loadAdaptive(kLifetime_, "fluid_lifetime.comp");
-  loadAdaptive(kHashCount_, "hash_count.comp");
-  loadAdaptive(kHashSort_, "hash_sort.comp");
-  loadAdaptive(kPbfDensity_, "pbf_density.comp");
-  loadAdaptive(kPbfDensityCached_, "pbf_density_cached.comp");
-  loadAdaptive(kPbfDeltaP_, "pbf_delta_p.comp");
-  loadAdaptive(kPbfViscosity_, "pbf_viscosity.comp");
-  loadAdaptive(kVorticityOmega_, "pbf_vorticity_omega.comp");
-  loadAdaptive(kVorticityForce_, "pbf_vorticity_force.comp");
-  loadAdaptive(kFoamGenerate_, "pbf_foam_generate.comp");
-  loadAdaptive(kFoamAdvect_, "pbf_foam_advect.comp");
+  loadAdaptive(kSdfVelocity_, "pbd/sdf_collision_velocity.comp"); // issue #66: kSdfCollision_+kUpdateVelocity_ 統合
+  loadAdaptive(kAbsorb_, "fluid/fluid_absorb.comp");
+  loadAdaptive(kLifetime_, "fluid/fluid_lifetime.comp");
+  loadAdaptive(kHashCount_, "pbd/hash_count.comp");
+  loadAdaptive(kHashSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kPbfDensity_, "fluid/pbf_density.comp");
+  loadAdaptive(kPbfDensityCached_, "fluid/pbf_density_cached.comp");
+  loadAdaptive(kPbfDeltaP_, "fluid/pbf_delta_p.comp");
+  loadAdaptive(kPbfViscosity_, "fluid/pbf_viscosity.comp");
+  loadAdaptive(kVorticityOmega_, "fluid/pbf_vorticity_omega.comp");
+  loadAdaptive(kVorticityForce_, "fluid/pbf_vorticity_force.comp");
+  loadAdaptive(kFoamGenerate_, "fluid/pbf_foam_generate.comp");
+  loadAdaptive(kFoamAdvect_, "fluid/pbf_foam_advect.comp");
 
   auto load = [&](ComputePipeline& k, const char* name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kHashScanLocal_, "hash_scan_local.comp");
-  load(kHashScanGlobal_, "hash_scan_global.comp");
-  load(kHashAddBase_, "hash_add_base.comp");
-  load(kZeroCells_, "zero_cells.comp");
+  load(kHashScanLocal_, "pbd/hash_scan_local.comp");
+  load(kHashScanGlobal_, "pbd/hash_scan_global.comp");
+  load(kHashAddBase_, "pbd/hash_add_base.comp");
+  load(kZeroCells_, "pbd/zero_cells.comp");
 
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
   descriptorSet       = attrBuf_.descriptorSet;

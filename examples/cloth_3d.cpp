@@ -81,7 +81,7 @@ private:
     sim_.addForce(gravity_);
     sim_.addForce(wind_);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, sim_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, sim_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     clothRenderer_.init(base_.ctx.device, base_.ctx.allocator, base_.ctx.renderPass, sim_.descriptorSetLayout, SHADER_DIR_STR);
     clothRenderer_.uploadIndices(sim_.getMesh(0).triIndices, base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue);

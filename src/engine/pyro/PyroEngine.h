@@ -90,7 +90,7 @@ public:
   VkBuffer getOutputDensityBuffer() const { return locked_.upres == 2 ? attrBuf_.getBuffer("hiDensA") : getDensityBuffer(); }
   VkBuffer getOutputTemperatureBuffer() const { return locked_.upres == 2 ? attrBuf_.getBuffer("hiTempA") : getTemperatureBuffer(); }
   VkBuffer getOutputFlameBuffer() const { return locked_.upres == 2 ? attrBuf_.getBuffer("hiFlameA") : getFlameBuffer(); }
-  // 圧力・発散 (色優先レイアウト: shaders/pyro_common.glsl の pyroRBIndex。テスト・デバッグ用)
+  // 圧力・発散 (色優先レイアウト: shaders/pyro/pyro_common.glsl の pyroRBIndex。テスト・デバッグ用)
   VkBuffer getPressureBuffer() const { return attrBuf_.getBuffer("pres"); }
   VkBuffer getDivergenceBuffer() const { return attrBuf_.getBuffer("div"); }
 
@@ -105,7 +105,7 @@ public:
 
 protected:
   ComputePipeline& forceTargetPipeline() override { return kForces_; }
-  const char* forceShaderName() const override { return "pyro_forces.comp"; }
+  const char* forceShaderName() const override { return "pyro/pyro_forces.comp"; }
 
 private:
   struct MGLevel {

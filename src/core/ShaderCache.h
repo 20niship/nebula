@@ -35,21 +35,21 @@ inline void fnv(uint64_t& h, const std::string& s, uint64_t prime = 109951162821
   h *= prime;
 }
 
-// SHADER_SRC_DIR の *.glsl の内容 (include される共通部分)。プロセス内で 1 回だけ読む
+// SHADER_SRC_DIR 以下の *.glsl の内容 (include される共通部分)。プロセス内で 1 回だけ読む
 inline const std::string& includesDigest(const std::string& dir) {
   static std::string digest;
   static bool done = false;
   if(done) return digest;
   std::vector<std::filesystem::path> files;
   std::error_code ec;
-  for(const auto& e : std::filesystem::directory_iterator(dir, ec))
+  for(const auto& e : std::filesystem::recursive_directory_iterator(dir, ec))
     if(e.path().extension() == ".glsl") files.push_back(e.path());
   std::sort(files.begin(), files.end());
   uint64_t a = 1469598103934665603ull, b = 0x9E3779B97F4A7C15ull;
   for(const auto& f : files) {
     std::ifstream in(f);
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    fnv(a, f.filename().string());
+    fnv(a, f.lexically_relative(dir).generic_string());
     fnv(a, text);
     fnv(b, text, 1099511628211ull ^ 0x5bd1e995ull);
   }

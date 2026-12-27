@@ -354,9 +354,9 @@ struct PbfRaceHarness {
     sortedDefines.emplace_back("NBR_SORTED_BUFFERS", "1");
     sortedDefines.emplace_back("MAX_NBR", std::to_string(MAXNBR) + "u");
     sortedDefines.emplace_back("NBR_WG", "256");
-    kDeltaSorted.init(ctx->device, ab.descriptorSetLayout, SHADER + "/pbf_delta_p.comp.spv", sortedDefines);
-    kDeltaFb.init(ctx->device, ab.descriptorSetLayout, SHADER + "/pbf_delta_p.comp.spv", mortonDefines);
-    kViscFb.init(ctx->device, ab.descriptorSetLayout, SHADER + "/pbf_viscosity.comp.spv", mortonDefines);
+    kDeltaSorted.init(ctx->device, ab.descriptorSetLayout, SHADER + "/fluid/pbf_delta_p.comp.spv", sortedDefines);
+    kDeltaFb.init(ctx->device, ab.descriptorSetLayout, SHADER + "/fluid/pbf_delta_p.comp.spv", mortonDefines);
+    kViscFb.init(ctx->device, ab.descriptorSetLayout, SHADER + "/fluid/pbf_viscosity.comp.spv", mortonDefines);
 
     pc.particleCount     = N;
     pc.hashCells         = nCells;

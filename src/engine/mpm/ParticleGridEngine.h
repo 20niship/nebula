@@ -124,7 +124,7 @@ public:
 
 protected:
   ComputePipeline& forceTargetPipeline() override { return kGridUpdate_; }
-  const char* forceShaderName() const override { return "mpm_grid_update.comp"; }
+  const char* forceShaderName() const override { return "mpm/mpm_grid_update.comp"; }
 
   // maxParticles==0 のときのシード粒子数。0 を返す派生は maxParticles の明示指定が必須
   virtual uint32_t defaultSeedCount(const glm::uvec3& /*gridRes*/) const { return 0; }

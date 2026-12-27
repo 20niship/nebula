@@ -5,7 +5,7 @@
 #include "core/SimPC.h"
 
 // PyroEngine の格子全体を回すパス (curl, forces, divergence, pressure, project, obstacle_bc, rotate_sdf, advect) の push constant。
-// shaders/pyro_common.glsl と同じ並び。glm::vec3/uvec3 は GLSL の vec3 の 16byte アライメントに合わせ、直後にスカラーを置く。
+// shaders/pyro/pyro_common.glsl と同じ並び。glm::vec3/uvec3 は GLSL の vec3 の 16byte アライメントに合わせ、直後にスカラーを置く。
 struct PyroSimPC {
   uint32_t velIdxA, velIdxB, densityIdxA, densityIdxB;         // 0
   uint32_t temperatureIdxA, temperatureIdxB, fuelIdxA, fuelIdxB; // 16

@@ -24,7 +24,7 @@
 //   vec4 p              - 現在位置 (読み取り専用)
 class ForceShaderCompiler {
 public:
-  // shaderSourceName: SHADER_SRC_DIR からの相対ファイル名 (例: "predict.comp")。
+  // shaderSourceName: SHADER_SRC_DIR からの相対ファイル名 (例: "pbd/predict.comp")。
   // extraDefines: 追加の#define注入 (例: FluidEngineの--largeモード用HALF_VEC4)。既定は空。
   // 失敗時 (BEGIN/ENDマーカー未検出・コンパイルエラー) は std::runtime_error を投げる。
   // POST_BEGIN/POST_ENDマーカーは任意 (見つからなければ何もしない)。

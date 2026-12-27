@@ -15,10 +15,10 @@ void FLIPEngine::onInitParticles(const std::string& shaderDir) {
   pc_.flipGridIdx   = attrBuf_.addAttribute("flipGrid", sizeof(float), NC * 3);
 
   auto load = [&](ComputePipeline& k, const char* name) { k.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kClassify_, "flip_classify.comp");
-  load(kDivergence_, "flip_divergence.comp");
-  load(kPressure_, "flip_pressure_rb.comp");
-  load(kProject_, "flip_project.comp");
+  load(kClassify_, "flip/flip_classify.comp");
+  load(kDivergence_, "flip/flip_divergence.comp");
+  load(kPressure_, "flip/flip_pressure_rb.comp");
+  load(kProject_, "flip/flip_project.comp");
 
   if(maxDiffuseParticles == 0) {
     resetParticlesGrid_();
@@ -29,8 +29,8 @@ void FLIPEngine::onInitParticles(const std::string& shaderDir) {
   foamVelIdx_      = attrBuf_.addAttribute("foamVel", sizeof(glm::vec4), M);
   foamKindIdx_     = attrBuf_.addAttribute("foamKind", sizeof(uint32_t), M + 1); // 末尾 1 要素は生成カーソル
   foamParamsIdx_   = attrBuf_.addAttribute("foamParams", sizeof(uint32_t), 32);
-  load(kFoamGenerate_, "flip_foam_generate.comp");
-  load(kFoamAdvect_, "flip_foam_advect.comp");
+  load(kFoamGenerate_, "flip/flip_foam_generate.comp");
+  load(kFoamAdvect_, "flip/flip_foam_advect.comp");
   resetParticlesGrid_();
   setFoamParams(foamParams_);
 }

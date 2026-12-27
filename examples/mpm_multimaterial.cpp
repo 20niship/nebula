@@ -89,7 +89,7 @@ private:
     addSeedEmitter(cx - glm::vec3(0.0f, 0.0f, fullSize.z * 0.25f), halfSize, particleCount / 2u, 0u); // 下半分=弾性体
     addSeedEmitter(cx + glm::vec3(0.0f, 0.0f, fullSize.z * 0.25f), halfSize, particleCount / 2u, 1u); // 上半分=砂
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     base_.createFrameData();
   }

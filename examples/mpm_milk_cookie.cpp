@@ -137,7 +137,7 @@ private:
     }
     rebuildColliders();
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle_mat.vert.spv", SHADER_DIR_STR + "/particle_mat.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle_mat.vert.spv", SHADER_DIR_STR + "/render/particle_mat.frag.spv");
 
     base_.createFrameData();
   }

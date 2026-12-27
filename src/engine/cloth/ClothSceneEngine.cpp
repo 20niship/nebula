@@ -146,15 +146,15 @@ void ClothSceneEngine::init(VkDevice device, VmaAllocator allocator, VkDescripto
 
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
 
-  load(kSdfCollision_, "sdf_collision.comp");
-  load(kHashScanLocal_, "hash_scan_local.comp");
-  load(kHashScanGlobal_, "hash_scan_global.comp");
-  load(kHashAddBase_, "hash_add_base.comp");
-  load(kSolveStretch_, "solve_stretch.comp");
-  load(kSdfVelocity_, "sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
-  load(kZeroLambdas_, "zero_lambdas.comp");
-  load(kZeroCells_, "zero_cells.comp");
-  if(hasPinAnimated_) load(kMovePins_, "move_pins.comp");
+  load(kSdfCollision_, "pbd/sdf_collision.comp");
+  load(kHashScanLocal_, "pbd/hash_scan_local.comp");
+  load(kHashScanGlobal_, "pbd/hash_scan_global.comp");
+  load(kHashAddBase_, "pbd/hash_add_base.comp");
+  load(kSolveStretch_, "pbd/solve_stretch.comp");
+  load(kSdfVelocity_, "pbd/sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
+  load(kZeroLambdas_, "pbd/zero_lambdas.comp");
+  load(kZeroCells_, "pbd/zero_cells.comp");
+  if(hasPinAnimated_) load(kMovePins_, "pbd/move_pins.comp");
 
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
@@ -170,9 +170,9 @@ void ClothSceneEngine::init(VkDevice device, VmaAllocator allocator, VkDescripto
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
-  loadAdaptive(kHashCount_, "hash_count.comp");
-  loadAdaptive(kHashSort_, "hash_sort.comp");
-  loadAdaptive(kSolveDensity_, "solve_density.comp");
+  loadAdaptive(kHashCount_, "pbd/hash_count.comp");
+  loadAdaptive(kHashSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kSolveDensity_, "pbd/solve_density.comp");
 
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
   descriptorSet       = attrBuf_.descriptorSet;

@@ -179,7 +179,7 @@ private:
     src->step_count         = -1; // 初回 1 回のみ
     engine_.addEmitter(src);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     base_.createFrameData();
   }

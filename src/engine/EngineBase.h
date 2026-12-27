@@ -57,7 +57,7 @@ protected:
   // Force対象のComputePipelineへの参照 (Engineごとに kPredict_/kPredictSdf_/
   // kGridUpdate_/kForces_ 等、既存メンバをそのまま返す)。
   virtual ComputePipeline& forceTargetPipeline() = 0;
-  // ForceShaderCompiler::compile() に渡すシェーダーファイル名 (例: "predict.comp")。
+  // ForceShaderCompiler::compile() に渡すシェーダーファイル名 (例: "pbd/predict.comp")。
   virtual const char* forceShaderName() const = 0;
 
   VkDevice device_        = VK_NULL_HANDLE;

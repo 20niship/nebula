@@ -75,11 +75,11 @@ void MPMHarness::init(const HeadlessCtx& ctx, uint32_t gridRes, float worldSize,
   legacyGravity_ = GravityForce::FromDirection({0.0f, 0.0f, 1.0f}, 0.0f); // Z-up; strengthはmakePC()で都度更新
 
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kZeroGrid_, "mpm_zero_grid.comp");
-  load(kP2G_, "mpm_p2g.comp");
-  load(kG2P_, "mpm_g2p.comp");
+  load(kZeroGrid_, "mpm/mpm_zero_grid.comp");
+  load(kP2G_, "mpm/mpm_p2g.comp");
+  load(kG2P_, "mpm/mpm_g2p.comp");
   {
-    std::vector<uint32_t> spirv = ForceShaderCompiler::compile({legacyGravity_}, "mpm_grid_update.comp");
+    std::vector<uint32_t> spirv = ForceShaderCompiler::compile({legacyGravity_}, "mpm/mpm_grid_update.comp");
     kGridUpdate_.initFromSpirv(ctx.device, attrBuf_.descriptorSetLayout, spirv);
   }
 }

@@ -57,101 +57,104 @@ set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
 set(SHADER_SOURCES
-    ${SHADER_SRC_DIR}/sdf_collision.comp
-    ${SHADER_SRC_DIR}/sdf_collision_velocity.comp
-    ${SHADER_SRC_DIR}/hash_scan_local.comp
-    ${SHADER_SRC_DIR}/hash_scan_global.comp
-    ${SHADER_SRC_DIR}/hash_add_base.comp
-    ${SHADER_SRC_DIR}/solve_stretch.comp
-    ${SHADER_SRC_DIR}/sb_solve_fused.comp
-    ${SHADER_SRC_DIR}/sb_tile_bounds.comp
-    ${SHADER_SRC_DIR}/particle.vert
-    ${SHADER_SRC_DIR}/particle.frag
-    ${SHADER_SRC_DIR}/particle_mat.vert
-    ${SHADER_SRC_DIR}/particle_mat.frag
-    ${SHADER_SRC_DIR}/cloth.vert
-    ${SHADER_SRC_DIR}/cloth.frag
-    ${SHADER_SRC_DIR}/string2d.vert
-    ${SHADER_SRC_DIR}/string2d.frag
-    ${SHADER_SRC_DIR}/fluid_particle.vert
-    ${SHADER_SRC_DIR}/fluid.frag
-    ${SHADER_SRC_DIR}/zero_cells.comp
-    ${SHADER_SRC_DIR}/zero_lambdas.comp
-    ${SHADER_SRC_DIR}/move_pins.comp
-    ${SHADER_SRC_DIR}/fluid_absorb.comp
-    ${SHADER_SRC_DIR}/foam_particle.vert
-    ${SHADER_SRC_DIR}/foam.frag
-    ${SHADER_SRC_DIR}/fluid_particle_wave.vert
-    ${SHADER_SRC_DIR}/foam_particle_wave.vert
-    ${SHADER_SRC_DIR}/fluid_lifetime.comp
+    ${SHADER_SRC_DIR}/pbd/sdf_collision.comp
+    ${SHADER_SRC_DIR}/pbd/sdf_collision_velocity.comp
+    ${SHADER_SRC_DIR}/pbd/hash_scan_local.comp
+    ${SHADER_SRC_DIR}/pbd/hash_scan_global.comp
+    ${SHADER_SRC_DIR}/pbd/hash_add_base.comp
+    ${SHADER_SRC_DIR}/pbd/solve_stretch.comp
+    ${SHADER_SRC_DIR}/softbody/sb_solve_fused.comp
+    ${SHADER_SRC_DIR}/softbody/sb_tile_bounds.comp
+    ${SHADER_SRC_DIR}/render/particle.vert
+    ${SHADER_SRC_DIR}/render/particle.frag
+    ${SHADER_SRC_DIR}/render/particle_mat.vert
+    ${SHADER_SRC_DIR}/render/particle_mat.frag
+    ${SHADER_SRC_DIR}/render/cloth.vert
+    ${SHADER_SRC_DIR}/render/cloth.frag
+    ${SHADER_SRC_DIR}/render/string2d.vert
+    ${SHADER_SRC_DIR}/render/string2d.frag
+    ${SHADER_SRC_DIR}/render/fluid_particle.vert
+    ${SHADER_SRC_DIR}/render/fluid.frag
+    ${SHADER_SRC_DIR}/pbd/zero_cells.comp
+    ${SHADER_SRC_DIR}/pbd/zero_lambdas.comp
+    ${SHADER_SRC_DIR}/pbd/move_pins.comp
+    ${SHADER_SRC_DIR}/fluid/fluid_absorb.comp
+    ${SHADER_SRC_DIR}/render/foam_particle.vert
+    ${SHADER_SRC_DIR}/render/foam.frag
+    ${SHADER_SRC_DIR}/render/fluid_particle_wave.vert
+    ${SHADER_SRC_DIR}/render/foam_particle_wave.vert
+    ${SHADER_SRC_DIR}/fluid/fluid_lifetime.comp
     # ── XPBD Soft Body シェーダー ────────────────────────────────────────
-    ${SHADER_SRC_DIR}/sb_solve_volume.comp
-    ${SHADER_SRC_DIR}/sb_zero_vol_lambdas.comp
-    ${SHADER_SRC_DIR}/sb_particle_collision.comp
-    ${SHADER_SRC_DIR}/sb_wire.vert
-    ${SHADER_SRC_DIR}/sb_wire.frag
+    ${SHADER_SRC_DIR}/softbody/sb_solve_volume.comp
+    ${SHADER_SRC_DIR}/softbody/sb_zero_vol_lambdas.comp
+    ${SHADER_SRC_DIR}/softbody/sb_particle_collision.comp
+    ${SHADER_SRC_DIR}/render/sb_wire.vert
+    ${SHADER_SRC_DIR}/render/sb_wire.frag
     # ── MPM シェーダー ────────────────────────────────────────────────────
-    ${SHADER_SRC_DIR}/mpm_zero_grid.comp
-    ${SHADER_SRC_DIR}/mpm_bounds.comp
-    ${SHADER_SRC_DIR}/mpm_bounds_finish.comp
-    ${SHADER_SRC_DIR}/mpm_sort_hist.comp
-    ${SHADER_SRC_DIR}/mpm_sort_scan.comp
-    ${SHADER_SRC_DIR}/mpm_sort_scatter.comp
-    ${SHADER_SRC_DIR}/mpm_reorder_gather.comp
-    ${SHADER_SRC_DIR}/mpm_reorder_apply.comp
-    ${SHADER_SRC_DIR}/mpm_p2g.comp
-    ${SHADER_SRC_DIR}/mpm_grid_update.comp
-    ${SHADER_SRC_DIR}/mpm_g2p.comp
-    ${SHADER_SRC_DIR}/mpm_separate.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_zero_grid.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_bounds.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_bounds_finish.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_sort_hist.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_sort_scan.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_sort_scatter.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_reorder_gather.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_reorder_apply.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_p2g.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_grid_update.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_g2p.comp
+    ${SHADER_SRC_DIR}/mpm/mpm_separate.comp
     # ── FLIP (圧力投影 + 泡) シェーダー ───────────────────────────────────
-    ${SHADER_SRC_DIR}/flip_classify.comp
-    ${SHADER_SRC_DIR}/flip_divergence.comp
-    ${SHADER_SRC_DIR}/flip_pressure_rb.comp
-    ${SHADER_SRC_DIR}/flip_project.comp
-    ${SHADER_SRC_DIR}/flip_foam_generate.comp
-    ${SHADER_SRC_DIR}/flip_foam_advect.comp
+    ${SHADER_SRC_DIR}/flip/flip_classify.comp
+    ${SHADER_SRC_DIR}/flip/flip_divergence.comp
+    ${SHADER_SRC_DIR}/flip/flip_pressure_rb.comp
+    ${SHADER_SRC_DIR}/flip/flip_project.comp
+    ${SHADER_SRC_DIR}/flip/flip_foam_generate.comp
+    ${SHADER_SRC_DIR}/flip/flip_foam_advect.comp
     # ── Pyro (グリッドベース煙・火炎) シェーダー ─────────────────────────────
-    ${SHADER_SRC_DIR}/pyro_emit.comp
-    ${SHADER_SRC_DIR}/pyro_combustion.comp
-    ${SHADER_SRC_DIR}/pyro_obstacle_bc.comp
-    ${SHADER_SRC_DIR}/pyro_rotate_sdf.comp
-    ${SHADER_SRC_DIR}/pyro_advect.comp
-    ${SHADER_SRC_DIR}/pyro_curl.comp
-    ${SHADER_SRC_DIR}/pyro_divergence.comp
-    ${SHADER_SRC_DIR}/pyro_pressure_gs.comp
-    ${SHADER_SRC_DIR}/pyro_project.comp
-    ${SHADER_SRC_DIR}/pyro_maccormack.comp
-    ${SHADER_SRC_DIR}/pyro_post.comp
-    ${SHADER_SRC_DIR}/pyro_mg.comp
-    ${SHADER_SRC_DIR}/pyro_mg_fused.comp
-    ${SHADER_SRC_DIR}/pyro_solid_mask.comp
-    ${SHADER_SRC_DIR}/pyro_upres.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_emit.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_combustion.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_obstacle_bc.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_rotate_sdf.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_advect.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_curl.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_divergence.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_pressure_gs.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_project.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_maccormack.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_post.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_mg.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_mg_fused.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_solid_mask.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_upres.comp
     # ── LBM (格子ボルツマン法) シェーダー ──────────────────────────────────
-    ${SHADER_SRC_DIR}/lbm_step.comp
-    ${SHADER_SRC_DIR}/lbm_zouhe.comp
-    ${SHADER_SRC_DIR}/lbm_macroscopic.comp
-    ${SHADER_SRC_DIR}/lbm_init.comp
-    ${SHADER_SRC_DIR}/lbm_halo.comp
-    ${SHADER_SRC_DIR}/lbm_periodic_halo.comp
-    ${SHADER_SRC_DIR}/lbm_reduce.comp
-    ${SHADER_SRC_DIR}/lbm_collider.comp
-    ${SHADER_SRC_DIR}/lbm_emit.comp
-    ${SHADER_SRC_DIR}/lbm_voxelize.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_step.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_zouhe.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_macroscopic.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_init.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_halo.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_periodic_halo.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_reduce.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_collider.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_emit.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_voxelize.comp
 )
 
 set(SHADER_SPV)
 foreach(SHADER ${SHADER_SOURCES})
-    get_filename_component(FNAME ${SHADER} NAME)
+    # 出力は shaders/ 以下のフォルダ構成のまま (例: pyro/pyro_post.comp.spv)
+    file(RELATIVE_PATH FNAME ${SHADER_SRC_DIR} ${SHADER})
     set(SPV "${SHADER_OUT_DIR}/${FNAME}.spv")
+    get_filename_component(SPV_DIR ${SPV} DIRECTORY)
+    file(MAKE_DIRECTORY ${SPV_DIR})
     add_custom_command(
         OUTPUT  ${SPV}
         COMMAND ${GLSLC} --target-env=vulkan1.2
                          -I ${SHADER_SRC_DIR}
                          -o ${SPV} ${SHADER}
-        DEPENDS ${SHADER} ${SHADER_SRC_DIR}/common.glsl
-                ${SHADER_SRC_DIR}/mpm_common.glsl ${SHADER_SRC_DIR}/collider_common.glsl
-                ${SHADER_SRC_DIR}/pyro_common.glsl ${SHADER_SRC_DIR}/pyro_pass_common.glsl ${SHADER_SRC_DIR}/flip_foam_common.glsl
-                ${SHADER_SRC_DIR}/lbm_common.glsl ${SHADER_SRC_DIR}/lbm_lattice.glsl
+        DEPENDS ${SHADER} ${SHADER_SRC_DIR}/common/common.glsl
+                ${SHADER_SRC_DIR}/mpm/mpm_common.glsl ${SHADER_SRC_DIR}/common/collider_common.glsl
+                ${SHADER_SRC_DIR}/pyro/pyro_common.glsl ${SHADER_SRC_DIR}/pyro/pyro_pass_common.glsl ${SHADER_SRC_DIR}/flip/flip_foam_common.glsl
+                ${SHADER_SRC_DIR}/lbm/lbm_common.glsl ${SHADER_SRC_DIR}/lbm/lbm_lattice.glsl
         COMMENT "Compiling shader ${FNAME}"
     )
     list(APPEND SHADER_SPV ${SPV})

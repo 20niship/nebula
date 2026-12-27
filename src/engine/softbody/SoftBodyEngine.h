@@ -58,7 +58,7 @@ public:
 
 protected:
   ComputePipeline& forceTargetPipeline() override { return kPredict_; }
-  const char* forceShaderName() const override { return "predict.comp"; }
+  const char* forceShaderName() const override { return "pbd/predict.comp"; }
 
 private:
   struct InstanceData {

@@ -86,7 +86,7 @@ private:
     addSeedEmitter(particleCount);
 
     // 既存のパーティクルシェーダーを流用（posIdx/velIdx は同じ形式）
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     base_.createFrameData();
   }

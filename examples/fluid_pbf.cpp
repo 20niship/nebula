@@ -170,12 +170,12 @@ private:
     }
 
     // fluid_particle.vert は typeFlagIdx==0 のとき死粒子判定を行わないため FLIP の粒子バッファもそのまま描画できる
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     // 泡 (spray/foam/bubble) 描画パイプライン (issue #47)。maxDiffuseParticles==0 でも
     // パイプライン自体は安価に作れるため無条件で初期化し、draw() 呼び出し側で
     // maxDiffuse>0 のときのみ描画する。
-    foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/foam_particle.vert.spv", SHADER_DIR_STR + "/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
+    foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, descriptorSetLayout(), SHADER_DIR_STR + "/render/foam_particle.vert.spv", SHADER_DIR_STR + "/render/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
     if(cfg.maxDiffuseParticles > 0 && !flip_) {
       engine_.foamEnabled = true;
       engine_.setFoamParams(foamParams_);

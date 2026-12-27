@@ -41,14 +41,14 @@ void SoftBodyEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorP
   initForces();
 
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kSolveEdge_, "solve_stretch.comp");
-  load(kTileBounds_, "sb_tile_bounds.comp");
-  if(useFused_) kSolveFused_.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/sb_solve_fused.comp.spv");
-  load(kZeroEdgeLambda_, "zero_lambdas.comp");
-  load(kSolveVolume_, "sb_solve_volume.comp");
-  load(kZeroVolLambda_, "sb_zero_vol_lambdas.comp");
-  load(kParticleCollision_, "sb_particle_collision.comp");
-  load(kSdfVelocity_, "sdf_collision_velocity.comp"); // issue #66: kSdfCollision_+kUpdateVelocity_ 統合
+  load(kSolveEdge_, "pbd/solve_stretch.comp");
+  load(kTileBounds_, "softbody/sb_tile_bounds.comp");
+  if(useFused_) kSolveFused_.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/softbody/sb_solve_fused.comp.spv");
+  load(kZeroEdgeLambda_, "pbd/zero_lambdas.comp");
+  load(kSolveVolume_, "softbody/sb_solve_volume.comp");
+  load(kZeroVolLambda_, "softbody/sb_zero_vol_lambdas.comp");
+  load(kParticleCollision_, "softbody/sb_particle_collision.comp");
+  load(kSdfVelocity_, "pbd/sdf_collision_velocity.comp"); // issue #66: kSdfCollision_+kUpdateVelocity_ 統合
 
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
   descriptorSet       = attrBuf_.descriptorSet;

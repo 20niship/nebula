@@ -120,15 +120,15 @@ void PhysicsHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::
   // Load shaders
   auto load = [&](ComputePipeline& k, const char* name) { k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name); };
   {
-    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "predict.comp");
+    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "pbd/predict.comp");
     kPredict_.initFromSpirv(ctx.device, attrBuf_.descriptorSetLayout, spirv);
   }
-  load(kSdf_, "sdf_collision.comp.spv");
-  load(kScanLoc_, "hash_scan_local.comp.spv");
-  load(kScanGlob_, "hash_scan_global.comp.spv");
-  load(kAddBase_, "hash_add_base.comp.spv");
-  load(kSolveSt_, "solve_stretch.comp.spv");
-  load(kSdfVel_, "sdf_collision_velocity.comp.spv"); // 末尾のkSdf_+kUpdateVel_を統合
+  load(kSdf_, "pbd/sdf_collision.comp.spv");
+  load(kScanLoc_, "pbd/hash_scan_local.comp.spv");
+  load(kScanGlob_, "pbd/hash_scan_global.comp.spv");
+  load(kAddBase_, "pbd/hash_add_base.comp.spv");
+  load(kSolveSt_, "pbd/solve_stretch.comp.spv");
+  load(kSdfVel_, "pbd/sdf_collision_velocity.comp.spv"); // 末尾のkSdf_+kUpdateVel_を統合
 
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
@@ -142,9 +142,9 @@ void PhysicsHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
-  loadAdaptive(kHashCnt_, "hash_count.comp");
-  loadAdaptive(kSort_, "hash_sort.comp");
-  loadAdaptive(kSolveDen_, "solve_density.comp");
+  loadAdaptive(kHashCnt_, "pbd/hash_count.comp");
+  loadAdaptive(kSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kSolveDen_, "pbd/solve_density.comp");
 }
 
 // ── recordSubstep ─────────────────────────────────────────────────────────────

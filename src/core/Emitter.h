@@ -6,7 +6,7 @@
 #include <memory>
 #include <random>
 
-// ── Emitter 形状種別 (PyroEngine が shaders/pyro_emit.comp の EMIT_SHAPE に渡す) ──
+// ── Emitter 形状種別 (PyroEngine が shaders/pyro/pyro_emit.comp の EMIT_SHAPE に渡す) ──
 enum class EmitterShape : uint32_t {
   AABB    = 0u,
   SPHERE  = 1u,

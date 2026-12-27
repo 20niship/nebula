@@ -46,7 +46,7 @@ const LatticeSpec& specOf(Lattice lattice) {
 }
 
 // shell 代表ベクトルから置換×符号反転で全方向を生成する (辞書式ソート)。
-// GLSL 側テーブル (shaders/lbm_lattice.glsl) と同じ並びになる。
+// GLSL 側テーブル (shaders/lbm/lbm_lattice.glsl) と同じ並びになる。
 LatticeInfo buildInfo(const LatticeSpec& spec) {
   LatticeInfo info;
   info.lattice = spec.lattice;

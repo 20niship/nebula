@@ -107,7 +107,7 @@ MaterialParams MPMEngine::defaultMaterial() const {
 
 // maxParticles 未指定のとき、ドメイン中央付近に gridRes 解像度のブロックをシードする
 void MPMEngine::onInitParticles(const std::string& shaderDir) {
-  if(separation > 0.0f) kSeparate_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_separate.comp.spv");
+  if(separation > 0.0f) kSeparate_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm/mpm_separate.comp.spv");
   if(nParticles_ == 0) return;
   const glm::uvec3 gr   = pc_.gridRes;
   const float blockFrac = 0.40f;

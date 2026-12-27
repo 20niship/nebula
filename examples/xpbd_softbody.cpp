@@ -90,7 +90,7 @@ private:
     engine_.addForce(gravity_);
     engine_.numSubsteps = args.substeps;
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/sb_wire.vert.spv", SHADER_DIR_STR + "/sb_wire.frag.spv", VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/sb_wire.vert.spv", SHADER_DIR_STR + "/render/sb_wire.frag.spv", VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
 
     base_.createFrameData();
   }

@@ -94,8 +94,8 @@ void LineRenderer::init(VkDevice device, VkRenderPass rp, VkDescriptorSetLayout 
   li.pPushConstantRanges    = &pcRange;
   if(vkCreatePipelineLayout(device_, &li, nullptr, &pipelineLayout) != VK_SUCCESS) throw std::runtime_error("LineRenderer: failed to create pipeline layout");
 
-  VkShaderModule vert = loadSPV(device_, shaderDir + "/string2d.vert.spv");
-  VkShaderModule frag = loadSPV(device_, shaderDir + "/string2d.frag.spv");
+  VkShaderModule vert = loadSPV(device_, shaderDir + "/render/string2d.vert.spv");
+  VkShaderModule frag = loadSPV(device_, shaderDir + "/render/string2d.frag.spv");
 
   linePipeline  = buildPipeline(rp, vert, frag, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
   pointPipeline = buildPipeline(rp, vert, frag, VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
@@ -334,18 +334,18 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   legacyWind_->affectMask = ForceAffectTypeFlag(2u); // 布頂点 (typeFlag==2) のみ
   forces_                 = {legacyGravity_, legacyWind_};
   {
-    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "predict.comp");
+    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "pbd/predict.comp");
     kPredict_.initFromSpirv(device, attrBuf_.descriptorSetLayout, spirv);
   }
 
   // ── Compute パイプライン ───────────────────────────────────────────
   auto load = [&](ComputePipeline& k, const std::string& name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kSdfCollision_, "sdf_collision.comp");
-  load(kHashScanLocal_, "hash_scan_local.comp");
-  load(kHashScanGlobal_, "hash_scan_global.comp");
-  load(kHashAddBase_, "hash_add_base.comp");
-  load(kSolveStretch_, "solve_stretch.comp");
-  load(kSdfVelocity_, "sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
+  load(kSdfCollision_, "pbd/sdf_collision.comp");
+  load(kHashScanLocal_, "pbd/hash_scan_local.comp");
+  load(kHashScanGlobal_, "pbd/hash_scan_global.comp");
+  load(kHashAddBase_, "pbd/hash_add_base.comp");
+  load(kSolveStretch_, "pbd/solve_stretch.comp");
+  load(kSdfVelocity_, "pbd/sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
 
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
@@ -362,9 +362,9 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
-  loadAdaptive(kHashCount_, "hash_count.comp");
-  loadAdaptive(kHashSort_, "hash_sort.comp");
-  loadAdaptive(kSolveDensity_, "solve_density.comp");
+  loadAdaptive(kHashCount_, "pbd/hash_count.comp");
+  loadAdaptive(kHashSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kSolveDensity_, "pbd/solve_density.comp");
 
   printf("[String2D] %u particles, %u edges, %d colors\n", STR_N, totalEdges, nColors_);
 }

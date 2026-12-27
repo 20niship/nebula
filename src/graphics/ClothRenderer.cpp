@@ -41,8 +41,8 @@ void ClothRenderer::init(VkDevice device, VmaAllocator allocator, VkRenderPass r
   layoutInfo.pPushConstantRanges    = &pcRange;
   if(vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &pipelineLayout_) != VK_SUCCESS) throw std::runtime_error("Failed to create cloth pipeline layout");
 
-  VkShaderModule vertMod = loadShader(shaderDir + "/cloth.vert.spv");
-  VkShaderModule fragMod = loadShader(shaderDir + "/cloth.frag.spv");
+  VkShaderModule vertMod = loadShader(shaderDir + "/render/cloth.vert.spv");
+  VkShaderModule fragMod = loadShader(shaderDir + "/render/cloth.frag.spv");
 
   std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
   stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;

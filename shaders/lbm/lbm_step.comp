@@ -1,0 +1,375 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// fused collide-stream 本体 (全格子・衝突・streaming・格納形式を define で切替)。
+//  AB: distA (衝突前) を読み、衝突して distB の近傍スロットへ push する。
+//  AA: 単一バッファ in-place。偶ステップは自セルを読み衝突し、方向反転
+//      スロット (opp(i) @ 自セル) へ書く。奇ステップは近傍 x-e_i の
+//      opp(i) スロットを読み、衝突して近傍 x+e_i の i スロットへ書く。
+// 固体・壁・非活性セルへ向かう人口は bounce-back で反射し、移動壁補正
+// -(2/cs^2) w_i rho (e_i·u_wall) を加える (halfway bounce-back。最大速度 > 1
+// の多速度格子では壁を跨ぐ人口も同じ反射で処理する近似)。
+// Zou-He 面へ出る人口は ghost セルへ捨て、入る人口は lbm_zouhe.comp が補正する。
+layout(local_size_x = LBM_WORKGROUP) in;
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    ivec3 cell = lbmCellCoord(gid);
+    if (!lbmCellInDomain(cell)) return; // sparse brick 端のはみ出し
+    uint ii = lbmInternalIndex(cell);
+#ifdef LBM_BENCH_NO_FLAGS
+    // Phase 1 ベンチ専用: flags 読みを省き、全セル内部流体セルとして扱う
+    // (空箱・周期境界のベンチ前提。物理結果は一般には正しくない)。
+    uint rawFlag = LBM_FLAG_FAST;
+#elif defined(LBM_BENCH_FLAGS_CONST_SLOW_KEPT)
+    // Phase 1 追加切り分け: flags は読まず定数 (内部流体セル) だが、
+    // slow path をコンパイル時に消さない。push constant はコンパイラに
+    // 値が分からないため、下の到達しない分岐で slow path がバイナリに
+    // 残り、レジスタ圧・占有率は base に近い状態を保つ (lesCs <= 1e30
+    // 前提。ベンチ構成では 0.1)。no_flags との差 = slow path 肥大の寄与。
+    uint rawFlag = LBM_FLAG_FAST;
+    if (pc.lesCs > 1e30) rawFlag = LBM_FLUID;
+#else
+    uint rawFlag = lbmFlagRaw(ii);
+#ifdef LBM_BENCH_FLAGS_READ_ALL_FAST
+    // Phase 1 追加切り分け: flags は読むが全セル fast path 扱いにする。
+    // slow path はコンパイル時に消えるが flags 読みは残るため、
+    // no_flags との差 = flags 読み自体のコスト、base との差 =
+    // slow path 肥大 + 端セルの slow 実行の寄与 (空箱・周期境界前提)。
+    rawFlag = (rawFlag & LBM_FLAG_TYPE_MASK) | LBM_FLAG_FAST;
+#endif
+#endif
+    if ((rawFlag & LBM_FLAG_TYPE_MASK) != LBM_FLUID) return;
+#ifdef LBM_BENCH_SPLIT_SLOW
+    // Phase 1 追加切り分け (split_slow_pipeline の slow 側 dispatch):
+    // fast セルは fast 側カーネルが担当するのでここでは何もしない。
+    if ((rawFlag & LBM_FLAG_FAST) != 0u) return;
+#endif
+
+    float f[LBM_Q];
+    float fs[LBM_Q];
+
+#if !defined(LBM_BENCH_NO_FASTPATH) && !defined(LBM_BENCH_SPLIT_SLOW)
+    if ((rawFlag & LBM_FLAG_FAST) != 0u) {
+        // 内部セル fast path: 全近傍がドメイン内の流体セルなので、
+        // 近傍 flag 読み・周期 wrap・座標→添字変換を方向ごとに繰り返さず、
+        // 内部添字への定数オフセットだけで読み書きする。固体力が付くのは
+        // 固体近傍セルだけなので、ここでは力スクラッチへ書かない
+        // (エンジンが毎ステップ 0 クリアする)。
+        uint icells = lbmInternalCells();
+        int strideY = int(pc.ix);
+        int strideZ = int(pc.ix * pc.iy);
+        for (int i = 0; i < LBM_Q; ++i) {
+#ifdef LBM_BENCH_NO_READ
+            f[i] = LBM_W[i]; // Phase 1 ベンチ専用: 人口読みを省く
+#elif defined(LBM_STREAMING_AA)
+            if (pc.parity == 1u) {
+                int off = LBM_E[i].x + strideY * LBM_E[i].y + strideZ * LBM_E[i].z;
+                f[i] = lbmReadDistCells(pc.distIdxA, LBM_OPP[i], ii - uint(off), icells);
+            } else
+                f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+#else
+            f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+#endif
+        }
+        lbmCollide(f, fs);
+#ifdef LBM_SPONGE
+        lbmSpongeDamp(lbmGlobalCoord(cell), f, fs);
+#endif
+#ifdef LBM_BENCH_NO_WRITE
+        // Phase 1 ベンチ専用: 人口書きを省く (読み+衝突だけ)。最適化で
+        // 読みまで消えないよう、到達しない条件で 1 回だけ書く。
+        if (fs[0] > 1e30) lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0], icells);
+#else
+        for (int i = 0; i < LBM_Q; ++i) {
+            int off = LBM_E[i].x + strideY * LBM_E[i].y + strideZ * LBM_E[i].z;
+#ifdef LBM_BENCH_SELF_WRITE
+            off = 0; // Phase 1 ベンチ専用: 近傍でなく自セルへ書く
+#endif
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDistCells(pc.distIdxB, i, ii + uint(off), fs[i], icells);
+#else
+            if (pc.parity == 0u) lbmWriteDistCells(pc.distIdxA, LBM_OPP[i], ii, fs[i], icells);
+            else lbmWriteDistCells(pc.distIdxA, i, ii + uint(off), fs[i], icells);
+#endif
+        }
+#endif
+        return;
+    }
+#endif // !LBM_BENCH_NO_FASTPATH && !LBM_BENCH_SPLIT_SLOW
+#ifdef LBM_BENCH_SPLIT_FAST
+    // Phase 1 追加切り分け (split_slow_pipeline の fast 側 dispatch):
+    // 非 fast セルは slow 側カーネルが担当する。ここで return するため
+    // 下の slow path はこのカーネルからコンパイル時に消える。
+    return;
+#endif
+#ifdef LBM_BENCH_WALL_LEAN
+    // 壁・固体ケース対策の試作 (既定 off、結果は下の通常 slow path と一致)。
+    // 通常 slow path は方向ごとに周期 wrap・座標→内部添字変換・
+    // internalCells 再計算・近傍 flag のバイト抽出読み・壁面軸ループを
+    // 繰り返す。ここでは:
+    //  (1) 近傍添字を ii + 定数オフセット + 周期巻き戻し補正で求める
+    //      (補正は軸ごとの閾値比較だけ。decomposition 時は補正なしで
+    //      halo セルを指す通常経路と同じ添字になる)。
+    //  (2) icells / stride を 1 回だけ計算し Cells 版アクセサを使う。
+    //  (3) LBM_FLAG_WALL_ONLY 印のセル (非流体近傍が非周期面の外だけ)
+    //      では近傍 flag を読まず、反射方向と壁速度の面を位置の閾値
+    //      比較で決める。角 (2 軸以上外) は通常経路で halo flag が
+    //      Solid になるため反射し、固体力にも数える。
+    // 周期軸寸法が最大速度未満の極小ドメインでは巻き戻し補正が
+    // 1 回の加減で済まないため、ホストが init で弾く。
+    {
+        const uint icells = lbmInternalCells();
+        const int strideY = int(pc.ix);
+        const int strideZ = int(pc.ix * pc.iy);
+        const ivec3 global = lbmGlobalCoord(cell);
+        const ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+        const bool decomp = (pc.modeFlags & 2u) != 0u;
+        const bool perX = (pc.modeFlags & (1u << 8)) != 0u;
+        const bool perY = (pc.modeFlags & (1u << 9)) != 0u;
+        const bool perZ = (pc.modeFlags & (1u << 10)) != 0u;
+        const int BIG = 1000000000;
+        // 書き先 wrap 補正の閾値: e.x < xWrapLo で +nx、e.x > xWrapHi で -nx
+        const int xWrapLo = (!decomp && perX) ? -global.x : -BIG;
+        const int xWrapHi = (!decomp && perX) ? (globalN.x - 1 - global.x) : BIG;
+        const int yWrapLo = (!decomp && perY) ? -global.y : -BIG;
+        const int yWrapHi = (!decomp && perY) ? (globalN.y - 1 - global.y) : BIG;
+        const int zWrapLo = (!decomp && perZ) ? -global.z : -BIG;
+        const int zWrapHi = (!decomp && perZ) ? (globalN.z - 1 - global.z) : BIG;
+        // 読み元 (AA 奇相、global - e) wrap 補正の閾値
+        const int xNegLo = (!decomp && perX) ? (global.x - globalN.x + 1) : -BIG;
+        const int xNegHi = (!decomp && perX) ? global.x : BIG;
+        const int yNegLo = (!decomp && perY) ? (global.y - globalN.y + 1) : -BIG;
+        const int yNegHi = (!decomp && perY) ? global.y : BIG;
+        const int zNegLo = (!decomp && perZ) ? (global.z - globalN.z + 1) : -BIG;
+        const int zNegHi = (!decomp && perZ) ? global.z : BIG;
+        // 非周期面の外へ出る判定の閾値 (面番号 fx/fy/fz、-1 = 出ない)
+        const int xFaceLo = perX ? -BIG : -global.x;
+        const int xFaceHi = perX ? BIG : (globalN.x - 1 - global.x);
+        const int yFaceLo = perY ? -BIG : -global.y;
+        const int yFaceHi = perY ? BIG : (globalN.y - 1 - global.y);
+        const int zFaceLo = perZ ? -BIG : -global.z;
+        const int zFaceHi = perZ ? BIG : (globalN.z - 1 - global.z);
+
+        for (int i = 0; i < LBM_Q; ++i) {
+#ifdef LBM_BENCH_NO_READ
+            f[i] = LBM_W[i];
+#elif defined(LBM_STREAMING_AA)
+            if (pc.parity == 1u) {
+                const ivec3 e = LBM_E[i];
+                const int off = e.x + strideY * e.y + strideZ * e.z;
+                const int corr =
+                    (e.x > xNegHi ? globalN.x : (e.x < xNegLo ? -globalN.x : 0)) +
+                    (e.y > yNegHi ? globalN.y * strideY
+                                  : (e.y < yNegLo ? -globalN.y * strideY : 0)) +
+                    (e.z > zNegHi ? globalN.z * strideZ
+                                  : (e.z < zNegLo ? -globalN.z * strideZ : 0));
+                f[i] = lbmReadDistCells(pc.distIdxA, LBM_OPP[i],
+                                        ii + uint(corr - off), icells);
+            } else
+                f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+#else
+            f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+#endif
+        }
+        const float rho = lbmCollide(f, fs);
+#ifdef LBM_SPONGE
+        lbmSpongeDamp(global, f, fs);
+#endif
+        vec3 solidForce = vec3(0.0);
+#ifdef LBM_BENCH_NO_WRITE
+        if (fs[0] > 1e30) lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0], icells);
+#else
+        if ((rawFlag & LBM_FLAG_WALL_ONLY) != 0u) {
+            // 壁面のみ slow: 近傍 flag を読まない。反射するのは
+            // 壁面の外へ出る方向と角方向だけ (Zou-He ghost へは push)。
+            for (int i = 0; i < LBM_Q; ++i) {
+                const ivec3 e = LBM_E[i];
+                const int off = e.x + strideY * e.y + strideZ * e.z;
+                const int corr =
+                    (e.x < xWrapLo ? globalN.x : (e.x > xWrapHi ? -globalN.x : 0)) +
+                    (e.y < yWrapLo ? globalN.y * strideY
+                                   : (e.y > yWrapHi ? -globalN.y * strideY : 0)) +
+                    (e.z < zWrapLo ? globalN.z * strideZ
+                                   : (e.z > zWrapHi ? -globalN.z * strideZ : 0));
+                const uint ti = ii + uint(off + corr);
+                const int fx = (e.x < xFaceLo) ? 0 : ((e.x > xFaceHi) ? 1 : -1);
+                const int fy = (e.y < yFaceLo) ? 2 : ((e.y > yFaceHi) ? 3 : -1);
+                const int fz = (e.z < zFaceLo) ? 4 : ((e.z > zFaceHi) ? 5 : -1);
+                const int outCount = int(fx >= 0) + int(fy >= 0) + int(fz >= 0);
+                const int firstFace = (fx >= 0) ? fx : ((fy >= 0) ? fy : fz);
+                const bool reflect =
+                    outCount >= 2 ||
+                    (outCount == 1 &&
+                     ((pc.faceTypes >> (uint(firstFace) * 3u)) & 7u) == 0u);
+                if (!reflect) {
+#if defined(LBM_STREAMING_AB)
+                    lbmWriteDistCells(pc.distIdxB, i, ti, fs[i], icells);
+#else
+                    if (pc.parity == 0u)
+                        lbmWriteDistCells(pc.distIdxA, LBM_OPP[i], ii, fs[i], icells);
+                    else
+                        lbmWriteDistCells(pc.distIdxA, i, ti, fs[i], icells);
+#endif
+                } else {
+                    const vec3 uw = pc.faceParam[firstFace].xyz;
+                    const float eu = dot(vec3(e), uw);
+                    const float reflected =
+                        fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+#if defined(LBM_STREAMING_AB)
+                    lbmWriteDistCells(pc.distIdxB, LBM_OPP[i], ii, reflected, icells);
+#else
+                    if (pc.parity == 0u)
+                        lbmWriteDistCells(pc.distIdxA, i, ti, reflected, icells);
+                    else
+                        lbmWriteDistCells(pc.distIdxA, LBM_OPP[i], ii, reflected, icells);
+#endif
+#ifdef LBM_SOLID_FORCE
+                    if (outCount >= 2) // 角 halo flag = Solid (通常経路と同じ)
+                        solidForce += vec3(e) * (fs[i] + reflected);
+#endif
+                }
+            }
+        } else {
+            // 固体・非活性に接する slow セル: 近傍 flag は読むが、
+            // 添字・wrap・面判定は閾値比較とオフセットだけにする。
+            for (int i = 0; i < LBM_Q; ++i) {
+                const ivec3 e = LBM_E[i];
+                const int off = e.x + strideY * e.y + strideZ * e.z;
+                const int corr =
+                    (e.x < xWrapLo ? globalN.x : (e.x > xWrapHi ? -globalN.x : 0)) +
+                    (e.y < yWrapLo ? globalN.y * strideY
+                                   : (e.y > yWrapHi ? -globalN.y * strideY : 0)) +
+                    (e.z < zWrapLo ? globalN.z * strideZ
+                                   : (e.z > zWrapHi ? -globalN.z * strideZ : 0));
+                const uint ti = ii + uint(off + corr);
+                const uint tf = lbmFlag(ti);
+                if (tf == LBM_FLUID || tf == LBM_GHOST_ZOUHE_VEL ||
+                    tf == LBM_GHOST_ZOUHE_DEN) {
+#if defined(LBM_STREAMING_AB)
+                    lbmWriteDistCells(pc.distIdxB, i, ti, fs[i], icells);
+#else
+                    if (pc.parity == 0u)
+                        lbmWriteDistCells(pc.distIdxA, LBM_OPP[i], ii, fs[i], icells);
+                    else
+                        lbmWriteDistCells(pc.distIdxA, i, ti, fs[i], icells);
+#endif
+                } else {
+                    vec3 uw = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+#ifdef LBM_COLLIDERS
+#ifndef LBM_BENCH_NO_WALLVEL
+                    if (tf == LBM_SOLID) uw = lbmWallVel(ti);
+#endif
+#endif
+                    const int fx = (e.x < xFaceLo) ? 0 : ((e.x > xFaceHi) ? 1 : -1);
+                    const int fy = (e.y < yFaceLo) ? 2 : ((e.y > yFaceHi) ? 3 : -1);
+                    const int fz = (e.z < zFaceLo) ? 4 : ((e.z > zFaceHi) ? 5 : -1);
+                    const int firstFace = (fx >= 0) ? fx : ((fy >= 0) ? fy : fz);
+                    if (firstFace >= 0) uw = pc.faceParam[firstFace].xyz;
+                    const float eu = dot(vec3(e), uw);
+                    const float reflected =
+                        fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+#if defined(LBM_STREAMING_AB)
+                    lbmWriteDistCells(pc.distIdxB, LBM_OPP[i], ii, reflected, icells);
+#else
+                    if (pc.parity == 0u)
+                        lbmWriteDistCells(pc.distIdxA, i, ti, reflected, icells);
+                    else
+                        lbmWriteDistCells(pc.distIdxA, LBM_OPP[i], ii, reflected, icells);
+#endif
+#ifdef LBM_SOLID_FORCE
+                    if (tf == LBM_SOLID)
+                        solidForce += vec3(e) * (fs[i] + reflected);
+#endif
+                }
+            }
+        }
+#endif // LBM_BENCH_NO_WRITE
+#ifdef LBM_SOLID_FORCE
+        const uint base = lbmGlobalIndex(global) * 3u;
+        lbmBufWriteF32(pc.macroIdx, base + 0u, solidForce.x);
+        lbmBufWriteF32(pc.macroIdx, base + 1u, solidForce.y);
+        lbmBufWriteF32(pc.macroIdx, base + 2u, solidForce.z);
+#endif
+    }
+#else
+    for (int i = 0; i < LBM_Q; ++i) {
+#ifdef LBM_BENCH_NO_READ
+        f[i] = LBM_W[i];
+#else
+        f[i] = lbmGetPop(cell, i);
+#endif
+    }
+    float rho = lbmCollide(f, fs);
+    ivec3 global = lbmGlobalCoord(cell);
+#ifdef LBM_SPONGE
+    lbmSpongeDamp(global, f, fs);
+#endif
+
+    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    vec3 solidForce = vec3(0.0);
+
+#ifdef LBM_BENCH_NO_WRITE
+    if (fs[0] > 1e30) lbmWriteDist(pc.distIdxA, 0, ii, fs[0]);
+#else
+    for (int i = 0; i < LBM_Q; ++i) {
+        ivec3 targetRaw = global + LBM_E[i];
+        ivec3 targetGlobal = lbmWrapGlobal(targetRaw);
+        ivec3 target = targetGlobal - ivec3(pc.originX, pc.originY, pc.originZ);
+        uint ti = lbmInternalIndex(target);
+        uint tf = lbmFlag(ti);
+        if (tf == LBM_FLUID || tf == LBM_GHOST_ZOUHE_VEL || tf == LBM_GHOST_ZOUHE_DEN) {
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDist(pc.distIdxB, i, ti, fs[i]);
+#else
+            if (pc.parity == 0u) lbmWriteDist(pc.distIdxA, LBM_OPP[i], ii, fs[i]);
+            else lbmWriteDist(pc.distIdxA, i, ti, fs[i]);
+#endif
+        } else {
+            // 壁速度: ドメイン外 (非周期面) ならその面の速度 (角では x→y→z 優先)、
+            // それ以外 (固体・非活性) は一様な固体速度。Collider 有効時は
+            // ドメイン内の固体セルについて lbm_collider.comp が書いた
+            // セルごとの壁速度 v + omega x r (格子単位) を使う。
+            vec3 uw = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+#ifdef LBM_COLLIDERS
+            // 周期軸をまたぐ先も巻き戻したセル ti の値を読む。非周期面の
+            // ドメイン外は ghost なのでここに来ない。
+#ifndef LBM_BENCH_NO_WALLVEL
+            if (tf == LBM_SOLID) uw = lbmWallVel(ti);
+#endif
+#endif
+            for (int axis = 0; axis < LBM_DIM; ++axis) {
+                if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue;
+                int coord = (axis == 0) ? targetRaw.x : (axis == 1) ? targetRaw.y : targetRaw.z;
+                int extent = (axis == 0) ? globalN.x : (axis == 1) ? globalN.y : globalN.z;
+                if (coord < 0) { uw = pc.faceParam[axis * 2].xyz; break; }
+                if (coord >= extent) { uw = pc.faceParam[axis * 2 + 1].xyz; break; }
+            }
+            float eu = dot(vec3(LBM_E[i]), uw);
+            float reflected = fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDist(pc.distIdxB, LBM_OPP[i], ii, reflected);
+#else
+            if (pc.parity == 0u) lbmWriteDist(pc.distIdxA, i, ti, reflected);
+            else lbmWriteDist(pc.distIdxA, LBM_OPP[i], ii, reflected);
+#endif
+#ifdef LBM_SOLID_FORCE
+            // 運動量交換: 流体は e_i (fs_i + reflected) の運動量を失うので、
+            // 固体が受ける力はその反対符号ではなく +e_i (fs_i + reflected)
+            // (dt=1)。固体マスクへの反射のみ集計し、ドメイン壁面・非活性
+            // セルへの反射は含めない (円柱 drag/lift を壁面力と混ぜないため)。
+            if (tf == LBM_SOLID) solidForce += vec3(LBM_E[i]) * (fs[i] + reflected);
+#endif
+        }
+    }
+#endif // LBM_BENCH_NO_WRITE
+#ifdef LBM_SOLID_FORCE
+    uint base = lbmGlobalIndex(global) * 3u;
+    lbmBufWriteF32(pc.macroIdx, base + 0u, solidForce.x);
+    lbmBufWriteF32(pc.macroIdx, base + 1u, solidForce.y);
+    lbmBufWriteF32(pc.macroIdx, base + 2u, solidForce.z);
+#endif
+#endif // LBM_BENCH_WALL_LEAN
+}

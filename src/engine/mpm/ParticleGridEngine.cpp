@@ -191,19 +191,19 @@ void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescrip
   initForces();
 
   auto load = [&](ComputePipeline& k, const char* name) { k.init(device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv"); };
-  load(kZeroGrid_, "mpm_zero_grid.comp");
+  load(kZeroGrid_, "mpm/mpm_zero_grid.comp");
   if(sortParticles) {
-    load(kSortHist_, "mpm_sort_hist.comp");
-    load(kSortScan_, "mpm_sort_scan.comp");
-    load(kSortScatter_, "mpm_sort_scatter.comp");
+    load(kSortHist_, "mpm/mpm_sort_hist.comp");
+    load(kSortScan_, "mpm/mpm_sort_scan.comp");
+    load(kSortScatter_, "mpm/mpm_sort_scatter.comp");
     if(reorderPosIdx_ != 0) {
-      load(kReorderGather_, "mpm_reorder_gather.comp");
-      load(kReorderApply_, "mpm_reorder_apply.comp");
+      load(kReorderGather_, "mpm/mpm_reorder_gather.comp");
+      load(kReorderApply_, "mpm/mpm_reorder_apply.comp");
     }
   }
   if(activeGridBox) {
-    load(kBounds_, "mpm_bounds.comp");
-    load(kBoundsFinish_, "mpm_bounds_finish.comp");
+    load(kBounds_, "mpm/mpm_bounds.comp");
+    load(kBoundsFinish_, "mpm/mpm_bounds_finish.comp");
   }
 
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
@@ -377,8 +377,8 @@ void ParticleGridEngine::buildShaderPipelines_(const std::string& shaderDir) {
   for(auto& d : featureDefines(activeFeatures_)) extraForceDefines_.push_back(d);
   retirePipeline(kP2G_);
   retirePipeline(kG2P_);
-  kP2G_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_p2g.comp.spv", extraForceDefines_);
-  kG2P_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm_g2p.comp.spv", extraForceDefines_);
+  kP2G_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm/mpm_p2g.comp.spv", extraForceDefines_);
+  kG2P_.init(device_, attrBuf_.descriptorSetLayout, shaderDir + "/mpm/mpm_g2p.comp.spv", extraForceDefines_);
   forceShaderDirty_ = true;
   compileForceShaderIfDirty(); // grid_update (Force 込み)
 }

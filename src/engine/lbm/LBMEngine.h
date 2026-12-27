@@ -253,7 +253,7 @@ public:
 
 protected:
   ComputePipeline& forceTargetPipeline() override;
-  const char* forceShaderName() const override { return "lbm_step.comp"; }
+  const char* forceShaderName() const override { return "lbm/lbm_step.comp"; }
 
 private:
   struct Tile {

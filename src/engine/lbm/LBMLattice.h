@@ -3,7 +3,7 @@
 // ── LBM 格子モデル定義 (ホスト側) ───────────────────────────────────────────
 // 物理演算は全て Vulkan compute (shaders/lbm_*.comp) で行う。ここにあるのは
 // 格子テーブル (速度ベクトル・重み・cs^2) と設定 enum のみで、時間発展の
-// CPU 実装は持たない。GLSL 側テーブル (shaders/lbm_lattice.glsl) と同一内容を
+// CPU 実装は持たない。GLSL 側テーブル (shaders/lbm/lbm_lattice.glsl) と同一内容を
 // 保つこと (テスト "LBM lattice tables" が両者の一致をモーメントで検証する)。
 //
 // 格子一覧と出典:

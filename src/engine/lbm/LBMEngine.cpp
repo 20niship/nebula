@@ -487,46 +487,46 @@ void LBMEngine::createPipelines() {
   auto load = [&](ComputePipeline& k, const char* file, const ShaderDefines& defines) {
     k.init(device_, attrBuf_.descriptorSetLayout, shaderDir_ + "/" + file + ".spv", defines);
   };
-  load(set.step, "lbm_step.comp", stepDefines);
+  load(set.step, "lbm/lbm_step.comp", stepDefines);
   if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
     // Phase 1 追加切り分け: fast/slow を別 pipeline に分ける試作。
     ShaderDefines fastDefines = stepDefines;
     fastDefines.push_back({"LBM_BENCH_SPLIT_FAST", "1"});
-    load(set.stepFast, "lbm_step.comp", fastDefines);
+    load(set.stepFast, "lbm/lbm_step.comp", fastDefines);
     ShaderDefines slowDefines = stepDefines;
     slowDefines.push_back({"LBM_BENCH_SPLIT_SLOW", "1"});
-    load(set.stepSlow, "lbm_step.comp", slowDefines);
+    load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
   }
-  if(hasZouHe_) load(set.zouHe, "lbm_zouhe.comp", base);
-  load(set.macro, "lbm_macroscopic.comp", base);
-  load(set.init, "lbm_init.comp", base);
+  if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", base);
+  load(set.macro, "lbm/lbm_macroscopic.comp", base);
+  load(set.init, "lbm/lbm_init.comp", base);
   if(decomposed_) {
-    load(set.halo, "lbm_halo.comp", base);
+    load(set.halo, "lbm/lbm_halo.comp", base);
     if(config.streaming == lbm::Streaming::AA) {
       // AA 偶相後の pre-exchange (隣接タイル担当セルの opp スロットを
       // halo へ)。奇相後の post-exchange は通常版 (AB と同型) を使う。
       ShaderDefines preDefines = base;
       preDefines.push_back({"LBM_HALO_AA_PRE", "1"});
-      load(set.haloPre, "lbm_halo.comp", preDefines);
+      load(set.haloPre, "lbm/lbm_halo.comp", preDefines);
     }
   }
   if(!decomposed_) {
     ShaderDefines preDefines = base;
     preDefines.push_back({"LBM_PERIODIC_HALO_PRE", "1"});
-    load(set.periodicHaloPre, "lbm_periodic_halo.comp", preDefines);
+    load(set.periodicHaloPre, "lbm/lbm_periodic_halo.comp", preDefines);
     ShaderDefines postDefines = base;
     postDefines.push_back({"LBM_PERIODIC_HALO_POST", "1"});
-    load(set.periodicHaloPost, "lbm_periodic_halo.comp", postDefines);
+    load(set.periodicHaloPost, "lbm/lbm_periodic_halo.comp", postDefines);
   }
-  if(config.computeSolidForce) load(set.reduce, "lbm_reduce.comp", base);
+  if(config.computeSolidForce) load(set.reduce, "lbm/lbm_reduce.comp", base);
   if(collidersEnabled_) {
     // 既定は物体 AABB だけ dispatch する版 (Phase 1 実測で速度が戻り、
     // 結果は全領域版と一致)。全領域版はフォールバック用に併せて持つ
     // (AABB 版は箱 dispatch 前提のため、フォールバック時に使えない)。
-    load(set.collider, "lbm_collider.comp", base);
+    load(set.collider, "lbm/lbm_collider.comp", base);
     ShaderDefines aabbDefines = base;
     aabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
-    load(set.colliderAABB, "lbm_collider.comp", aabbDefines);
+    load(set.colliderAABB, "lbm/lbm_collider.comp", aabbDefines);
   }
 }
 
@@ -1146,7 +1146,7 @@ void LBMEngine::voxelizeTriangles(
                             &cleanup.pipelineLayout) != VK_SUCCESS)
     throw std::runtime_error("LBMEngine: voxelize pipeline layout failed");
   const std::vector<uint32_t> spirv =
-      ComputePipeline::compileShader("lbm_voxelize.comp", {});
+      ComputePipeline::compileShader("lbm/lbm_voxelize.comp", {});
   VkShaderModuleCreateInfo moduleInfo{};
   moduleInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
   moduleInfo.codeSize = spirv.size() * sizeof(uint32_t);
@@ -1826,7 +1826,7 @@ ComputePipeline& LBMEngine::emitPipeline(EmitterShape shape) {
     ShaderDefines defines = baseDefines();
     defines.push_back({"LBM_EMIT_SHAPE", std::to_string(idx)});
     set.emit[idx].init(device_, attrBuf_.descriptorSetLayout,
-                       shaderDir_ + "/lbm_emit.comp.spv", defines);
+                       shaderDir_ + "/lbm/lbm_emit.comp.spv", defines);
     set.emitLoaded[idx] = true;
   }
   return set.emit[idx];

@@ -171,7 +171,7 @@ TEST_CASE("solve_density - deterministic with fixed hash (Jacobi snapshot)") {
   ab.upload("sortedIdx", sorted.data(), N * 4, ctx.commandPool, ctx.computeQueue);
 
   ComputePipeline k;
-  k.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/solve_density.comp.spv", mortonDefinesT(glm::uvec3(G)));
+  k.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/solve_density.comp.spv", mortonDefinesT(glm::uvec3(G)));
   SimPC pc{};
   pc.predPIdx = predP; pc.predPNeighborIdx = snap; pc.invMassIdx = invMi; pc.typeFlagIdx = typeF;
   pc.cellCountIdx = cellCnt; pc.cellOffsetIdx = cellOff; pc.sortedIdxIdx = sortedI;
@@ -209,8 +209,8 @@ TEST_CASE("sb_particle_collision - deterministic (Jacobi snapshot)") {
   ab.upload("predP0", pos.data(), N * sizeof(glm::vec4), ctx.commandPool, ctx.computeQueue);
   ab.upload("invMass", invM.data(), N * sizeof(glm::vec4), ctx.commandPool, ctx.computeQueue);
   ComputePipeline kTile, kCol;
-  kTile.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/sb_tile_bounds.comp.spv");
-  kCol.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/sb_particle_collision.comp.spv");
+  kTile.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/softbody/sb_tile_bounds.comp.spv");
+  kCol.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/softbody/sb_particle_collision.comp.spv");
   SimPC pc{};
   pc.predPIdx = predP; pc.predPNeighborIdx = snap; pc.invMassIdx = invMi; pc.particleCount = N;
   pc.foamPosIdx = tileBox; pc.particleCollisionRadius = 0.25f;
@@ -257,11 +257,11 @@ TEST_CASE("hash pipeline (string_2d sequence) - sortedIdx is a permutation") {
   ab.upload("sortedIdx", sentinel.data(), N * 4, ctx.commandPool, ctx.computeQueue);
   ComputePipeline kCount, kScanL, kScanG, kAdd, kSort;
   auto defs = mortonDefinesT(glm::uvec3(G));
-  kCount.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/hash_count.comp.spv", defs);
-  kScanL.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/hash_scan_local.comp.spv");
-  kScanG.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/hash_scan_global.comp.spv");
-  kAdd.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/hash_add_base.comp.spv");
-  kSort.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/hash_sort.comp.spv", defs);
+  kCount.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_count.comp.spv", defs);
+  kScanL.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_scan_local.comp.spv");
+  kScanG.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_scan_global.comp.spv");
+  kAdd.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_add_base.comp.spv");
+  kSort.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_sort.comp.spv", defs);
   SimPC pc{};
   pc.predPIdx = predP; pc.typeFlagIdx = typeF; pc.cellCountIdx = cellCnt;
   pc.cellOffsetIdx = cellOff; pc.sortedIdxIdx = sortedI; pc.particleCount = N; pc.hashCells = CELLS;

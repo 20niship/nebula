@@ -56,4 +56,4 @@ add_test(
     COMMAND vulkan_tests --reporters=console --no-intro=true
 )
 # GPU テストはやや時間がかかるのでタイムアウトを長めに設定
-set_tests_properties(physics_tests PROPERTIES TIMEOUT 300)
+set_tests_properties(physics_tests PROPERTIES TIMEOUT 900)

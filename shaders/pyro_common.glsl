@@ -36,6 +36,7 @@ layout(push_constant) uniform PC {
     uint  rotResPacked;    // 180 節点数 (x | y<<10 | z<<20)
     float rotCell;         // 184 節点間隔
     float rotMinX, rotMinY, rotMinZ;                                  // 188 ローカル SDF 原点
+    uint  solidMaskIdx;                                               // 200 圧力 GS 用 solid マスク (bit0=自セル, bit1..6=+x,-x,+y,-y,+z,-z の固体)
 } pc;
 
 // ── Buffer read/write マクロ (MoltenVK: buffers[] は main() でのみ展開) ────

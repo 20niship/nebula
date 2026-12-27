@@ -6,7 +6,8 @@
 // MacCormack 補正。A = 移流前、B = セミラグランジュ結果 (pyro_advect.comp)、C = 出力。
 // C = B + (A - backward(B)) / 2 を、逆追跡点を囲む A の 8 点の min/max に制限する (はみ出したら B)。
 // COLLIDER: 参照する点が固体にかかるセルは補正しない (固体内の値が誤差に混ざり、壁面で速度が増え続けるため)。
-layout(local_size_x = 256) in;
+// dispatch: 3D (ceil(nx/32), ceil(ny/2), ceil(nz/4))。セル座標の除算・剰余を避ける。
+layout(local_size_x = 32, local_size_y = 2, local_size_z = 4) in;
 
 layout(push_constant) uniform PC {
     uint velA, velB, velC, densA;
@@ -25,10 +26,13 @@ Tri tri(vec3 g) {
     ivec3 i0 = ivec3(floor(g));
     t.f = g - vec3(i0);
     ivec3 a = clamp(i0, ivec3(0), hi), b = clamp(i0 + 1, ivec3(0), hi);
-    for (int k = 0; k < 8; k++) {
-        ivec3 c = ivec3((k & 1) != 0 ? b.x : a.x, (k & 2) != 0 ? b.y : a.y, (k & 4) != 0 ? b.z : a.z);
-        t.i[k] = CELL(c, pc.res.xyz);
-    }
+    uint xa = uint(a.x), xb = uint(b.x);
+    uint ya = pc.res.x * uint(a.y), yb = pc.res.x * uint(b.y);
+    uint za = pc.res.x * pc.res.y * uint(a.z), zb = pc.res.x * pc.res.y * uint(b.z);
+    t.i[0] = xa + ya + za; t.i[1] = xb + ya + za;
+    t.i[2] = xa + yb + za; t.i[3] = xb + yb + za;
+    t.i[4] = xa + ya + zb; t.i[5] = xb + ya + zb;
+    t.i[6] = xa + yb + zb; t.i[7] = xb + yb + zb;
     return t;
 }
 
@@ -37,10 +41,10 @@ float lerp8(float v[8], vec3 f) {
 }
 
 void main() {
-    uint id = gl_GlobalInvocationID.x;
-    if (id >= pc.cells) return;
-    uint x = id % pc.res.x, t = id / pc.res.x;
-    vec3 gi = vec3(x, t % pc.res.y, t / pc.res.y);
+    ivec3 ijk = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(ijk, ivec3(pc.res.xyz)))) return;
+    uint id = CELL(ijk, pc.res.xyz);
+    vec3 gi = vec3(ijk);
     float s = pc.dt / pc.cellSize; // 速度 → 格子単位の変位
 
     vec3 v0 = readVec4(pc.velA, id).xyz;

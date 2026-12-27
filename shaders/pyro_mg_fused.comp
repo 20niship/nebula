@@ -1,0 +1,148 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro_pass_common.glsl"
+
+// マルチグリッドの粗いレベル群 (あるレベルから最粗まで) を 1 workgroup でまとめて処理する。
+// 粗いレベルはセル数が少なく、レベルごとの dispatch (平滑化 1 sweep = 色ごとに 1 dispatch、
+// 最粗は mgCoarse sweep) では kernel 起動と barrier の固定費が実仕事を上回るため、
+// p / rhs / solid を shared memory に置き、workgroupBarrier で同期して全段を 1 dispatch で行う。
+// 演算は pyro_mg.comp の mode 2 (平滑化) / 3 (制限) / 4 (補間) と同一の式・加算順序で、
+// Red-Black の同色セルは互いに隣接しないので処理順序によらず結果は変わらない。
+// 入口: 最上位レベルの rhs は呼び出し側の制限 (mode 1/3) が書いたものを読む (p は 0 から)。
+// 出口: 最上位レベルの p だけを書き戻す (中間レベルの p/rhs は次サイクルの制限が上書きする)。
+// #define: COLLIDER (solid を読む)
+
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint mgP, mgRhs, mgSolid, openMask;
+    uint nLevels, mgSmooth, mgCoarse, pad;
+    uvec4 res[4]; // xyz: レベルの解像度, w: mgP/mgRhs/mgSolid 内のオフセット
+    vec4 openK;   // レベルごとの開境界係数
+} pc;
+
+const ivec3 NB[6] = ivec3[6](ivec3(-1,0,0), ivec3(1,0,0), ivec3(0,-1,0), ivec3(0,1,0), ivec3(0,0,-1), ivec3(0,0,1));
+const int MAX_CELLS = 1984; // p+rhs+solid で Vulkan の最小保証 16KB 以内。呼び出し側が総セル数 <= MAX_CELLS を保証する
+shared float sP[MAX_CELLS];
+shared float sRhs[MAX_CELLS];
+shared uint sSolid[MAX_CELLS / 32];
+
+uint levelBase(int l) { // shared 内の開始添字
+    uint b = 0;
+    for (int i = 0; i < l; i++) b += pc.res[i].x * pc.res[i].y * pc.res[i].z;
+    return b;
+}
+uint levelCells(int l) { return pc.res[l].x * pc.res[l].y * pc.res[l].z; }
+bool solidAt(uint sharedIdx) { return (sSolid[sharedIdx >> 5] & (1u << (sharedIdx & 31u))) != 0u; }
+ivec3 coordOf(uint idx, uvec3 r) { uint t = idx / r.x; return ivec3(int(idx % r.x), int(t % r.y), int(t / r.y)); }
+
+// pyro_mg.comp の stencil() と同一 (diag と sum の加算順序を含む)
+void stencil(int l, ivec3 c, out float diag, out float sum) {
+    uvec3 r = pc.res[l].xyz;
+    uint base = levelBase(l);
+    diag = 0.0; sum = 0.0;
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + NB[k];
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, ivec3(r)))) {
+            if ((pc.openMask & (1u << k)) != 0u) diag += pc.openK[l];
+        } else {
+            uint id = base + CELL(n, r);
+            if (!solidAt(id)) { diag += 1.0; sum += sP[id]; }
+        }
+    }
+}
+
+// mode 2: Red-Black Gauss-Seidel 平滑化
+void smoothLevel(int l, uint sweeps) {
+    uvec3 r = pc.res[l].xyz;
+    uint base = levelBase(l), cells = levelCells(l);
+    for (uint s = 0; s < sweeps; s++)
+        for (uint color = 0; color < 2; color++) {
+            for (uint idx = gl_LocalInvocationID.x; idx < cells; idx += 256u) {
+                ivec3 c = coordOf(idx, r);
+                if (((c.x ^ c.y ^ c.z) & 1) != int(color)) continue;
+                uint id = base + idx;
+                if (solidAt(id)) { sP[id] = 0.0; continue; }
+                float diag, sum;
+                stencil(l, c, diag, sum);
+                sP[id] = diag > 0.0 ? (sRhs[id] + sum) / diag : 0.0;
+            }
+            barrier();
+        }
+}
+
+// mode 3: 制限 (l -> l+1)。残差を集めて粗い rhs にし、粗い p は 0 にする
+void restrictLevel(int l) {
+    uvec3 rf = pc.res[l].xyz, rc = pc.res[l + 1].xyz;
+    uint baseF = levelBase(l), baseC = levelBase(l + 1), cellsC = levelCells(l + 1);
+    for (uint idx = gl_LocalInvocationID.x; idx < cellsC; idx += 256u) {
+        ivec3 c = coordOf(idx, rc);
+        float acc = 0.0;
+        int cnt = 0;
+        for (int k = 0; k < 8; k++) {
+            ivec3 n = c * 2 + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            if (any(greaterThanEqual(n, ivec3(rf)))) continue;
+            cnt++;
+            uint id = baseF + CELL(n, rf);
+            if (solidAt(id)) continue;
+            float diag, sum;
+            stencil(l, n, diag, sum);
+            acc += sRhs[id] - (diag * sP[id] - sum);
+        }
+        sRhs[baseC + idx] = cnt > 0 ? 4.0 * acc / float(cnt) : 0.0;
+        sP[baseC + idx] = 0.0;
+    }
+    barrier();
+}
+
+// mode 4: 補間 (l+1 -> l)。粗い補正を三線形補間して足す
+void prolongLevel(int l) {
+    uvec3 rf = pc.res[l].xyz, rc = pc.res[l + 1].xyz;
+    uint baseF = levelBase(l), baseC = levelBase(l + 1), cellsF = levelCells(l);
+    for (uint idx = gl_LocalInvocationID.x; idx < cellsF; idx += 256u) {
+        ivec3 c = coordOf(idx, rf);
+        uint id = baseF + idx;
+        if (solidAt(id)) continue;
+        vec3 g = (vec3(c) + 0.5) * 0.5 - 0.5;
+        ivec3 i0 = ivec3(floor(g));
+        vec3 f = g - vec3(i0);
+        float acc = 0.0;
+        for (int k = 0; k < 8; k++) {
+            ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            ivec3 n = clamp(i0 + o, ivec3(0), ivec3(rc) - 1);
+            vec3 w = mix(vec3(1.0) - f, f, vec3(o));
+            acc += w.x * w.y * w.z * sP[baseC + CELL(n, rc)];
+        }
+        sP[id] = sP[id] + acc;
+    }
+    barrier();
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    int nl = int(pc.nLevels);
+    uint total = levelBase(nl);
+    for (uint i = tid; i < uint(MAX_CELLS / 32); i += 256u) sSolid[i] = 0u;
+    barrier(); // atomicOr より前にゼロ初期化を確定させる
+    // 入口レベルの rhs と、全レベルの solid を読み込む
+    for (uint idx = tid; idx < levelCells(0); idx += 256u) {
+        sRhs[idx] = readFloat(pc.mgRhs, pc.res[0].w + idx);
+        sP[idx] = 0.0;
+    }
+#ifdef COLLIDER
+    for (int l = 0; l < nl; l++) {
+        uint base = levelBase(l);
+        for (uint idx = tid; idx < levelCells(l); idx += 256u)
+            if (buffers[pc.mgSolid].data[pc.res[l].w + idx] != 0u) atomicOr(sSolid[(base + idx) >> 5], 1u << ((base + idx) & 31u));
+    }
+#endif
+    barrier();
+
+    for (int l = 0; l + 1 < nl; l++) { smoothLevel(l, pc.mgSmooth); restrictLevel(l); }
+    smoothLevel(nl - 1, pc.mgCoarse);
+    for (int l = nl - 2; l >= 0; l--) { prolongLevel(l); smoothLevel(l, pc.mgSmooth); }
+
+    for (uint idx = tid; idx < levelCells(0); idx += 256u)
+        writeFloat(pc.mgP, pc.res[0].w + idx, sP[idx]);
+}

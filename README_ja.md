@@ -279,8 +279,7 @@ XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPU�
 Taylor-Green 減衰、lid-driven cavity vs Ghia et al. 1982、AA vs AB、
 sparse vs dense、decomposition vs 単一、FP16 native/packed vs FP32、
 Zou-He + 固体力、高 Re LES 安定性) は `vulkan_tests` で実行し、
-`lbm_validate` が数値レポート、`lbm_bench` が Vulkan MLUPS を出す。
-実 GPU の MLUPS は未計測 (開発環境は lavapipe のみ)。詳細は `docs/LBM.md`。
+`lbm_*` の example は MLUPS を表示する。詳細は `docs/LBM.md`。
 
 ### 共通基盤: 空間ハッシュグリッド
 

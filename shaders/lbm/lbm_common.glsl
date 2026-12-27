@@ -32,7 +32,7 @@
 //               WALL_LEAN (壁・固体ケース対策の試作。slow path を
 //               オフセット添字化し、「壁面のみ slow」印 0x40 のセルでは
 //               近傍 flag 読みを省く。結果は base と一致する想定で、
-//               既定化は実 GPU 計測待ち。docs/LBM_phase1_bench_ja.md §9)
+//               既定化は実 GPU 計測待ち)
 //   分割      : LBM_SPLIT_BUFFERS + LBM_CHUNK_BYTES_LOG2 (チャンクバイト数の
 //               log2、最大 30 = 1 GiB)。論理バッファが単一 SSBO 上限
 //               (config.maxBufferBytes、自動時は約 4 GiB) を超える場合だけ

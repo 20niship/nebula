@@ -312,10 +312,6 @@ add_pyro_example(lbm_cavity2d   examples/lbm_cavity2d.cpp)
 add_pyro_example(lbm_cylinder2d examples/lbm_cylinder2d.cpp)
 add_pyro_example(lbm_cavity3d   examples/lbm_cavity3d.cpp)
 add_pyro_example(lbm_moving_body examples/lbm_moving_body.cpp)
-# LBM ベンチ / 検証レポート生成 (Vulkan headless 駆動のため pyro 方式)
-add_pyro_example(lbm_bench benchmarks/lbm_bench.cpp)
-add_pyro_example(lbm_phase1_bench benchmarks/lbm_phase1_bench.cpp) # Phase 1 切り分けベンチ
-add_pyro_example(lbm_validate benchmarks/lbm_validate.cpp)
 add_pyro_example(pyro_cow_blast   examples/pyro_cow_blast.cpp)
 add_pyro_example(pyro_explosion   examples/pyro_explosion.cpp)
 

@@ -5,6 +5,7 @@
 #include "engine/lbm/LBMOutput.h"
 #include "helpers/HeadlessCtx.h"
 
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -95,12 +96,15 @@ inline RunResult run(const LBMConfig& cfg, const std::vector<uint8_t>& solidMask
   LBMStatsCsvWriter csv(outPrefix + ".csv");
   RunResult result;
   result.fp16Native = engine.fp16Native();
-  int done = 0;
+  int done          = 0;
+  double stepSeconds = 0.0; // step の実行時間 (統計の読み戻しと出力は含めない)
   while(done < steps) {
     const int chunk = std::min(statsEvery > 0 ? statsEvery : steps, steps - done);
     VkCommandBuffer cmd = ctx.beginCmd();
     engine.step(cmd, chunk);
+    const auto t0 = std::chrono::steady_clock::now();
     ctx.submitCmd(cmd);
+    stepSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     done += chunk;
     result.finalStats = engine.computeStats();
     if(cfg.computeSolidForce) result.solidForce = engine.solidForce();
@@ -112,6 +116,7 @@ inline RunResult run(const LBMConfig& cfg, const std::vector<uint8_t>& solidMask
                 result.finalStats.kineticEnergy, result.finalStats.finite ? 1 : 0);
     if(!result.finalStats.finite) throw std::runtime_error("simulation diverged (non-finite)");
   }
+  if(stepSeconds > 0.0) std::printf("performance: %.1f MLUPS\n", static_cast<double>(engine.cells()) * done / stepSeconds / 1e6);
   engine.writeVTI(outPrefix + ".vti");
   result.memory = engine.memoryReport();
   std::printf("wrote %s.vti / %s.csv\n", outPrefix.c_str(), outPrefix.c_str());

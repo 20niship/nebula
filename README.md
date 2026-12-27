@@ -285,9 +285,8 @@ Validation (all-lattice equilibrium moments / mass conservation / smoke,
 Poiseuille/Couette analytic profiles, Taylor-Green decay, lid-driven cavity
 vs Ghia et al. 1982, AA vs AB, sparse vs dense, decomposition vs single,
 FP16 native/packed vs FP32, Zou-He + solid force, high-Re LES stability)
-runs in `vulkan_tests`; `lbm_validate` generates the numeric report and
-`lbm_bench` measures Vulkan MLUPS. Real-GPU MLUPS is not yet measured
-(development environment is lavapipe only). See `docs/LBM.md`.
+runs in `vulkan_tests`; the `lbm_*` examples print their MLUPS.
+See `docs/LBM.md`.
 
 ### Shared infrastructure: the spatial hash grid
 

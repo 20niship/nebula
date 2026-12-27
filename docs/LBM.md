@@ -18,7 +18,6 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 | シェーダー | `shaders/lbm/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 |
 | examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
 | テスト | `tests/test_lbm.cpp` (`vulkan_tests` 内、doctest) | 解析解・文献値・自己一致 |
-| ベンチ/検証 | `benchmarks/lbm_bench.cpp` / `lbm_validate.cpp` | Vulkan MLUPS CSV / 検証レポート Markdown |
 | 可視化 | `tools/lbm_view.py` | PyVista で `.vti` を描画 |
 
 バッファは `AttributeBuffer` の bindless descriptor に登録し、dispatch は
@@ -348,7 +347,7 @@ pocl (CPU OpenCL、AMD EPYC 9D25、4 compute units) で FluidX3D v3.9 の
 BENCHMARK setup を 64^3・nu=0.1 (tau=0.8)・300 step に変更して実測した
 (コードは取り込んでいない。clone 側の setup 編集のみ)。
 本実装は lavapipe (CPU ソフトウェア Vulkan) で同格子・同 tau・周期境界・
-BGK、`lbm_bench --quick --only D3Q19,D2Q9 --reps 3 --steps 20` 中央値。
+BGK、20 step × 3 回の中央値 (計測に使った専用ベンチは削除済み)。
 どちらも CPU 実行で実 GPU 性能ではなく、VM 競合下 (load average 2〜10)
 のため絶対値は参考値。mesa-opencl-icd (rusticl/llvmpipe) でも試したが
 FluidX3D が起動直後に segfault し計測できなかった。
@@ -470,10 +469,7 @@ uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
   AA 分解 vs 単一 (周期・壁・固体・Zou-He・Collider・Emitter・多速度・
   FP16 native/packed・分割バッファ・wall_lean)、ホスト chunk
   ストリーミングの結果不変 (4 KiB chunk 強制)。
-- `lbm_validate --out lbm_validation.md`: 検証数値レポート生成。
-- `lbm_bench --out lbm_benchmark.csv [--quick]`: 代表格子
-  (D2Q9/D3Q15/D3Q19/D3Q27) × AA/AB × FP32/FP16 の Vulkan MLUPS 計測
-  (中央値) と全格子 bytes/cell 表。lavapipe の数値は実 GPU 性能ではない。
+- `examples/lbm_*.cpp`: 実行時間から MLUPS を表示する。
 
 ## 未実装・未検証
 

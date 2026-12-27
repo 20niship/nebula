@@ -226,17 +226,43 @@ struct LBMRenderParams {
   // 固体セル (macro の rho=0) の描画色と背景色 (線形 RGB 0..1)
   std::array<double, 3> solidColor{0.55, 0.55, 0.58};
   std::array<double, 3> background{0.05, 0.07, 0.10};
+  // 固体を描くか。shader define (LBM_RENDER_DRAW_SOLIDS) の variant
+  // 切替で、false の variant は固体判定の読み自体を持たない。
   bool drawSolids = true;
+};
+
+// renderImage() 1 回分の内訳 [ms]。初回だけかかる pipeline 生成
+// (shaderc 実行時コンパイル + vkCreateComputePipelines。QIso は
+// Q プリパス用と合わせて 2 本) とバッファ確保を、毎回かかる
+// macro 再計算・描画 dispatch・readback から分けて数える。
+// 2 回目以降は pipelineMs / bufferMs がほぼ 0 になる。
+struct LBMRenderTiming {
+  double pipelineMs = 0.0; // pipeline 生成 (生成済みなら 0)
+  double bufferMs   = 0.0; // 画像 / Q 場 / macro / staging バッファ確保
+  double macroMs    = 0.0; // 巨視量再計算 dispatch + 同期 (ホスト壁時計)
+  double dispatchMs = 0.0; // 描画 dispatch (QIso は Q プリパス含む) +
+                           // 画像コピー + 同期 (ホスト壁時計、1 submit)
+  double readbackMs = 0.0; // staging からホスト配列へのコピー
+  double totalMs    = 0.0; // renderImage() 全体
+  // GPU タイムスタンプによる内訳 (LBMEngine::gpuTimestampPeriodNs を
+  // 設定したときだけ有効、未設定・取得失敗時は -1)。
+  double gpuQFieldMs = -1.0; // Q プリパス (Volume では -1)
+  double gpuMarchMs  = -1.0; // レイマーチング dispatch
+  bool pipelineCreated = false; // この呼び出しで pipeline を生成したか
+  bool bufferAllocated = false; // この呼び出しでバッファを確保したか
 };
 
 struct LBMRenderResult {
   int width  = 0;
   int height = 0;
   std::vector<uint8_t> rgba; // width*height*4、行優先 (上行が先)
-  // 描画 dispatch (QIso は Q 場プリパス含む) + 画像 readback の壁時計
-  // 時間 [ms] (macro 再計算は含まない。同期実行のため submit・完了待ち・
-  // 転送を含む実測値)
+  // 定常コストの目安: 描画 dispatch (QIso は Q 場プリパス含む) +
+  // 画像 readback の壁時計時間 [ms] (= timing.dispatchMs +
+  // timing.readbackMs)。初回だけの pipeline 生成・バッファ確保と
+  // macro 再計算は含まない (内訳は timing)。同期実行のため submit・
+  // 完了待ち・転送を含む実測値。
   double renderMs = 0.0;
+  LBMRenderTiming timing;
   size_t imageBytes = 0; // GPU 画像バッファ確保量 [bytes] (4 B/pixel)
   size_t qFieldBytes = 0; // Q 場バッファ確保量 [bytes] (QIso のみ 4 B/cell)
 };

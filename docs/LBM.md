@@ -291,6 +291,9 @@ FP16 格納は偏差形 `f_i - w_i` を half で格納し演算は FP32。
 atomic 半ワード更新するフォールバックになる (奇数 Q では確保量が理論値より
 増える。例: D3Q19 packed は分布関数 40 B/cell)。halo 層・macro・brick
 リスト・力集計等の固定費は `memoryReport()` が実確保量として別掲する。
+slow_list が有効な構成 (既定は AA + FP16、Collider / sparse /
+decomposition 時は無効) では slow セルリストの確保容量 4 B/cell が
+auxiliary に加わる (理論値の表は分布関数+flags のみ)。
 
 ### ホストメモリ (Phase 2 項目3)
 
@@ -448,9 +451,27 @@ CPU 実行同士では FluidX3D (pocl) が本実装 (lavapipe) の約 1.3〜2.1 
   周期巻き戻し補正で求め、「壁面のみ slow」印 (0x40) のセルでは
   近傍 flag 読みを省く。実 GPU 実測 (RTX 3060、256^3) で cavity
   AA_FP16 1442→1977、AB_FP16 2489→3607 MLUPS 等の改善により
-  既定化した。残存低下の切り分け variant (wall_branchless /
-  slow_list / force_packed_fp16 等) と判定基準は
-  `src/engine/lbm/LBMEngine.h` の `benchDefines` の説明を参照。
+  既定化した。残存低下の切り分け variant (force_packed_fp16 等) と
+  判定基準は `src/engine/lbm/LBMEngine.h` の `benchDefines` の説明を
+  参照 (分岐なし書き込み variant は実 GPU で効果が無く削除済み)。
+- slow_list (AA + FP16 のみ既定): fast セルは全領域 dispatch
+  (slow path がコンパイル時に消えたカーネル)、slow セルはホストが
+  静的 flags から構築したセルリスト分だけ別 dispatch する。実 GPU
+  実測 (RTX 3060、256^3、ユーザー計測) で cavity AA_FP16 +69% /
+  zouhe AA_FP16 +34% だが AB では -7〜8% のため、既定有効は
+  AA + FP16 に限定し、他構成の define 集合・結果・速度は不変。
+  Collider (flags が毎ステップ再構築されリストが陳腐化する)・
+  sparse (brick リスト dispatch と担当セル集合が二重になる)・
+  domain decomposition (タイルごとのリスト・halo 担当が未実装) 時は
+  従来の単一 dispatch にフォールバックする。init 後に Collider を
+  有効化した場合もフォールバックし、clearColliders() 後も戻らない。
+  リストバッファは全セル分 4 B/cell を上限に確保し (実使用は slow
+  比率分。256^3・slow 2.3% で約 1.5 MB)、`memoryReport()` の
+  auxiliary に計上する。分布関数+flags の理論値 (D3Q19 AA FP16 で
+  39 B/cell) は不変だが、実確保量はこの分だけ増える。切り分けは
+  `LBM_BENCH_NO_SLOW_LIST` (従来経路) / `LBM_BENCH_SLOW_LIST`
+  (他構成でも強制。フォールバック条件との併用は理由付きエラー)。
+  有効状態は `slowListActive()`、slow セル数は `slowCellCount()`。
 - 人口配列を `float[39]` 固定から `float[LBM_Q]` にし、レジスタ圧を削減。
 - 周期 wrap の剰余演算を条件付き加減算に置換。
 - 体積力がゼロのとき Guo ソース項の計算を省略 (一様分岐)。
@@ -528,9 +549,11 @@ uv run examples/lbm_view.py cavity2d.vti --scalar vorticity
 ## GPU レンダリング (Phase 3、既定 off)
 
 場全体を readback せず、巨視量バッファ (macro、vec4/cell) を compute
-shader (`shaders/lbm_render.comp`) でレイマーチングして画像バッファ
-(RGBA8、4 B/pixel) へ描き、画像だけを読み戻す。方式は define 切替で、
-実行時分岐は持たない。呼ばない限り pipeline・画像バッファとも確保されず、
+shader (`shaders/lbm/lbm_render.comp`) でレイマーチングして画像バッファ
+(RGBA8、4 B/pixel) へ描き、画像だけを読み戻す。方式と固体描画の有無
+(`params.drawSolids` → `LBM_RENDER_DRAW_SOLIDS`) は define 切替で、
+実行時分岐は持たない (drawSolids=false の variant は固体判定の読み
+自体を持たない)。呼ばない限り pipeline・画像バッファとも確保されず、
 既定構成の結果・速度は変わらない。`.vti` + PyVista 経路は従来どおり残る。
 
 | 方式 | define | 内容 |
@@ -555,8 +578,13 @@ params.qThreshold = 2e-5;
 params.referenceVelocity = {0.06, 0, 0};
 params.speedMax = 0.08;
 auto result = engine.writeRenderPNG("qiso.png", params);
-// result.renderMs: 描画 dispatch + 画像 readback の壁時計 [ms]
-// (macro 再計算は含まない)。result.rgba でも受け取れる (renderImage)
+// result.renderMs: 定常コスト (描画 dispatch + 画像 readback) の
+// 壁時計 [ms]。初回だけの pipeline 生成・バッファ確保と macro
+// 再計算は含まず、内訳は result.timing (pipelineMs / bufferMs /
+// macroMs / dispatchMs / readbackMs、GPU タイムスタンプ設定時は
+// gpuQFieldMs / gpuMarchMs) に入る。result.rgba でも受け取れる
+// (renderImage)。初回の生成を先に済ませる場合は
+// engine.prepareRenderPipelines(params.mode, params.drawSolids)
 ```
 
 カメラは右手系 Z-up・格子座標で、`azimuthDeg` (+x から +y へ)・
@@ -566,28 +594,48 @@ auto result = engine.writeRenderPNG("qiso.png", params);
 ```sh
 ./build/lbm_render --steps 1200 --out lbm_render   # 球まわり流れ、両方式 PNG
 ./build/lbm_render --mode qiso --q-threshold 1e-5 --width 960 --height 600
+# 各方式を --repeat 回 (既定 3) 描画し、初回 (pipeline 生成・確保込み) と
+# 2 回目以降 (定常) の内訳を表示する。--prepare で生成を事前に済ませ、
+# --no-solids で drawSolids=false variant を使う
 ```
 
 追加メモリ (理論): macro バッファ 16 B/cell (出力時に既存経路でも確保
-される分。レンダリング固有ではない) + 画像 4 B/pixel
-(= `4*width*height/cells` B/cell。例: 640x400・96x48x48 セルで
-0.046 B/cell) + QIso のみ Q 場 4 B/cell。分布関数・flags の確保量は
+される分。レンダリング固有ではない) + 画像 4 B/pixel + readback 用
+staging 4 B/pixel (再利用。描画と同じ submit で画像からコピーする)
+(= `8*width*height/cells` B/cell。例: 640x400・96x48x48 セルで
+0.093 B/cell) + QIso のみ Q 場 4 B/cell。分布関数・flags の確保量は
 変わらない。
 
 描画時間 metric (640x400、96x48x48 セル球まわり流れ、stepSize=0.5、
-`lbm_render` 既定。描画 dispatch + 画像 readback の壁時計で macro 再計算は
-含まない):
+`lbm_render` 既定):
 
-| 方式 | lavapipe 実測 | 理論推定 (実 GPU、未検証) |
-|---|---:|---|
-| Volume | 3021 ms | 約 4-15 ms |
-| QIso (Q プリパス含む) | 4093 ms | 約 5-20 ms |
+初回呼び出しは pipeline 生成 (shaderc 実行時コンパイル +
+vkCreateComputePipelines。QIso は Q プリパス用と合わせて 2 本) と
+バッファ確保、初回 dispatch のドライバ JIT を含むため、2 回目以降
+(定常) より大きく遅くなりうる。RTX 3060 実測 (ユーザー提供) では
+初回 Volume 44 ms / QIso 475 ms で、後述の定常推定 (数 ms) との差は
+ほぼ初回コストとみられる (内訳は `result.timing` と example の
+--repeat 表示で分離できる。生成を描画前に済ませたい場合は
+`prepareRenderPipelines()`)。
 
-lavapipe 実測は共有 CPU quota 下の値で実 GPU 性能ではない。理論推定の
-前提: 画素 256k x 平均約 150 マーチステップ x trilinear 8 ワード読み
-= 約 3.1 億ワード読み (約 1.2 GB、キャッシュ再利用を無視した上限)。
-帯域 300 GB/s なら約 4 ms で、実際はキャッシュヒットと早期打ち切りで
-読み量は減る一方、dispatch・readback 固定費が乗る。実 GPU では未検証。
+| 方式 | lavapipe 実測 (定常、dispatch+readback) | 理論推定 (実 GPU 定常、未検証) |
+|---|---:|---:|
+| Volume | 約 1.6 s | 約 2-6 ms |
+| QIso (Q プリパス含む) | 約 1.2-1.7 s | 約 1-5 ms |
+
+lavapipe 実測は共有 CPU quota 下 (並行タスクあり) の相対値で実 GPU
+性能ではない。理論推定の前提 (既定カメラで数え上げ): ドメイン箱に
+当たる画素は 74,485 / 256,000 (29%)、弦長平均 37.5 セル、早期
+打ち切りなしのマーチステップ総数は上限 5.70M (全画素平均 22.3)。
+QIso の 1 ステップ読みは Q trilinear 8 ワード + 固体判定 1 ワード
+= 9 ワード (36 B) で総読み上限は約 0.21 GB、帯域 360 GB/s
+(RTX 3060) でも 0.6 ms 程度 (Q 場 0.88 MB + macro 3.5 MB は
+L2 に概ね収まる)。Q プリパスは 221k セル × 19 ワード読み
++ 0.88 MB 書きで帯域換算 0.1 ms 未満。残りは dispatch・同期・
+readback (画像 1.024 MB) の固定費と、レイ長・早期終了の
+divergence による効率低下で、定常は数 ms 級と推定する。
+実 GPU の定常値・初回内訳は未検証 (example の --repeat 表示で
+再測できる)。
 
 ## 検証・ベンチ
 

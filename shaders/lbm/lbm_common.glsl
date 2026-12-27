@@ -25,15 +25,20 @@
 //               NO_WRITE / SELF_WRITE / NO_FP16_CONVERT、LBM_WORKGROUP
 //               追加切り分け: FLAGS_READ_ALL_FAST (flags は読むが全セル
 //               fast) / FLAGS_CONST_SLOW_KEPT (flags 定数だが slow path
-//               保持) / SPLIT_PIPELINE (fast/slow を別 dispatch。エンジン
-//               が SPLIT_FAST / SPLIT_SLOW を付けた 2 カーネルを生成) /
+//               保持) / SPLIT_PIPELINE (fast/slow を別 dispatch) /
 //               COLLIDER_FULL (Collider pass を全領域 dispatch に戻す。
 //               既定は物体 AABB だけ dispatch) / NO_PERIODIC_FAST
 //               (周期端セルを fast path に入れない従来動作) /
 //               NO_WALL_LEAN (既定の lean slow path を止める) /
-//               WALL_BRANCHLESS (lean の書き込みを分岐なし化する試作) /
-//               SLOW_LIST (slow セルだけ別 dispatch する試作) /
-//               FORCE_PACKED_FP16 (packed FP16 経路を強制)
+//               FORCE_PACKED_FP16 (packed FP16 経路を強制)。
+//               slow_list の on/off (SLOW_LIST / NO_SLOW_LIST) は
+//               ホスト側 dispatch 制御のみでシェーダーには渡らない
+//   slow_list : LBM_STEP_FAST_ONLY / LBM_STEP_SLOW_ONLY (fast/slow 別
+//               カーネル) + LBM_SLOW_LIST_KERNEL (slow 側が aux の
+//               セルリストを引く)。AA + FP16 のみ既定有効で、
+//               Collider / sparse / decomposition 時はホストが
+//               付けず従来の単一 dispatch に戻る (実 GPU 実測で
+//               AB は -7〜8% のため AA + FP16 に限定。docs/LBM.md)
 //   壁・固体  : LBM_WALL_LEAN (既定。slow path をオフセット添字化し、
 //               「壁面のみ slow」印 0x40 のセルでは近傍 flag 読みを
 //               省く。実 GPU 実測で既定化。§10)

@@ -19,7 +19,13 @@
 //                       それを trilinear 補間する (画素ごとに速度勾配を
 //                       再計算しない)
 //   LBM_RENDER_QFIELD : Q 場プリパス (セルごとに Q を計算する)
-// どれも未定義なら QISO。実行時 if による方式分岐は持たない。
+//   LBM_RENDER_DRAW_SOLIDS : 固体セル (macro の rho=0) を描く。未定義
+//                       なら固体判定の読み自体を持たない variant になる
+//                       (ホストが LBMRenderParams::drawSolids で選択する)
+// 方式が未定義なら QISO。実行時 if による方式・固体描画の分岐は持たない。
+// 使わない関数は variant ごとに #ifdef で落とし、初回 pipeline 生成時の
+// shaderc コンパイル量を減らす (計算の意味・読むセルは従来と同一で、
+// 既定画像はビット一致する)。
 //
 // push constants は LBMSimPC を流用する (lbm_collider / lbm_emit と同じ作法):
 //   pc.nx, pc.ny     : 画像幅・高さ [pixel]
@@ -29,8 +35,8 @@
 //   pc.auxIdx        : 画像バッファ (uint32/pixel、RGBA8 詰め)。
 //                      QFIELD パスでは Q バッファの書き込み先
 //   pc.globalNx..Nz  : ドメイン寸法 [cells]
-//   pc.modeFlags     : bit0 = 固体を描く、bit8..10 = 軸ごとの周期境界
-//                      (サンプリングの巻き戻し用)
+//   pc.modeFlags     : bit8..10 = 軸ごとの周期境界 (サンプリングの
+//                      巻き戻し用。bit0 は未使用、固体描画は define)
 //   pc.forceX..Z     : 背景色 (線形 RGB)
 //   pc.solidVelX..Z  : 固体色 (線形 RGB)
 //   pc.faceParam[0]  : (eye.xyz [cells], tan(fovY/2))
@@ -42,72 +48,122 @@
 // 座標系は右手系 Z-up、セル (x,y,z) の中心は (x+0.5, y+0.5, z+0.5)。
 layout(local_size_x = LBM_WORKGROUP) in;
 
-#if !defined(LBM_RENDER_VOLUME) && !defined(LBM_RENDER_QISO)
+#if !defined(LBM_RENDER_VOLUME) && !defined(LBM_RENDER_QISO) && \
+    !defined(LBM_RENDER_QFIELD)
 #define LBM_RENDER_QISO 1
 #endif
 
+// セル添字の巻き戻し (周期軸) / クランプ (非周期軸)。呼び出し側の座標は
+// ドメイン箱内 (法線計算の ±0.75 セルだけ外へ出る) なので、対象添字は
+// [-2, n+1] の範囲に収まる。剰余演算ではなく条件付き加減算 1 回で
+// 巻き戻し (負の被除数への % は GLSL 未定義のため使わない)、
+// n <= 2 の極小ドメインだけ非負被除数の剰余にフォールバックする
+// (lbmWrapGlobal と同じ作法)。
+int lbmRenderWrapAxis(int c, int n, bool periodic) {
+    if (!periodic) return clamp(c, 0, n - 1);
+    if (n > 2) return (c < 0) ? c + n : ((c >= n) ? c - n : c);
+    return (c + 2 * n) % n; // c >= -2、n >= 1 なので被除数は非負
+}
+ivec3 lbmRenderWrapCell(ivec3 c) {
+    ivec3 n = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    return ivec3(
+        lbmRenderWrapAxis(c.x, n.x, (pc.modeFlags & (1u << 8)) != 0u),
+        lbmRenderWrapAxis(c.y, n.y, (pc.modeFlags & (1u << 9)) != 0u),
+        lbmRenderWrapAxis(c.z, n.z, (pc.modeFlags & (1u << 10)) != 0u));
+}
+
+uint lbmRenderCellIndex(ivec3 c) {
+    return uint(c.x) + pc.globalNx * (uint(c.y) + pc.globalNy * uint(c.z));
+}
+
+#if defined(LBM_RENDER_DRAW_SOLIDS) || defined(LBM_RENDER_QFIELD)
+// 密度だけ読む (固体判定用。固体・非活性は macro が 0)。vec4 全体は
+// 読まない。
+float lbmRenderRhoAt(ivec3 c) {
+    return lbmBufReadF32(pc.macroIdx,
+                         lbmRenderCellIndex(lbmRenderWrapCell(c)) * 4u + 3u);
+}
+#endif
+#ifdef LBM_RENDER_DRAW_SOLIDS
+float lbmRenderRhoNearest(vec3 pos) {
+    return lbmRenderRhoAt(ivec3(floor(pos)));
+}
+#endif
+
+#ifndef LBM_RENDER_QFIELD
 vec3 lbmRenderDomain() {
     return vec3(float(pc.globalNx), float(pc.globalNy), float(pc.globalNz));
 }
 
-// セル添字の巻き戻し (周期軸) / クランプ (非周期軸)。剰余の被除数は
-// 非負になるよう周期を足してから取る。
-ivec3 lbmRenderWrapCell(ivec3 c) {
-    ivec3 n = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
-    for (int axis = 0; axis < 3; ++axis) {
-        if ((pc.modeFlags & (1u << uint(8 + axis))) != 0u) {
-            int v = c[axis] % n[axis];
-            c[axis] = (v < 0) ? v + n[axis] : v;
-        } else {
-            c[axis] = clamp(c[axis], 0, n[axis] - 1);
-        }
-    }
-    return c;
-}
-
-vec4 lbmRenderMacroAt(ivec3 c) {
-    c = lbmRenderWrapCell(c);
-    uint base = (uint(c.x) + pc.globalNx *
-                 (uint(c.y) + pc.globalNy * uint(c.z))) * 4u;
-    return vec4(lbmBufReadF32(pc.macroIdx, base + 0u),
-                lbmBufReadF32(pc.macroIdx, base + 1u),
-                lbmBufReadF32(pc.macroIdx, base + 2u),
-                lbmBufReadF32(pc.macroIdx, base + 3u));
-}
-
-// 巨視量の trilinear 補間 (セル中心基準)。固体近傍では固体セルの
-// 速度 0 が混ざる (階段近似の描画として許容する)。
-vec4 lbmRenderSample(vec3 pos) {
+// trilinear 補間の 8 角の線形添字。巻き戻し/クランプは軸ごとに分離
+// できるため、角ごとに 8 回巻き戻す代わりに i0 と i0+1 の 2 回で済ませ、
+// 角添字は基底添字へのオフセット加算で作る (読むセルは従来と同一)。
+// オフセットは負になりうるが、uint 加算は 2^32 の剰余で正しい添字に
+// なる (真の添字は [0, totalCells) に収まるため)。
+void lbmRenderCornerIndices(vec3 pos, out uint idx[8], out vec3 f) {
     vec3 p = pos - 0.5;
     ivec3 i0 = ivec3(floor(p));
-    vec3 f = p - vec3(i0);
-    vec4 c000 = lbmRenderMacroAt(i0);
-    vec4 c100 = lbmRenderMacroAt(i0 + ivec3(1, 0, 0));
-    vec4 c010 = lbmRenderMacroAt(i0 + ivec3(0, 1, 0));
-    vec4 c110 = lbmRenderMacroAt(i0 + ivec3(1, 1, 0));
-    vec4 c001 = lbmRenderMacroAt(i0 + ivec3(0, 0, 1));
-    vec4 c101 = lbmRenderMacroAt(i0 + ivec3(1, 0, 1));
-    vec4 c011 = lbmRenderMacroAt(i0 + ivec3(0, 1, 1));
-    vec4 c111 = lbmRenderMacroAt(i0 + ivec3(1, 1, 1));
+    f = p - vec3(i0);
+    ivec3 a = lbmRenderWrapCell(i0);
+    ivec3 b = lbmRenderWrapCell(i0 + ivec3(1));
+    uint base = lbmRenderCellIndex(a);
+    int dx = b.x - a.x;
+    int dy = int(pc.globalNx) * (b.y - a.y);
+    int dz = int(pc.globalNx * pc.globalNy) * (b.z - a.z);
+    idx[0] = base;
+    idx[1] = base + uint(dx);
+    idx[2] = base + uint(dy);
+    idx[3] = base + uint(dx + dy);
+    idx[4] = base + uint(dz);
+    idx[5] = base + uint(dx + dz);
+    idx[6] = base + uint(dy + dz);
+    idx[7] = base + uint(dx + dy + dz);
+}
+
+// 巨視量の速度だけの trilinear 補間 (セル中心基準)。密度は色付けに
+// 使わないので読まない。固体近傍では固体セルの速度 0 が混ざる
+// (階段近似の描画として許容する)。
+vec3 lbmRenderVelocityAtIndex(uint cellIdx) {
+    uint base = cellIdx * 4u;
+    return vec3(lbmBufReadF32(pc.macroIdx, base + 0u),
+                lbmBufReadF32(pc.macroIdx, base + 1u),
+                lbmBufReadF32(pc.macroIdx, base + 2u));
+}
+vec3 lbmRenderSampleVelocity(vec3 pos) {
+    uint idx[8];
+    vec3 f;
+    lbmRenderCornerIndices(pos, idx, f);
+    vec3 c000 = lbmRenderVelocityAtIndex(idx[0]);
+    vec3 c100 = lbmRenderVelocityAtIndex(idx[1]);
+    vec3 c010 = lbmRenderVelocityAtIndex(idx[2]);
+    vec3 c110 = lbmRenderVelocityAtIndex(idx[3]);
+    vec3 c001 = lbmRenderVelocityAtIndex(idx[4]);
+    vec3 c101 = lbmRenderVelocityAtIndex(idx[5]);
+    vec3 c011 = lbmRenderVelocityAtIndex(idx[6]);
+    vec3 c111 = lbmRenderVelocityAtIndex(idx[7]);
     return mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y),
                mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
 }
+#endif // !LBM_RENDER_QFIELD
 
-// 最近傍セルの密度 (固体判定用。固体・非活性は macro が 0)
-float lbmRenderRhoNearest(vec3 pos) {
-    return lbmRenderMacroAt(ivec3(floor(pos))).w;
-}
-
+#ifdef LBM_RENDER_QFIELD
 // セル中心の Q = 0.5*(||Omega||^2 - ||S||^2)。速度勾配は最近傍セルの
 // 中心差分 (h=1 cell、周期軸は巻き戻し、非周期軸はクランプ)。
+// 近傍は速度 xyz だけ読む (密度は読まない)。
+vec3 lbmRenderVelocityAt(ivec3 c) {
+    uint base = lbmRenderCellIndex(lbmRenderWrapCell(c)) * 4u;
+    return vec3(lbmBufReadF32(pc.macroIdx, base + 0u),
+                lbmBufReadF32(pc.macroIdx, base + 1u),
+                lbmBufReadF32(pc.macroIdx, base + 2u));
+}
 float lbmRenderQCell(ivec3 c) {
-    if (lbmRenderMacroAt(c).w <= 0.5) return 0.0; // 固体・非活性
-    vec3 dudx = (lbmRenderMacroAt(c + ivec3(1, 0, 0)).xyz -
-                 lbmRenderMacroAt(c - ivec3(1, 0, 0)).xyz) * 0.5;
-    vec3 dudy = (lbmRenderMacroAt(c + ivec3(0, 1, 0)).xyz -
-                 lbmRenderMacroAt(c - ivec3(0, 1, 0)).xyz) * 0.5;
-    vec3 dudz = (lbmRenderMacroAt(c + ivec3(0, 0, 1)).xyz -
-                 lbmRenderMacroAt(c - ivec3(0, 0, 1)).xyz) * 0.5;
+    if (lbmRenderRhoAt(c) <= 0.5) return 0.0; // 固体・非活性
+    vec3 dudx = (lbmRenderVelocityAt(c + ivec3(1, 0, 0)) -
+                 lbmRenderVelocityAt(c - ivec3(1, 0, 0))) * 0.5;
+    vec3 dudy = (lbmRenderVelocityAt(c + ivec3(0, 1, 0)) -
+                 lbmRenderVelocityAt(c - ivec3(0, 1, 0))) * 0.5;
+    vec3 dudz = (lbmRenderVelocityAt(c + ivec3(0, 0, 1)) -
+                 lbmRenderVelocityAt(c - ivec3(0, 0, 1))) * 0.5;
     mat3 g = mat3(dudx, dudy, dudz); // 列 j が du/dx_j
     float s2 = 0.0;
     float o2 = 0.0;
@@ -121,29 +177,28 @@ float lbmRenderQCell(ivec3 c) {
     }
     return 0.5 * (o2 - s2);
 }
+#endif // LBM_RENDER_QFIELD
 
+#ifdef LBM_RENDER_QISO
 // Q バッファ (pc.distIdxA、float/cell) の trilinear 補間
-float lbmRenderQAt(ivec3 c) {
-    c = lbmRenderWrapCell(c);
-    uint idx = uint(c.x) + pc.globalNx * (uint(c.y) + pc.globalNy * uint(c.z));
-    return lbmBufReadF32(pc.distIdxA, idx);
-}
 float lbmRenderQ(vec3 pos) {
-    vec3 p = pos - 0.5;
-    ivec3 i0 = ivec3(floor(p));
-    vec3 f = p - vec3(i0);
-    float c000 = lbmRenderQAt(i0);
-    float c100 = lbmRenderQAt(i0 + ivec3(1, 0, 0));
-    float c010 = lbmRenderQAt(i0 + ivec3(0, 1, 0));
-    float c110 = lbmRenderQAt(i0 + ivec3(1, 1, 0));
-    float c001 = lbmRenderQAt(i0 + ivec3(0, 0, 1));
-    float c101 = lbmRenderQAt(i0 + ivec3(1, 0, 1));
-    float c011 = lbmRenderQAt(i0 + ivec3(0, 1, 1));
-    float c111 = lbmRenderQAt(i0 + ivec3(1, 1, 1));
+    uint idx[8];
+    vec3 f;
+    lbmRenderCornerIndices(pos, idx, f);
+    float c000 = lbmBufReadF32(pc.distIdxA, idx[0]);
+    float c100 = lbmBufReadF32(pc.distIdxA, idx[1]);
+    float c010 = lbmBufReadF32(pc.distIdxA, idx[2]);
+    float c110 = lbmBufReadF32(pc.distIdxA, idx[3]);
+    float c001 = lbmBufReadF32(pc.distIdxA, idx[4]);
+    float c101 = lbmBufReadF32(pc.distIdxA, idx[5]);
+    float c011 = lbmBufReadF32(pc.distIdxA, idx[6]);
+    float c111 = lbmBufReadF32(pc.distIdxA, idx[7]);
     return mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y),
                mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
 }
+#endif // LBM_RENDER_QISO
 
+#ifndef LBM_RENDER_QFIELD
 // 青→シアン→緑→黄→赤のカラーマップ (t は 0..1)
 vec3 lbmRenderColormap(float t) {
     t = clamp(t, 0.0, 1.0);
@@ -171,6 +226,7 @@ bool lbmRenderRayBox(vec3 eye, vec3 dir, out float t0, out float t1) {
     t0 = max(t0, 0.0);
     return t1 > t0;
 }
+#endif // !LBM_RENDER_QFIELD
 
 void main() {
     uint gid = lbmGid();
@@ -182,7 +238,7 @@ void main() {
                        int(gid / (pc.globalNx * pc.globalNy)));
     lbmBufWriteF32(pc.auxIdx, gid, lbmRenderQCell(cell));
     return;
-#endif
+#else
     uint px = gid % pc.nx;
     uint py = gid / pc.nx;
 
@@ -201,7 +257,6 @@ void main() {
     vec3 uRef = pc.faceParam[5].xyz;
     vec3 background = vec3(pc.forceX, pc.forceY, pc.forceZ);
     vec3 solidColor = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
-    bool drawSolids = (pc.modeFlags & 1u) != 0u;
 
     float ndcX = ((float(px) + 0.5) / float(pc.nx) * 2.0 - 1.0) *
                  aspect * tanHalfFov;
@@ -220,13 +275,15 @@ void main() {
             float t = t0 + (float(s) + 0.5) * stepSize;
             if (t > t1) break;
             vec3 pos = eye + dir * t;
-            if (drawSolids && lbmRenderRhoNearest(pos) <= 0.5) {
+#ifdef LBM_RENDER_DRAW_SOLIDS
+            if (lbmRenderRhoNearest(pos) <= 0.5) {
                 float a = 0.95;
                 accum += (1.0 - alpha) * a * solidColor;
                 alpha += (1.0 - alpha) * a;
                 break;
             }
-            vec3 u = lbmRenderSample(pos).xyz;
+#endif
+            vec3 u = lbmRenderSampleVelocity(pos);
             float v = clamp((length(u - uRef) - speedMin) /
                             max(speedMax - speedMin, 1e-12), 0.0, 1.0);
             float a = 1.0 - exp(-opacity * v * v * stepSize);
@@ -244,12 +301,14 @@ void main() {
         for (int s = 1; s < steps; ++s) {
             float t = min(t0 + float(s) * stepSize, t1);
             vec3 pos = eye + dir * t;
-            if (drawSolids && lbmRenderRhoNearest(pos) <= 0.5) {
+#ifdef LBM_RENDER_DRAW_SOLIDS
+            if (lbmRenderRhoNearest(pos) <= 0.5) {
                 hit = true;
                 hitSolid = true;
                 hitT = t;
                 break;
             }
+#endif
             float f = lbmRenderQ(pos) - qThreshold;
             if (prevF < 0.0 && f >= 0.0) {
                 // 二分法で等値面位置を詰める
@@ -277,6 +336,9 @@ void main() {
             vec3 pos = eye + dir * hitT;
             // 法線 = -grad Q / |grad Q| (Q は渦核内部で大きい)
             const float h = 0.75;
+            // 注: y 成分の第 2 項が x オフセットなのは従来式のまま
+            // (法線シェーディングの既存挙動。直すと既定画像が変わる
+            // ため、高速化・計測の本変更では触らない)
             vec3 gradQ = vec3(
                 lbmRenderQ(pos + vec3(h, 0, 0)) - lbmRenderQ(pos - vec3(h, 0, 0)),
                 lbmRenderQ(pos + vec3(0, h, 0)) - lbmRenderQ(pos - vec3(h, 0, 0)),
@@ -284,7 +346,7 @@ void main() {
             vec3 normal = (dot(gradQ, gradQ) > 0.0)
                               ? -normalize(gradQ) : -dir;
             if (dot(normal, dir) > 0.0) normal = -normal;
-            vec3 u = lbmRenderSample(pos).xyz;
+            vec3 u = lbmRenderSampleVelocity(pos);
             float v = clamp((length(u - uRef) - speedMin) /
                             max(speedMax - speedMin, 1e-12), 0.0, 1.0);
             vec3 base = lbmRenderColormap(v);
@@ -301,4 +363,5 @@ void main() {
     uvec3 rgb = uvec3(srgb * 255.0 + 0.5);
     uint packed = rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (255u << 24u);
     lbmBufWriteU32(pc.auxIdx, gid, packed);
+#endif // LBM_RENDER_QFIELD
 }

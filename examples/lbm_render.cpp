@@ -2,10 +2,18 @@
 // チャネル内球まわり流れを回し、場全体を readback せず GPU 上で
 // レイマーチングして PNG を出す (速度体積描画 + Q 値等値面)。
 // .vti / PyVista 経路 (examples/lbm_view.py) は従来どおり使える。
+//
+// 各方式を --repeat 回描画し、初回 (pipeline 生成・バッファ確保込み)
+// と 2 回目以降 (定常) を分けて内訳を表示する。初回だけ遅い場合は
+// pipeline 生成 (shaderc 実行時コンパイル + ドライバ JIT) が支配的で、
+// --prepare を付けると生成を描画前に済ませる。GPU タイムスタンプが
+// 使えるデバイスでは Q プリパス / レイマーチングの GPU 時間も出す。
 #include "LbmExampleCommon.h"
 #include <argparse/argparse.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 using namespace nebula;
 
@@ -27,14 +35,65 @@ struct Args : public argparse::Args {
   float& azimuth = kwarg("azimuth", "camera azimuth [deg]").set_default(-35.0f);
   float& elevation = kwarg("elevation", "camera elevation [deg]").set_default(22.0f);
   float& q_threshold = kwarg("q-threshold", "Q iso threshold").set_default(8.0e-6f);
+  int& repeat = kwarg("repeat", "render calls per mode (1st vs steady timing)").set_default(3);
+  bool& prepare = flag("prepare", "create render pipelines before first render");
+  bool& no_solids = flag("no-solids", "do not draw solid cells (drawSolids=false)");
   std::string& out = kwarg("out", "output prefix").set_default(std::string("lbm_render"));
 };
 
+// 1 方式を repeat 回描画し、初回/定常の内訳を表示する。PNG は初回の
+// 画像を書く (場は固定なので毎回同一画像になる)。
+static void renderMode(LBMEngine& engine, LBMRenderParams params,
+                const std::string& path, int repeat, bool prepare) {
+  const char* name = params.mode == LBMRenderMode::Volume ? "volume" : "qiso";
+  if(prepare) {
+    const double ms = engine.prepareRenderPipelines(params.mode,
+                                                    params.drawSolids);
+    std::printf("%s prepareRenderPipelines: %.2f ms\n", name, ms);
+  }
+  std::vector<double> steady;
+  for(int i = 0; i < repeat; ++i) {
+    const auto result = (i == 0) ? engine.writeRenderPNG(path, params)
+                                 : engine.renderImage(params);
+    const LBMRenderTiming& t = result.timing;
+    std::printf(
+        "%s call %d%s: total %.2f ms [pipeline %.2f%s, buffer %.2f%s, "
+        "macro %.2f, dispatch %.2f, readback %.2f] renderMs %.2f",
+        name, i + 1, i == 0 ? " (first)" : "", t.totalMs, t.pipelineMs,
+        t.pipelineCreated ? " created" : "", t.bufferMs,
+        t.bufferAllocated ? " alloc" : "", t.macroMs, t.dispatchMs,
+        t.readbackMs, result.renderMs);
+    if(t.gpuMarchMs >= 0.0) {
+      if(t.gpuQFieldMs >= 0.0)
+        std::printf(" gpu[qfield %.2f, march %.2f]", t.gpuQFieldMs,
+                    t.gpuMarchMs);
+      else
+        std::printf(" gpu[march %.2f]", t.gpuMarchMs);
+    }
+    std::printf("\n");
+    if(i == 0)
+      std::printf("wrote %s (%dx%d, image buffer %zu bytes, qfield %zu "
+                  "bytes)\n",
+                  path.c_str(), result.width, result.height,
+                  result.imageBytes, result.qFieldBytes);
+    else
+      steady.push_back(result.renderMs);
+  }
+  if(!steady.empty()) {
+    std::sort(steady.begin(), steady.end());
+    std::printf("%s steady renderMs (dispatch+readback): min %.2f, "
+                "median %.2f ms over %zu calls\n",
+                name, steady.front(), steady[steady.size() / 2],
+                steady.size());
+  }
+}
 int main(int argc, char* argv[]) {
   auto args = argparse::parse<Args>(argc, argv);
   try {
     if(args.mode != "volume" && args.mode != "qiso" && args.mode != "both")
       throw std::runtime_error("unknown mode: " + args.mode + " (volume/qiso/both)");
+    if(args.repeat < 1)
+      throw std::runtime_error("repeat must be >= 1");
     LBMConfig cfg;
     cfg.lattice = detail::parseLattice(args.lattice, 3);
     cfg.nx = args.nx;
@@ -73,6 +132,25 @@ int main(int argc, char* argv[]) {
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool,
                 ctx.computeQueue, detail::SHADER_DIR_STR,
                 ctx.supportsFp16Native);
+    // GPU タイムスタンプ (使えるデバイスだけ): Q プリパスと
+    // レイマーチングの GPU 時間を内訳に出す
+    {
+      VkPhysicalDeviceProperties props{};
+      vkGetPhysicalDeviceProperties(ctx.physicalDevice, &props);
+      uint32_t familyCount = 0;
+      vkGetPhysicalDeviceQueueFamilyProperties(ctx.physicalDevice,
+                                               &familyCount, nullptr);
+      std::vector<VkQueueFamilyProperties> families(familyCount);
+      vkGetPhysicalDeviceQueueFamilyProperties(ctx.physicalDevice,
+                                               &familyCount, families.data());
+      if(ctx.computeFamily < familyCount &&
+         families[ctx.computeFamily].timestampValidBits > 0 &&
+         props.limits.timestampPeriod > 0.0f)
+        engine.gpuTimestampPeriodNs = props.limits.timestampPeriod;
+      std::printf("device: %s (timestampPeriod %.1f ns, gpu timestamps %s)\n",
+                  props.deviceName, props.limits.timestampPeriod,
+                  engine.gpuTimestampPeriodNs > 0.0f ? "on" : "off");
+    }
     std::printf("%s %dx%dx%d (%zu cells) tau=%.4f steps=%d\n",
                 lbmLatticeInfo(cfg.lattice).name, cfg.nx, cfg.ny, cfg.nz,
                 engine.cells(), cfg.tau, args.steps);
@@ -101,24 +179,17 @@ int main(int argc, char* argv[]) {
     params.speedMax = args.u_in * 1.2;
     params.opacity = 0.12;
     params.stepSize = 0.5;
+    params.drawSolids = !args.no_solids;
 
     if(args.mode == "volume" || args.mode == "both") {
       params.mode = LBMRenderMode::Volume;
-      const std::string path = args.out + "_volume.png";
-      const auto result = engine.writeRenderPNG(path, params);
-      std::printf("wrote %s (%dx%d, render %.2f ms incl. image readback, "
-                  "image buffer %zu bytes)\n",
-                  path.c_str(), result.width, result.height, result.renderMs,
-                  result.imageBytes);
+      renderMode(engine, params, args.out + "_volume.png", args.repeat,
+                 args.prepare);
     }
     if(args.mode == "qiso" || args.mode == "both") {
       params.mode = LBMRenderMode::QIso;
-      const std::string path = args.out + "_qiso.png";
-      const auto result = engine.writeRenderPNG(path, params);
-      std::printf("wrote %s (%dx%d, render %.2f ms incl. image readback, "
-                  "image buffer %zu bytes)\n",
-                  path.c_str(), result.width, result.height, result.renderMs,
-                  result.imageBytes);
+      renderMode(engine, params, args.out + "_qiso.png", args.repeat,
+                 args.prepare);
     }
     std::printf("memory(after render): %s\n",
                 engine.memoryReport().describe().c_str());

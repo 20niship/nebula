@@ -194,6 +194,21 @@ size_t totalBrickCount(const LBMConfig& cfg) {
          static_cast<size_t>((cfg.nz + bs - 1) / bs);
 }
 
+// slow_list (slow セルだけ別 dispatch) の既定有効条件。実 GPU 実測
+// (RTX 3060、256^3) で cavity AA_FP16 +69% / zouhe AA_FP16 +34% だが
+// AB では -7〜8% のため、既定は AA + FP16 のみに限定する。sparse
+// (brick リスト dispatch と担当セル集合が二重になる) と domain
+// decomposition (タイルごとの slow リスト・halo 担当が未実装) では
+// 従来経路にフォールバックする。Collider は flags が毎ステップ変わり
+// 静的 flags から構築したリストが陳腐化するため対象外 (判定は
+// LBMEngine::slowListActive() 側。validateConfig は Collider の有無を
+// 知らないため、ここでは cfg だけで決まる条件を返す)。
+bool slowListEligible(const LBMConfig& cfg) {
+  return cfg.streaming == LBMStreaming::AA &&
+         cfg.storage == LBMStorage::FP16 && cfg.brickSize == 0 &&
+         cfg.tiles[0] == 1 && cfg.tiles[1] == 1 && cfg.tiles[2] == 1;
+}
+
 // 分割するか決める。判定対象は init() 時点で分かる論理バッファ
 // (分布関数・flags・macro 予約分・brick・固体力) と、引数で渡された
 // 初期場 / Collider バッファ。後から追加されるバッファ (Collider を
@@ -201,7 +216,8 @@ size_t totalBrickCount(const LBMConfig& cfg) {
 // 超える場合は、確保時に理由付きエラーにする。
 SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cells,
                     const std::vector<size_t>& internals, bool native16,
-                    bool includeCollider, bool includeInitField) {
+                    bool includeCollider, bool includeInitField,
+                    bool includeSlowList) {
   SplitPlan plan;
   plan.threshold  = cfg.maxBufferBytes != 0 ? cfg.maxBufferBytes : kAutoSplitThreshold;
   plan.chunkBytes = std::min(floorPow2Size(plan.threshold), kMaxChunkBytes);
@@ -225,6 +241,8 @@ SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cel
     if(exceeds(ceilDivSize(cells, 256) * 16)) plan.split = true; // partials
   }
   if(includeCollider && exceeds(64 * sizeof(ColliderPrimitive))) plan.split = true;
+  // slow リストは担当セル線形添字 uint32 × 全セル分を上限に確保する
+  if(includeSlowList && exceeds(cells * 4)) plan.split = true;
   return plan;
 }
 
@@ -240,7 +258,7 @@ size_t linearChunkCount(size_t bytes, size_t elem, const SplitPlan& plan) {
 size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cells,
                      const std::vector<size_t>& internals, bool native16,
                      const SplitPlan& plan, bool colliders, bool includeInitField,
-                     size_t extraChunks) {
+                     size_t extraChunks, bool includeSlowList) {
   const BufferLayout layout = bufferLayout(cfg, info, native16);
   const size_t nDistBuf     = (cfg.streaming == LBMStreaming::AB) ? 2 : 1;
   size_t total              = extraChunks;
@@ -267,6 +285,8 @@ size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t ce
   }
   if(colliders)
     total += linearChunkCount(64 * sizeof(ColliderPrimitive), layout.auxElem, plan);
+  if(includeSlowList)
+    total += linearChunkCount(cells * 4, layout.auxElem, plan);
   return total;
 }
 
@@ -394,12 +414,13 @@ void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
   bool splitCertain      = true;
   size_t minBuffers      = std::numeric_limits<size_t>::max();
   for(int v = 0; v < nVariants; ++v) {
-    const SplitPlan plan =
-        planSplit(cfg, info, cells, internals, variants[v], false, false);
+    const SplitPlan plan = planSplit(cfg, info, cells, internals, variants[v],
+                                     false, false, slowListEligible(cfg));
     if(!plan.split) splitCertain = false;
     minBuffers = std::min(minBuffers, countBindless(cfg, info, cells, internals,
                                                     variants[v], plan, false,
-                                                    false, 0));
+                                                    false, 0,
+                                                    slowListEligible(cfg)));
   }
   if(!splitCertain) {
     for(size_t internal : internals)
@@ -472,6 +493,11 @@ ShaderDefines LBMEngine::baseDefines() const {
                                "LBM_WORKGROUP are allowed, got '" + name + "'");
     if(value.empty())
       throw std::runtime_error("LBMEngine::benchDefines: empty value in '" + d + "'");
+    // slow_list の on/off はホスト側 dispatch 制御だけであり、シェーダー
+    // define には渡さない (従来経路との A/B でシェーダーバイナリを
+    // 同一に保つ。slow 側カーネルには LBM_SLOW_LIST_KERNEL を別途付ける)
+    if(name == "LBM_BENCH_SLOW_LIST" || name == "LBM_BENCH_NO_SLOW_LIST")
+      continue;
     defines.push_back({name, value});
   }
   return defines;
@@ -496,6 +522,25 @@ bool LBMEngine::wallLeanEnabled() const {
   return true;
 }
 
+bool LBMEngine::slowListActive() const {
+  if(hasBenchDefine("LBM_BENCH_NO_SLOW_LIST")) return false;
+  // フォールバック条件 (理由は slowListEligible のコメント参照):
+  // Collider 有効時は flags が毎ステップ再構築され、静的 flags から
+  // 構築した slow リストが陳腐化する。init 後に Collider を有効化した
+  // 場合もここで従来経路に戻る (リストバッファは確保済みのまま残るが
+  // dispatch しない。clearColliders() 後も collidersEnabled_ は
+  // ラッチしたままなので slow_list には戻らない)。
+  if(collidersEnabled_) return false;
+  if(config.brickSize > 0) return false; // sparse
+  if(config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1)
+    return false; // domain decomposition
+  // 既定は AA + FP16 のみ (AB は実 GPU 実測で -7〜8%)。
+  // LBM_BENCH_SLOW_LIST は他構成の再計測用に強制有効化する
+  // (上記フォールバック条件との併用は init() で理由付きエラー)。
+  if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) return true;
+  return slowListEligible(config);
+}
+
 LBMEngine::PipelineSet& LBMEngine::pipelines() { return pipelineCache_.at(variantKey_); }
 
 ComputePipeline& LBMEngine::forceTargetPipeline() { return pipelines().step; }
@@ -509,6 +554,9 @@ void LBMEngine::createPipelines() {
 
   std::string key;
   for(const auto& d : stepDefines) key += d.first + "=" + d.second + ";";
+  // slow_list の有無で stepFast/stepSlow の要否が変わるため key に含める
+  // (Collider 有効化で従来経路へ戻る場合も variant が分かれる)
+  if(slowListActive()) key += "slowlist=1;";
   variantKey_ = key;
   if(pipelineCache_.count(key)) return; // variant キャッシュ命中
   PipelineSet& set = pipelineCache_[key];
@@ -516,16 +564,17 @@ void LBMEngine::createPipelines() {
     k.init(device_, attrBuf_.descriptorSetLayout, shaderDir_ + "/" + file + ".spv", defines);
   };
   load(set.step, "lbm/lbm_step.comp", stepDefines);
-  if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE") ||
-     hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
-    // fast/slow を別 pipeline に分ける試作 (slow list でも使う)。
+  if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE") || slowListActive()) {
+    // fast/slow を別 pipeline・別 dispatch に分ける。slow_list 既定
+    // (AA + FP16) では fast は全領域、slow はリスト分だけ dispatch
+    // する。split_pipeline ベンチでは両方とも全領域 dispatch する。
     ShaderDefines fastDefines = stepDefines;
-    fastDefines.push_back({"LBM_BENCH_SPLIT_FAST", "1"});
+    fastDefines.push_back({"LBM_STEP_FAST_ONLY", "1"});
     load(set.stepFast, "lbm/lbm_step.comp", fastDefines);
     ShaderDefines slowDefines = stepDefines;
-    slowDefines.push_back({"LBM_BENCH_SPLIT_SLOW", "1"});
-    if(hasBenchDefine("LBM_BENCH_SLOW_LIST"))
-      slowDefines.push_back({"LBM_BENCH_SLOW_LIST_KERNEL", "1"});
+    slowDefines.push_back({"LBM_STEP_SLOW_ONLY", "1"});
+    if(slowListActive())
+      slowDefines.push_back({"LBM_SLOW_LIST_KERNEL", "1"});
     load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
   }
   if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", base);
@@ -810,10 +859,17 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   normalizeConfig(config);
   validateConfig(config);
   validateUnits();
+  if(hasBenchDefine("LBM_BENCH_SLOW_LIST") &&
+     hasBenchDefine("LBM_BENCH_NO_SLOW_LIST"))
+    throw std::runtime_error(
+        "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST and "
+        "LBM_BENCH_NO_SLOW_LIST are contradictory");
   if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
-    // slow セルリストは静的 flags からホストで構築するため、毎ステップ
-    // flags が変わる Collider と、dispatch 形が異なる sparse /
-    // decomposition とは併用できない (切り分け試作の範囲)。
+    // 明示的に強制有効化した場合は、フォールバック条件 (Collider /
+    // sparse / decomposition) との併用を黙って従来経路にせず理由付き
+    // エラーにする (計測対象を取り違えないため)。既定有効 (AA + FP16)
+    // の場合は同じ条件で従来経路にフォールバックする
+    // (slowListActive() 参照)。
     if(collidersEnabled_)
       throw std::runtime_error(
           "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
@@ -851,15 +907,29 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   // (validateConfig は native/packed 両 variant の保守的判定のみ)。
   const std::vector<size_t> internals = tileInternalCells(config, info);
   const SplitPlan plan = planSplit(config, info, cells(), internals, fp16Native_,
-                                   collidersEnabled_, initialField_ != nullptr);
+                                   collidersEnabled_, initialField_ != nullptr,
+                                   slowListActive());
   split_          = plan.split;
   chunkBytes_     = plan.chunkBytes;
   chunkLog2_      = plan.chunkLog2;
   splitThreshold_ = plan.threshold;
+  // validateConfig は Collider / bench define を知らない保守的判定の
+  // ため、実 variant で分割しないことが確定した時点でタイル内部
+  // セル数の旧上限 ((2^32-1)/Q) を再検査する
+  if(!split_)
+    for(size_t internal : internals)
+      if(internal > std::numeric_limits<uint32_t>::max() /
+                        static_cast<size_t>(info.q))
+        throw std::runtime_error(
+            "LBMEngine: tile internal cell count too large for uint32 "
+            "plane-offset indexing without split buffers; set "
+            "config.maxBufferBytes small enough to force split buffers "
+            "(or use domain decomposition)");
   {
     const size_t buffers = countBindless(config, info, cells(), internals,
                                          fp16Native_, plan, collidersEnabled_,
-                                         initialField_ != nullptr, 0);
+                                         initialField_ != nullptr, 0,
+                                         slowListActive());
     if(buffers > MAX_BINDLESS_BUFFERS)
       throw std::runtime_error("LBMEngine: " + bindlessBudgetMessage(buffers));
   }
@@ -939,9 +1009,10 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
                                  brickListBytes_, brickListChunkNames_);
     hasBrickList_ = true;
   }
-  if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
+  if(slowListActive()) {
     // slow セルリスト (担当セル線形添字 uint32 × 全セル分を上限に確保。
-    // 実使用は slow 比率分だけ。256^3・slow 2.3% で約 1.5 MB)
+    // 実使用は slow 比率分だけ。256^3・slow 2.3% で約 1.5 MB 使用、
+    // 確保容量は 4 B/cell で memoryReport() の auxiliary に計上する)
     slowListIdx_ = addAuxBuffer("lbmSlowList", cells() * 4, slowListBytes_,
                                 slowListChunkNames_);
     hasSlowList_ = true;
@@ -980,19 +1051,30 @@ void LBMEngine::cleanup() {
     kv.second.periodicHaloPost.cleanup();
     kv.second.reduce.cleanup();
     kv.second.collider.cleanup();
-    kv.second.renderVolume.cleanup();
-    kv.second.renderQIso.cleanup();
+    for(auto& bySolids : kv.second.render)
+      for(auto& k : bySolids) k.cleanup();
     kv.second.renderQField.cleanup();
     for(int i = 0; i < 5; ++i) kv.second.emit[i].cleanup();
   }
   pipelineCache_.clear();
   variantKey_.clear();
+  if(renderTimestampPool_ != VK_NULL_HANDLE) {
+    vkDestroyQueryPool(device_, renderTimestampPool_, nullptr);
+    renderTimestampPool_ = VK_NULL_HANDLE;
+  }
+  if(renderStaging_ != VK_NULL_HANDLE) {
+    vmaDestroyBuffer(allocator_, renderStaging_, renderStagingAlloc_);
+    renderStaging_       = VK_NULL_HANDLE;
+    renderStagingAlloc_  = VK_NULL_HANDLE;
+    renderStagingMapped_ = nullptr;
+    renderStagingBytes_  = 0;
+  }
   cleanupEngineBase();
   tiles_.clear();
   initialized_ = false;
   hasMacro_ = hasInitField_ = hasBrickList_ = false;
   hasForceScratch_ = hasForcePartials_ = false;
-  hasSlowList_ = false; slowListCount_ = 0;
+  hasSlowList_ = false; slowListCount_ = 0; slowListBytes_ = 0;
   hasRenderImage_ = hasRenderQField_ = false;
   renderQFieldBytes_ = 0;
   renderImageBytes_ = renderImageTotalBytes_ = 0;
@@ -1441,7 +1523,7 @@ void LBMEngine::uploadFlagsAndInitial() {
                : static_cast<uint8_t>(LBMCellFlag::Fluid);
   };
   const bool wallLean = wallLeanEnabled();
-  const bool slowList = hasBenchDefine("LBM_BENCH_SLOW_LIST");
+  const bool slowList = slowListActive();
   std::vector<uint32_t> slowCells;
   if(slowList) slowCells.reserve(cells() / 16);
   std::vector<uint8_t> flagBuf(chunkBytes);
@@ -2010,7 +2092,8 @@ void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const 
     plan.chunkBytes = chunkBytes_;
     plan.chunkLog2  = chunkLog2_;
     buffers = countBindless(cfg, info, cellCount, internals, fp16Native_, plan,
-                            colliders, includeInitField, extra);
+                            colliders, includeInitField, extra,
+                            hasSlowList_ || slowListActive());
   } else {
     // init 前は FP16 native 対応が未定のため両 variant の小さい方で判定し、
     // 実 variant の最終判定は init() で行う
@@ -2019,11 +2102,13 @@ void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const 
     buffers                = std::numeric_limits<size_t>::max();
     for(int v = 0; v < nVariants; ++v) {
       const SplitPlan plan = planSplit(cfg, info, cellCount, internals,
-                                       variants[v], colliders, includeInitField);
+                                       variants[v], colliders, includeInitField,
+                                       slowListActive());
       buffers = std::min(buffers,
                          countBindless(cfg, info, cellCount, internals,
                                        variants[v], plan, colliders,
-                                       includeInitField, extra));
+                                       includeInitField, extra,
+                                       slowListActive()));
     }
   }
   if(buffers > MAX_BINDLESS_BUFFERS)
@@ -2314,9 +2399,10 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       detail::LBMSimPC pc = buildPC(tile, count, parity);
       if(config.brickSize > 0) pc.auxIdx = brickListIdx_;
       if(config.computeSolidForce) pc.macroIdx = forceScratchIdx_;
-      if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
-        // fast は全領域、slow はリスト分だけ dispatch (試作)。
+      if(slowListActive()) {
+        // fast は全領域、slow はリスト分だけ dispatch (AA + FP16 既定)。
         // 書き込み先スロットは担当セルで一意に決まるため barrier 不要。
+        // slow セルが無い場合 (周期空箱等) は fast dispatch のみ。
         dispatch(cmd, pipelines().stepFast, pc, count);
         if(slowListCount_ > 0) {
           detail::LBMSimPC slowPc   = pc;
@@ -2432,34 +2518,51 @@ void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
 
 // ── GPU レンダリング (Phase 3、既定 off) ────────────────────────────────────
 // macro バッファを lbm_render.comp でレイマーチングし、画像だけ読み戻す。
-// pipeline は方式ごとに遅延生成するため、呼ばない限り既定構成の define
-// 集合・確保量・速度は変わらない。
-ComputePipeline& LBMEngine::renderPipeline(LBMRenderMode mode) {
-  PipelineSet& set = pipelines();
-  const int idx    = (mode == LBMRenderMode::Volume) ? 0 : 1;
-  if(!set.renderLoaded[idx]) {
+// pipeline は方式 × drawSolids ごとに遅延生成するため、呼ばない限り
+// 既定構成の define 集合・確保量・速度は変わらない。生成は dispatch の
+// 記録中ではなく renderImage() の冒頭で済ませ、生成時間 (shaderc
+// 実行時コンパイル + vkCreateComputePipelines) を定常の dispatch
+// 時間と分けて計測できるようにする。
+ComputePipeline& LBMEngine::renderPipeline(LBMRenderMode mode, bool drawSolids,
+                                           bool* created) {
+  PipelineSet& set   = pipelines();
+  const int modeIdx  = (mode == LBMRenderMode::Volume) ? 0 : 1;
+  const int solidIdx = drawSolids ? 1 : 0;
+  if(created) *created = !set.renderLoaded[modeIdx][solidIdx];
+  if(!set.renderLoaded[modeIdx][solidIdx]) {
     ShaderDefines defines = baseDefines();
     defines.push_back(
         {mode == LBMRenderMode::Volume ? "LBM_RENDER_VOLUME" : "LBM_RENDER_QISO",
          "1"});
-    ComputePipeline& k = (idx == 0) ? set.renderVolume : set.renderQIso;
-    k.init(device_, attrBuf_.descriptorSetLayout,
-           shaderDir_ + "/lbm/lbm_render.comp.spv", defines);
-    set.renderLoaded[idx] = true;
+    if(drawSolids) defines.push_back({"LBM_RENDER_DRAW_SOLIDS", "1"});
+    set.render[modeIdx][solidIdx].init(
+        device_, attrBuf_.descriptorSetLayout,
+        shaderDir_ + "/lbm/lbm_render.comp.spv", defines);
+    set.renderLoaded[modeIdx][solidIdx] = true;
   }
-  return (idx == 0) ? set.renderVolume : set.renderQIso;
+  return set.render[modeIdx][solidIdx];
 }
 
-ComputePipeline& LBMEngine::renderQFieldPipeline() {
+ComputePipeline& LBMEngine::renderQFieldPipeline(bool* created) {
   PipelineSet& set = pipelines();
-  if(!set.renderLoaded[2]) {
+  if(created) *created = !set.renderQFieldLoaded;
+  if(!set.renderQFieldLoaded) {
     ShaderDefines defines = baseDefines();
     defines.push_back({"LBM_RENDER_QFIELD", "1"});
     set.renderQField.init(device_, attrBuf_.descriptorSetLayout,
                           shaderDir_ + "/lbm/lbm_render.comp.spv", defines);
-    set.renderLoaded[2] = true;
+    set.renderQFieldLoaded = true;
   }
   return set.renderQField;
+}
+
+double LBMEngine::prepareRenderPipelines(LBMRenderMode mode, bool drawSolids) {
+  if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
+  const auto t0 = std::chrono::steady_clock::now();
+  renderPipeline(mode, drawSolids);
+  if(mode == LBMRenderMode::QIso) renderQFieldPipeline();
+  const auto t1 = std::chrono::steady_clock::now();
+  return std::chrono::duration<double, std::milli>(t1 - t0).count();
 }
 
 void LBMEngine::ensureRenderQFieldBuffer() {
@@ -2494,6 +2597,34 @@ void LBMEngine::ensureRenderImageBuffer(size_t bytes) {
   renderImageChunksTotal_ += renderImageChunkNames_.size();
   ++renderImageAllocations_;
   hasRenderImage_ = true;
+}
+
+void LBMEngine::ensureRenderStaging(size_t bytes) {
+  if(renderStaging_ != VK_NULL_HANDLE && renderStagingBytes_ >= bytes) return;
+  // 拡大時は旧 staging を破棄して作り直す (bindless には登録しない
+  // のでスロットは消費しない。呼び出しは同期実行の合間だけ)
+  if(renderStaging_ != VK_NULL_HANDLE) {
+    vmaDestroyBuffer(allocator_, renderStaging_, renderStagingAlloc_);
+    renderStaging_       = VK_NULL_HANDLE;
+    renderStagingAlloc_  = VK_NULL_HANDLE;
+    renderStagingMapped_ = nullptr;
+    renderStagingBytes_  = 0;
+  }
+  VkBufferCreateInfo bci{};
+  bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  bci.size        = bytes;
+  bci.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  VmaAllocationCreateInfo aci{};
+  aci.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
+  aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  VmaAllocationInfo allocInfo{};
+  if(vmaCreateBuffer(allocator_, &bci, &aci, &renderStaging_,
+                     &renderStagingAlloc_, &allocInfo) != VK_SUCCESS)
+    throw std::runtime_error(
+        "LBMEngine::renderImage: staging buffer allocation failed");
+  renderStagingMapped_ = allocInfo.pMappedData;
+  renderStagingBytes_  = bytes;
 }
 
 LBMRenderResult LBMEngine::renderImage(const LBMRenderParams& params) {
@@ -2591,9 +2722,48 @@ LBMRenderResult LBMEngine::renderImage(const LBMRenderParams& params) {
 
   const size_t pixels =
       static_cast<size_t>(params.width) * params.height;
-  ensureRenderImageBuffer(pixels * 4);
-  if(params.mode == LBMRenderMode::QIso) ensureRenderQFieldBuffer();
-  runMacroKernel(); // 巨視量を GPU で再計算 (場の readback はしない)
+  const auto totalT0 = std::chrono::steady_clock::now();
+  auto elapsedMs = [](std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - from)
+        .count();
+  };
+  LBMRenderTiming timing;
+
+  // 初回コスト (バッファ確保) を定常コストと分けて計測する
+  {
+    const bool hadImage   = hasRenderImage_ && renderImageBytes_ >= pixels * 4;
+    const bool hadQField  = hasRenderQField_;
+    const bool hadMacro   = hasMacro_;
+    const bool hadStaging = renderStagingBytes_ >= pixels * 4;
+    const auto t0         = std::chrono::steady_clock::now();
+    ensureRenderImageBuffer(pixels * 4);
+    if(params.mode == LBMRenderMode::QIso) ensureRenderQFieldBuffer();
+    ensureMacroBuffer();
+    ensureRenderStaging(pixels * 4);
+    timing.bufferMs        = elapsedMs(t0);
+    timing.bufferAllocated = !hadImage || !hadMacro || !hadStaging ||
+                             (params.mode == LBMRenderMode::QIso && !hadQField);
+  }
+  // pipeline 生成も dispatch 記録の外で済ませて分けて計測する
+  // (従来は記録中の遅延生成が初回 renderMs に混入していた)
+  ComputePipeline* marchPipeline  = nullptr;
+  ComputePipeline* qFieldPipeline = nullptr;
+  {
+    bool createdMarch = false, createdQField = false;
+    const auto t0  = std::chrono::steady_clock::now();
+    marchPipeline  = &renderPipeline(params.mode, params.drawSolids,
+                                     &createdMarch);
+    if(params.mode == LBMRenderMode::QIso)
+      qFieldPipeline = &renderQFieldPipeline(&createdQField);
+    timing.pipelineMs      = elapsedMs(t0);
+    timing.pipelineCreated = createdMarch || createdQField;
+  }
+  {
+    const auto t0  = std::chrono::steady_clock::now();
+    runMacroKernel(); // 巨視量を GPU で再計算 (場の readback はしない)
+    timing.macroMs = elapsedMs(t0);
+  }
 
   detail::LBMSimPC pc{};
   pc.macroIdx   = macroIdx_;
@@ -2605,7 +2775,7 @@ LBMRenderResult LBMEngine::renderImage(const LBMRenderParams& params) {
   pc.globalNx   = static_cast<uint32_t>(config.nx);
   pc.globalNy   = static_cast<uint32_t>(config.ny);
   pc.globalNz   = static_cast<uint32_t>(config.nz);
-  pc.modeFlags  = params.drawSolids ? 1u : 0u;
+  pc.modeFlags = 0u; // 固体描画は define variant。ここは周期軸だけ
   for(int axis = 0; axis < 3; ++axis)
     if(config.periodic[axis]) pc.modeFlags |= (1u << (8 + axis));
   pc.forceX    = static_cast<float>(params.background[0]);
@@ -2631,29 +2801,101 @@ LBMRenderResult LBMEngine::renderImage(const LBMRenderParams& params) {
   setVec4(5, params.referenceVelocity, 0.0);
 
   LBMRenderResult result;
-  result.width      = params.width;
-  result.height     = params.height;
+  result.width       = params.width;
+  result.height      = params.height;
   result.rgba.assign(pixels * 4, 0);
-  result.imageBytes = renderImageBytes_;
+  result.imageBytes  = renderImageBytes_;
   result.qFieldBytes = renderQFieldBytes_;
-  const auto t0     = std::chrono::steady_clock::now();
-  runSync([&](VkCommandBuffer cmd) {
-    if(params.mode == LBMRenderMode::QIso) {
-      // Q 場プリパス: セルごとに Q を計算して Q バッファへ書く
-      detail::LBMSimPC qpc  = pc;
-      qpc.auxIdx    = renderQFieldIdx_;
-      qpc.totalCells = static_cast<uint32_t>(cells());
-      dispatch(cmd, renderQFieldPipeline(), qpc,
-               static_cast<uint32_t>(cells()));
-      computeBarrier(cmd);
+
+  // GPU タイムスタンプ (任意): [0]=開始, [1]=Q プリパス後, [2]=マーチ後
+  const bool useTimestamps = gpuTimestampPeriodNs > 0.0f;
+  if(useTimestamps && renderTimestampPool_ == VK_NULL_HANDLE) {
+    VkQueryPoolCreateInfo qpci{};
+    qpci.sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    qpci.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+    qpci.queryCount = 3;
+    if(vkCreateQueryPool(device_, &qpci, nullptr, &renderTimestampPool_) !=
+       VK_SUCCESS)
+      renderTimestampPool_ = VK_NULL_HANDLE; // 計測なしで続行する
+  }
+  const bool stamp = useTimestamps && renderTimestampPool_ != VK_NULL_HANDLE;
+
+  // Q プリパス → レイマーチング → 画像を staging へコピー、を
+  // 1 submit で実行する (従来は readback が別 submit + staging 毎回
+  // 確保だった)。同期は runSync の完了待ち 1 回だけ。
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    runSync([&](VkCommandBuffer cmd) {
+      if(stamp) {
+        vkCmdResetQueryPool(cmd, renderTimestampPool_, 0, 3);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                            renderTimestampPool_, 0);
+      }
+      if(params.mode == LBMRenderMode::QIso) {
+        // Q 場プリパス: セルごとに Q を計算して Q バッファへ書く
+        detail::LBMSimPC qpc = pc;
+        qpc.auxIdx           = renderQFieldIdx_;
+        qpc.totalCells       = static_cast<uint32_t>(cells());
+        dispatch(cmd, *qFieldPipeline, qpc, static_cast<uint32_t>(cells()));
+        computeBarrier(cmd);
+      }
+      if(stamp)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                            renderTimestampPool_, 1);
+      dispatch(cmd, *marchPipeline, pc, static_cast<uint32_t>(pixels));
+      if(stamp)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                            renderTimestampPool_, 2);
+      // 画像バッファ (分割時はチャンク列) → staging
+      VkMemoryBarrier barrier{};
+      barrier.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0,
+                           nullptr, 0, nullptr);
+      size_t offset = 0;
+      for(size_t i = 0; i < renderImageChunkNames_.size() &&
+                        offset < pixels * 4;
+          ++i) {
+        const size_t n =
+            chunkSliceBytes(renderImageChunkNames_, i, pixels * 4, chunkBytes_);
+        VkBufferCopy region{0, offset, n};
+        vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(renderImageChunkNames_[i]),
+                        renderStaging_, 1, &region);
+        offset += n;
+      }
+      VkMemoryBarrier hostBarrier{};
+      hostBarrier.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      hostBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      hostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hostBarrier, 0,
+                           nullptr, 0, nullptr);
+    });
+    timing.dispatchMs = elapsedMs(t0);
+  }
+  if(stamp) {
+    uint64_t ts[3] = {};
+    if(vkGetQueryPoolResults(device_, renderTimestampPool_, 0, 3, sizeof(ts),
+                             ts, sizeof(uint64_t),
+                             VK_QUERY_RESULT_64_BIT |
+                                 VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+      const double nsPerTick = gpuTimestampPeriodNs;
+      if(params.mode == LBMRenderMode::QIso)
+        timing.gpuQFieldMs = double(ts[1] - ts[0]) * nsPerTick * 1e-6;
+      timing.gpuMarchMs = double(ts[2] - ts[1]) * nsPerTick * 1e-6;
     }
-    dispatch(cmd, renderPipeline(params.mode), pc,
-             static_cast<uint32_t>(pixels));
-  });
-  downloadLogicalRange(renderImageChunkNames_, 0, result.rgba.data(),
-                       pixels * 4);
-  const auto t1    = std::chrono::steady_clock::now();
-  result.renderMs  = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  }
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    vmaInvalidateAllocation(allocator_, renderStagingAlloc_, 0, pixels * 4);
+    std::memcpy(result.rgba.data(), renderStagingMapped_, pixels * 4);
+    timing.readbackMs = elapsedMs(t0);
+  }
+  timing.totalMs  = elapsedMs(totalT0);
+  result.timing   = timing;
+  result.renderMs = timing.dispatchMs + timing.readbackMs;
   return result;
 }
 
@@ -3053,7 +3295,8 @@ LBMMemoryReport LBMEngine::memoryReport() const {
   }
   r.auxiliaryBytes = macroBytes_ + initFieldBytes_ + brickListBytes_ +
                      forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
-                     meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_;
+                     meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_ +
+                     renderStagingBytes_ + slowListBytes_;
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;

@@ -782,8 +782,8 @@ TEST_CASE("Pyro GPU - MacCormack stays bounded when a blast hits a collider") {
 // 決定性: 同じシナリオを 2 回実行して場がビット一致すること
 // explosion_mg_upres 型 (radEscape: post が近傍密度を読む) と
 // fire_mixing 型 (mixing 燃焼: combustion が近傍燃料を読む) は、近傍読みが
-// in-place 書き込みと競合して実行ごとに結果が変わっていた (examples/pyro_bench の
-// 同名シナリオを scale 0.5 で再現)。近傍はパス前スナップショットから読むよう直した。
+// in-place 書き込みと競合して実行ごとに結果が変わっていた。
+// 近傍はパス前スナップショットから読むよう直した。
 // ═══════════════════════════════════════════════════════════════════════════
 namespace {
 

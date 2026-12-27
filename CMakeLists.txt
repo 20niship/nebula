@@ -291,7 +291,6 @@ endfunction()
 add_pyro_example(pyro_basic       examples/pyro_basic.cpp)
 add_pyro_example(pyro_cow_blast   examples/pyro_cow_blast.cpp)
 add_pyro_example(pyro_explosion   examples/pyro_explosion.cpp)
-add_pyro_example(pyro_bench       examples/pyro_bench.cpp)
 
 # ── benchmarks/warp: NVIDIA Warp との比較ベンチ (既定 OFF, CI 非対象) ────────
 option(NEBULA_BUILD_DEMOS "Build examples/demo (headless high-quality demos for Blender rendering)" OFF)

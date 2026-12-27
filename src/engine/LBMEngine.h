@@ -100,6 +100,15 @@ public:
   bool benchSkipColliderPass = false;
   bool benchSkipEmitterPass  = false;
 
+  // ホスト側転送・ストリーミングの固定 chunk バイト数 (Phase 2 項目3)。
+  // 初期場評価・flags 構築・macro/readPopulations readback・writeVTI・
+  // 統計集計はセル数比例のホスト配列を持たず、この chunk 単位で処理する
+  // (作業バッファ最大 1 chunk + staging 最大 1 chunk)。固体・非活性
+  // マスクの常駐は 2 bit/cell (0.25 B/cell) にビット詰めする。API が
+  // 全体配列を返す出力 (rho/velocity、readPopulations) 自体は呼び出し側
+  // の要求として残る。16 未満は理由付きエラー、64 MiB 超は 64 MiB に
+  // 丸める。削減前後の式は docs/LBM.md 参照。
+  size_t hostTransferChunkBytes = size_t(16) << 20;
   float cellSize = 1.0f;       // セルサイズ [m]
   float dt       = 1.0f;       // 1 ステップの物理時間 [s]
   glm::vec3 origin{0.0f};      // ドメイン最小角の世界座標 [m]
@@ -209,7 +218,7 @@ public:
   lbm::MemoryReport memoryReport() const;
   // sparse brick の (総数, 活性数)。brickSize=0 のときは (0,0)
   std::pair<int, int> brickStats() const {
-    return {totalBricks_, static_cast<int>(activeBricks_.size())};
+    return {totalBricks_, activeBrickCount_};
   }
   // 分布関数バッファ。分割バッファ時は先頭チャンク (plane 0 の先頭) のみを
   // 返す (全体は複数 SSBO に分かれるため単一 VkBuffer では表せない)。
@@ -290,8 +299,17 @@ private:
   size_t splitThreshold_ = 0; // 単一バッファ上限 (自動時は約 4 GiB)
   std::string shaderDir_;
 
-  std::vector<uint8_t> solidMask_;
-  std::vector<uint8_t> inactiveMask_;
+  // 固体・非活性マスクは 2 bit/cell にビット詰めして常駐する
+  // (bit0=固体、bit1=非活性、4 セル/byte = 0.25 B/cell)
+  std::vector<uint8_t> maskBits_;
+  size_t maskCells_ = 0; // maskBits_ が対応する公称セル数
+  bool solidAt(size_t idx) const {
+    return (maskBits_[idx >> 2] >> ((idx & 3) * 2)) & 1u;
+  }
+  bool inactiveAt(size_t idx) const {
+    return (maskBits_[idx >> 2] >> ((idx & 3) * 2 + 1)) & 1u;
+  }
+  void ensureMaskBits(); // maskCells_ != cells() なら 0 で作り直す
   std::function<void(int, int, int, double&, std::array<double, 3>&)> initialField_;
   double uniformRho_ = 1.0;
   std::array<double, 3> uniformU_{0.0, 0.0, 0.0};
@@ -307,7 +325,7 @@ private:
   size_t macroBytes_ = 0, initFieldBytes_ = 0, brickListBytes_ = 0;
   size_t forceScratchBytes_ = 0, forcePartialsBytes_ = 0;
   int totalBricks_ = 0;
-  std::vector<std::array<int, 3>> activeBricks_;
+  int activeBrickCount_ = 0; // 活性 brick 数 (リスト自体は常駐させない)
 
   // Emitter / Collider
   std::vector<std::shared_ptr<Emitter>> emitters_;
@@ -364,6 +382,22 @@ private:
   void recordUploadChunked(VkCommandBuffer cmd, const std::vector<std::string>& chunkNames,
                            const void* data, size_t bytes);
   void ensureMacroBuffer();
+  // 固定 chunk 転送 (staging は最大 1 chunk。セル数比例に確保しない)
+  size_t transferChunkBytes() const;
+  void uploadBufferRange(VkBuffer dst, size_t dstOffset, const void* src,
+                         size_t bytes) const;
+  void downloadBufferRange(VkBuffer src, size_t srcOffset, void* dst,
+                           size_t bytes) const;
+  // 論理バッファ (分割時は線形チャンク列) の区間 upload / download
+  void uploadLogicalRange(const std::vector<std::string>& chunkNames,
+                          size_t logicalOffset, const void* src, size_t bytes);
+  void downloadLogicalRange(const std::vector<std::string>& chunkNames,
+                            size_t logicalOffset, void* dst, size_t bytes) const;
   void readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const;
+  // macro カーネルを実行し、結果を chunk ごとにコールバックへ渡す
+  // (fn(先頭セル添字, vec4 配列 (u.xyz, rho), セル数))
+  void runMacroKernel();
+  void streamMacroChunks(
+      const std::function<void(size_t, const float*, size_t)>& fn);
   void runSync(const std::function<void(VkCommandBuffer)>& record);
 };

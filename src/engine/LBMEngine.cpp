@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 
@@ -543,26 +544,161 @@ size_t chunkSliceBytes(const std::vector<std::string>& chunkNames, size_t i,
 }
 } // namespace
 
+// ── 固定 chunk 転送 (Phase 2 項目3) ─────────────────────────────────────────
+// staging バッファは最大 1 chunk (hostTransferChunkBytes、既定 16 MiB、
+// 上限 64 MiB) だけ確保し、区間 copy を繰り返す。AttributeBuffer::upload
+// (全体 staging 確保) は LBM 経路では使わない。他エンジンへ影響しないよう
+// LBMEngine 内に閉じる。
+size_t LBMEngine::transferChunkBytes() const {
+  if(hostTransferChunkBytes < 16)
+    throw std::runtime_error(
+        "LBMEngine: hostTransferChunkBytes must be >= 16 bytes (got " +
+        std::to_string(hostTransferChunkBytes) + ")");
+  size_t chunk = std::min(hostTransferChunkBytes, size_t(64) << 20);
+  return chunk & ~size_t(15); // copy オフセットの整列のため 16 の倍数へ
+}
+
+namespace {
+// staging バッファ (固定 chunk) 経由の区間転送。upload=true で
+// host -> buffer、false で buffer -> host。
+void transferBufferRange(VkDevice device, VmaAllocator allocator,
+                         VkCommandPool cmdPool, VkQueue queue, size_t chunkBytes,
+                         bool upload, VkBuffer buffer, size_t bufferOffset,
+                         void* hostPtr, size_t bytes) {
+  if(bytes == 0) return;
+  const size_t stagingBytes = std::min(chunkBytes, bytes);
+  VkBufferCreateInfo bci{};
+  bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  bci.size        = stagingBytes;
+  bci.usage       = upload ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                           : VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  VmaAllocationCreateInfo aci{};
+  aci.usage = upload ? VMA_MEMORY_USAGE_CPU_TO_GPU : VMA_MEMORY_USAGE_GPU_TO_CPU;
+  aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  VkBuffer staging;
+  VmaAllocation alloc;
+  VmaAllocationInfo allocInfo{};
+  if(vmaCreateBuffer(allocator, &bci, &aci, &staging, &alloc, &allocInfo) !=
+     VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: staging buffer allocation failed");
+  struct Guard {
+    VmaAllocator allocator;
+    VkBuffer buffer;
+    VmaAllocation alloc;
+    ~Guard() { vmaDestroyBuffer(allocator, buffer, alloc); }
+  } guard{allocator, staging, alloc};
+
+  VkCommandBufferAllocateInfo cai{};
+  cai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  cai.commandPool        = cmdPool;
+  cai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cai.commandBufferCount = 1;
+  VkCommandBuffer cmd;
+  vkAllocateCommandBuffers(device, &cai, &cmd);
+  struct CmdGuard {
+    VkDevice device;
+    VkCommandPool pool;
+    VkCommandBuffer cmd;
+    ~CmdGuard() { vkFreeCommandBuffers(device, pool, 1, &cmd); }
+  } cmdGuard{device, cmdPool, cmd};
+
+  auto* host = static_cast<uint8_t*>(hostPtr);
+  for(size_t done = 0; done < bytes;) {
+    const size_t n = std::min(stagingBytes, bytes - done);
+    if(upload) std::memcpy(allocInfo.pMappedData, host + done, n);
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &begin);
+    VkBufferCopy region{};
+    if(upload) {
+      region.srcOffset = 0;
+      region.dstOffset = bufferOffset + done;
+      region.size      = n;
+      vkCmdCopyBuffer(cmd, staging, buffer, 1, &region);
+    } else {
+      region.srcOffset = bufferOffset + done;
+      region.dstOffset = 0;
+      region.size      = n;
+      vkCmdCopyBuffer(cmd, buffer, staging, 1, &region);
+    }
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo submit{};
+    submit.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers    = &cmd;
+    vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue);
+    if(!upload) std::memcpy(host + done, allocInfo.pMappedData, n);
+    done += n;
+  }
+}
+} // namespace
+
+void LBMEngine::uploadBufferRange(VkBuffer dst, size_t dstOffset, const void* src,
+                                  size_t bytes) const {
+  transferBufferRange(device_, allocator_, cmdPool_, queue_,
+                      transferChunkBytes(), true, dst, dstOffset,
+                      const_cast<void*>(src), bytes);
+}
+
+void LBMEngine::downloadBufferRange(VkBuffer src, size_t srcOffset, void* dst,
+                                    size_t bytes) const {
+  transferBufferRange(device_, allocator_, cmdPool_, queue_,
+                      transferChunkBytes(), false, src, srcOffset, dst, bytes);
+}
+
+void LBMEngine::uploadLogicalRange(const std::vector<std::string>& chunkNames,
+                                   size_t logicalOffset, const void* src,
+                                   size_t bytes) {
+  const auto* in = static_cast<const uint8_t*>(src);
+  size_t done    = 0;
+  while(done < bytes) {
+    const size_t offset = logicalOffset + done;
+    size_t chunkIdx     = 0;
+    size_t within       = offset;
+    size_t n            = bytes - done;
+    if(chunkNames.size() > 1) {
+      chunkIdx = offset / chunkBytes_;
+      within   = offset % chunkBytes_;
+      n        = std::min(n, chunkBytes_ - within);
+    }
+    uploadBufferRange(attrBuf_.getBuffer(chunkNames[chunkIdx]), within,
+                      in + done, n);
+    done += n;
+  }
+}
+
+void LBMEngine::downloadLogicalRange(const std::vector<std::string>& chunkNames,
+                                     size_t logicalOffset, void* dst,
+                                     size_t bytes) const {
+  auto* out   = static_cast<uint8_t*>(dst);
+  size_t done = 0;
+  while(done < bytes) {
+    const size_t offset = logicalOffset + done;
+    size_t chunkIdx     = 0;
+    size_t within       = offset;
+    size_t n            = bytes - done;
+    if(chunkNames.size() > 1) {
+      chunkIdx = offset / chunkBytes_;
+      within   = offset % chunkBytes_;
+      n        = std::min(n, chunkBytes_ - within);
+    }
+    downloadBufferRange(attrBuf_.getBuffer(chunkNames[chunkIdx]), within,
+                        out + done, n);
+    done += n;
+  }
+}
+
 void LBMEngine::uploadChunked(const std::vector<std::string>& chunkNames,
                               const void* data, size_t bytes) {
-  const auto* src = static_cast<const uint8_t*>(data);
-  size_t offset   = 0;
-  for(size_t i = 0; i < chunkNames.size() && offset < bytes; ++i) {
-    const size_t n = chunkSliceBytes(chunkNames, i, bytes, chunkBytes_);
-    attrBuf_.upload(chunkNames[i], src + offset, n, cmdPool_, queue_);
-    offset += n;
-  }
+  uploadLogicalRange(chunkNames, 0, data, bytes);
 }
 
 void LBMEngine::readChunked(const std::vector<std::string>& chunkNames, void* dst,
                             size_t bytes) const {
-  auto* out     = static_cast<uint8_t*>(dst);
-  size_t offset = 0;
-  for(size_t i = 0; i < chunkNames.size() && offset < bytes; ++i) {
-    const size_t n = chunkSliceBytes(chunkNames, i, bytes, chunkBytes_);
-    readBufferToCPU(attrBuf_.getBuffer(chunkNames[i]), out + offset, n);
-    offset += n;
-  }
+  downloadLogicalRange(chunkNames, 0, dst, bytes);
 }
 
 void LBMEngine::fillChunked(VkCommandBuffer cmd,
@@ -630,8 +766,8 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
        config.faces[axis * 2 + 1].type != lbm::FaceBC::Wall)
       hasZouHe_ = true;
   }
-  if(solidMask_.size() != cells()) solidMask_.assign(cells(), 0);
-  if(inactiveMask_.size() != cells()) inactiveMask_.assign(cells(), 0);
+  (void)transferChunkBytes(); // hostTransferChunkBytes の妥当性検査
+  ensureMaskBits();
 
   // 分割バッファ計画を確定し、bindless 予算を実 variant で検査する
   // (validateConfig は native/packed 両 variant の保守的判定のみ)。
@@ -771,7 +907,7 @@ void LBMEngine::cleanup() {
   macroBytes_ = initFieldBytes_ = brickListBytes_ = 0;
   forceScratchBytes_ = forcePartialsBytes_ = 0;
   totalBricks_ = 0;
-  activeBricks_.clear();
+  activeBrickCount_ = 0;
   prevRecordedColliders_.clear();
   hasColliderBuffers_ = false;
   colliderIdx_        = 0;
@@ -795,26 +931,43 @@ void LBMEngine::cleanup() {
   descriptorSet       = VK_NULL_HANDLE;
 }
 
+void LBMEngine::ensureMaskBits() {
+  if(maskCells_ == cells() && maskBits_.size() == (cells() + 3) / 4) return;
+  maskBits_.assign((cells() + 3) / 4, 0);
+  maskCells_ = cells();
+}
+
+namespace {
+// maskBits_ の 1 bit (bit=0: 固体、bit=1: 非活性) を設定する
+void setMaskBit(std::vector<uint8_t>& bits, size_t idx, int bit, bool value) {
+  const uint8_t m = static_cast<uint8_t>(1u << ((idx & 3) * 2 + bit));
+  if(value) bits[idx >> 2] |= m;
+  else bits[idx >> 2] &= static_cast<uint8_t>(~m);
+}
+} // namespace
+
 void LBMEngine::setSolidMask(const std::vector<uint8_t>& mask) {
   normalizeConfig(config);
   if(mask.size() != cells()) throw std::runtime_error("LBMEngine::setSolidMask: size mismatch");
-  solidMask_ = mask;
+  ensureMaskBits();
+  for(size_t i = 0; i < cells(); ++i) setMaskBit(maskBits_, i, 0, mask[i] != 0);
   if(initialized_) uploadFlagsAndInitial();
 }
 
 void LBMEngine::setSolidSDF(const std::vector<float>& sdf) {
   normalizeConfig(config);
   if(sdf.size() != cells()) throw std::runtime_error("LBMEngine::setSolidSDF: size mismatch");
-  std::vector<uint8_t> mask(cells());
-  for(size_t i = 0; i < cells(); ++i) mask[i] = (sdf[i] < 0.0f) ? 1 : 0;
-  setSolidMask(mask);
+  ensureMaskBits();
+  for(size_t i = 0; i < cells(); ++i) setMaskBit(maskBits_, i, 0, sdf[i] < 0.0f);
+  if(initialized_) uploadFlagsAndInitial();
 }
 
 void LBMEngine::setInactiveMask(const std::vector<uint8_t>& mask) {
   normalizeConfig(config);
   if(mask.size() != cells())
     throw std::runtime_error("LBMEngine::setInactiveMask: size mismatch");
-  inactiveMask_ = mask;
+  ensureMaskBits();
+  for(size_t i = 0; i < cells(); ++i) setMaskBit(maskBits_, i, 1, mask[i] != 0);
   if(initialized_) uploadFlagsAndInitial();
 }
 
@@ -865,26 +1018,14 @@ void LBMEngine::uploadFlagsAndInitial() {
            static_cast<size_t>(config.nx) * (y + static_cast<size_t>(config.ny) * z);
   };
 
-  // 初期場 (rho/u) はホストで構築してアップロードし、平衡分布への変換は
-  // lbm_init.comp (GPU) で行う。値の検査もここで済ませる。
-  std::vector<float> fieldData;
+  const size_t chunkBytes = transferChunkBytes();
+  ensureMaskBits();
+
+  // 初期場 (rho/u) は固定 chunk ごとにコールバック評価してアップロードし、
+  // 平衡分布への変換は lbm_init.comp (GPU) で行う。値の検査もここで済ませる。
+  // 検査で例外になった場合、初期場 GPU バッファは途中まで書かれているが
+  // 人口・ステップ数は変わらない (次回の初期化で全域を上書きする)。
   if(initialField_) {
-    fieldData.resize(cells() * 4);
-    for(int z = 0; z < config.nz; ++z)
-      for(int y = 0; y < config.ny; ++y)
-        for(int x = 0; x < config.nx; ++x) {
-          double rho = 1.0;
-          std::array<double, 3> u{0.0, 0.0, 0.0};
-          initialField_(x, y, z, rho, u);
-          if(!isFiniteVal(rho) || rho <= 0.0 || !isFiniteVal3(u))
-            throw std::runtime_error(
-                "LBMEngine::initializeField: rho must be > 0 and u finite at every cell");
-          const size_t base = nominalIndex(x, y, z) * 4;
-          fieldData[base + 0] = static_cast<float>(u[0]);
-          fieldData[base + 1] = static_cast<float>(u[1]);
-          fieldData[base + 2] = static_cast<float>(u[2]);
-          fieldData[base + 3] = static_cast<float>(rho);
-        }
     if(!hasInitField_) {
       if(!split_ && cells() * 16 > splitThreshold_)
         throw std::runtime_error(
@@ -900,177 +1041,195 @@ void LBMEngine::uploadFlagsAndInitial() {
                                    initFieldChunkNames_);
       hasInitField_ = true;
     }
-    uploadChunked(initFieldChunkNames_, fieldData.data(),
-                  fieldData.size() * sizeof(float));
+    const size_t blockCells = std::max<size_t>(1, chunkBytes / 16);
+    std::vector<float> buf(blockCells * 4);
+    size_t idx = 0;
+    int x = 0, y = 0, z = 0;
+    while(idx < cells()) {
+      const size_t n = std::min(blockCells, cells() - idx);
+      for(size_t k = 0; k < n; ++k) {
+        double rho = 1.0;
+        std::array<double, 3> u{0.0, 0.0, 0.0};
+        initialField_(x, y, z, rho, u);
+        if(!isFiniteVal(rho) || rho <= 0.0 || !isFiniteVal3(u))
+          throw std::runtime_error(
+              "LBMEngine::initializeField: rho must be > 0 and u finite at every cell");
+        buf[k * 4 + 0] = static_cast<float>(u[0]);
+        buf[k * 4 + 1] = static_cast<float>(u[1]);
+        buf[k * 4 + 2] = static_cast<float>(u[2]);
+        buf[k * 4 + 3] = static_cast<float>(rho);
+        if(++x == config.nx) { x = 0; if(++y == config.ny) { y = 0; ++z; } }
+      }
+      uploadLogicalRange(initFieldChunkNames_, idx * 16, buf.data(), n * 16);
+      idx += n;
+    }
   }
 
-  // flags 構築 (境界マスク構築であり物理演算ではない)
+  // flags 構築 (境界マスク構築であり物理演算ではない)。セル種別は全体座標
+  // から解析的に求め、固定 chunk ごとに構築・アップロードする (タイル全体の
+  // flags 配列をホストに持たない)。
+  auto typeAt = [&](const int global[3]) -> uint8_t {
+    int outsideNonPeriodic = 0;
+    int outsideAxis = -1, outsideSide = 0;
+    bool inside = true;
+    for(int axis = 0; axis < 3; ++axis) {
+      if(global[axis] >= 0 && global[axis] < dims[axis]) continue;
+      inside = false;
+      if(axis < info.dim && !config.periodic[axis]) {
+        ++outsideNonPeriodic;
+        outsideAxis = axis;
+        outsideSide = global[axis] < 0 ? 0 : 1;
+      }
+    }
+    if(inside) {
+      const size_t nidx = nominalIndex(global[0], global[1], global[2]);
+      return solidAt(nidx) ? static_cast<uint8_t>(lbm::CellFlag::Solid)
+             : inactiveAt(nidx)
+                 ? static_cast<uint8_t>(lbm::CellFlag::Inactive)
+                 : static_cast<uint8_t>(lbm::CellFlag::Fluid);
+    }
+    if(outsideNonPeriodic == 1) {
+      const auto type = config.faces[outsideAxis * 2 + outsideSide].type;
+      return type == lbm::FaceBC::ZouHeVelocity
+                 ? static_cast<uint8_t>(lbm::CellFlag::GhostZouHeVelocity)
+             : type == lbm::FaceBC::ZouHeDensity
+                 ? static_cast<uint8_t>(lbm::CellFlag::GhostZouHeDensity)
+                 : static_cast<uint8_t>(lbm::CellFlag::GhostWall);
+    }
+    if(outsideNonPeriodic > 1)
+      return static_cast<uint8_t>(lbm::CellFlag::Solid); // 角・辺
+    int wrapped[3];
+    for(int axis = 0; axis < 3; ++axis)
+      wrapped[axis] = ((global[axis] % dims[axis]) + dims[axis]) % dims[axis];
+    const size_t nidx = nominalIndex(wrapped[0], wrapped[1], wrapped[2]);
+    return solidAt(nidx) ? static_cast<uint8_t>(lbm::CellFlag::Solid)
+           : inactiveAt(nidx)
+               ? static_cast<uint8_t>(lbm::CellFlag::Inactive)
+               : static_cast<uint8_t>(lbm::CellFlag::Fluid);
+  };
+  const bool wallLean = hasBenchDefine("LBM_BENCH_WALL_LEAN");
+  std::vector<uint8_t> flagBuf(chunkBytes);
   for(const Tile& tile : tiles_) {
-    std::vector<uint8_t> flags(tile.flagsBytes, 0);
-    for(int iz = 0; iz < tile.internal[2]; ++iz)
-      for(int iy = 0; iy < tile.internal[1]; ++iy)
-        for(int ix = 0; ix < tile.internal[0]; ++ix) {
-          const int local[3]  = {ix - hv[0], iy - hv[1], iz - hv[2]};
-          const int global[3] = {tile.origin[0] + local[0], tile.origin[1] + local[1],
-                                 tile.origin[2] + local[2]};
-          uint8_t flag;
-          int outsideNonPeriodic = 0;
-          int outsideAxis = -1, outsideSide = 0;
-          bool inside = true;
-          for(int axis = 0; axis < 3; ++axis) {
-            if(global[axis] >= 0 && global[axis] < dims[axis]) continue;
-            inside = false;
-            if(axis < info.dim && !config.periodic[axis]) {
-              ++outsideNonPeriodic;
-              outsideAxis = axis;
-              outsideSide = global[axis] < 0 ? 0 : 1;
-            }
-          }
-          if(inside) {
-            const size_t nidx = nominalIndex(global[0], global[1], global[2]);
-            flag = solidMask_[nidx] ? static_cast<uint8_t>(lbm::CellFlag::Solid)
-                   : inactiveMask_[nidx]
-                       ? static_cast<uint8_t>(lbm::CellFlag::Inactive)
-                       : static_cast<uint8_t>(lbm::CellFlag::Fluid);
-          } else if(outsideNonPeriodic == 1) {
-            const auto type = config.faces[outsideAxis * 2 + outsideSide].type;
-            flag = type == lbm::FaceBC::ZouHeVelocity
-                       ? static_cast<uint8_t>(lbm::CellFlag::GhostZouHeVelocity)
-                   : type == lbm::FaceBC::ZouHeDensity
-                       ? static_cast<uint8_t>(lbm::CellFlag::GhostZouHeDensity)
-                       : static_cast<uint8_t>(lbm::CellFlag::GhostWall);
-          } else if(outsideNonPeriodic > 1) {
-            flag = static_cast<uint8_t>(lbm::CellFlag::Solid); // 角・辺
-          } else {
-            int wrapped[3];
-            for(int axis = 0; axis < 3; ++axis)
-              wrapped[axis] = ((global[axis] % dims[axis]) + dims[axis]) % dims[axis];
-            const size_t nidx = nominalIndex(wrapped[0], wrapped[1], wrapped[2]);
-            flag = solidMask_[nidx] ? static_cast<uint8_t>(lbm::CellFlag::Solid)
-                   : inactiveMask_[nidx]
-                       ? static_cast<uint8_t>(lbm::CellFlag::Inactive)
-                       : static_cast<uint8_t>(lbm::CellFlag::Fluid);
-          }
-          const size_t internalIdx =
-              static_cast<size_t>(ix) +
-              static_cast<size_t>(tile.internal[0]) *
-                  (iy + static_cast<size_t>(tile.internal[1]) * iz);
-          flags[internalIdx] = flag;
-        }
-    // 内部セル印 (0x80): 全近傍が流体セルである担当セルに付け、
-    // lbm_step.comp の fast path (近傍 flag 読み・wrap 省略) を有効化する。
-    // 近傍がタイル外でもドメイン内なら halo の flag で判定でき、AB の
-    // halo ステージング書き込み先とも一致する。周期境界の外の近傍は
-    // 巻き戻し先が流体なら fast に入れる (halo 層への読み書きは
-    // lbm_periodic_halo.comp のコピー pass が反対側とつなぐ。AB の
-    // decomposition 時は halo exchange が担う)。非周期面・固体・Zou-He
-    // ghost が近傍にあるセルは従来どおり slow path。
-    for(int lz = 0; lz < tile.size[2]; ++lz)
-      for(int ly = 0; ly < tile.size[1]; ++ly)
-        for(int lx = 0; lx < tile.size[0]; ++lx) {
-          const int local[3]  = {lx, ly, lz};
-          const size_t idx    = static_cast<size_t>(lx + hv[0]) +
-                             static_cast<size_t>(tile.internal[0]) *
-                                 ((ly + hv[1]) +
-                                  static_cast<size_t>(tile.internal[1]) * (lz + hv[2]));
-          if(flags[idx] != static_cast<uint8_t>(lbm::CellFlag::Fluid)) continue;
+    size_t idx = 0;
+    int ix = 0, iy = 0, iz = 0;
+    while(idx < tile.internalCells) {
+      const size_t n = std::min(chunkBytes, tile.internalCells - idx);
+      for(size_t k = 0; k < n; ++k) {
+        const int local[3]  = {ix - hv[0], iy - hv[1], iz - hv[2]};
+        const int global[3] = {tile.origin[0] + local[0],
+                               tile.origin[1] + local[1],
+                               tile.origin[2] + local[2]};
+        uint8_t flag = typeAt(global);
+        const bool owned = local[0] >= 0 && local[0] < tile.size[0] &&
+                           local[1] >= 0 && local[1] < tile.size[1] &&
+                           local[2] >= 0 && local[2] < tile.size[2];
+        if(owned && flag == static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+          // 内部セル印 (0x80): 全近傍が流体セルである担当セルに付け、
+          // lbm_step.comp の fast path を有効化する。近傍がタイル外でも
+          // ドメイン内なら halo の種別で判定でき、周期境界の外の近傍は
+          // 巻き戻し先で判定する (halo 層への読み書きは periodic halo /
+          // halo exchange がつなぐ)。非周期面・固体・Zou-He ghost が
+          // 近傍にあるセルは従来どおり slow path。
           bool fast = true;
           for(const auto& e : info.e) {
-            const int ng[3] = {tile.origin[0] + local[0] + e[0],
-                               tile.origin[1] + local[1] + e[1],
-                               tile.origin[2] + local[2] + e[2]};
+            const int ng[3] = {global[0] + e[0], global[1] + e[1],
+                               global[2] + e[2]};
             for(int axis = 0; axis < 3; ++axis) {
               if(ng[axis] >= 0 && ng[axis] < dims[axis]) continue;
               if(!periodicFastAxis(axis)) fast = false;
             }
             if(!fast) break;
-            const size_t nidx =
-                static_cast<size_t>(lx + e[0] + hv[0]) +
-                static_cast<size_t>(tile.internal[0]) *
-                    ((ly + e[1] + hv[1]) +
-                     static_cast<size_t>(tile.internal[1]) * (lz + e[2] + hv[2]));
-            if((flags[nidx] & 0x3f) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+            if(typeAt(ng) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
               fast = false;
               break;
             }
           }
-          if(fast) flags[idx] |= 0x80;
-        }
-    // 「壁面のみ slow」印 (0x40、LBM_BENCH_WALL_LEAN 時のみ): fast でない
-    // 流体セルのうち、非流体の近傍が非周期面の外だけであるものに付ける。
-    // lbm_step.comp が近傍 flag 読みなしで反射方向を決められる。固体・
-    // 非活性・周期巻き戻し先の固体に接するセルには付かない。既定構成
-    // (define なし) では印を付けず flags は従来どおり。Collider pass は
-    // 印を付け直さないため再構築範囲内では消えるが、範囲外 (物体から
-    // 余白以上離れたセル) では近傍が変わらないので印は有効なまま。
-    if(hasBenchDefine("LBM_BENCH_WALL_LEAN")) {
-      for(int lz = 0; lz < tile.size[2]; ++lz)
-        for(int ly = 0; ly < tile.size[1]; ++ly)
-          for(int lx = 0; lx < tile.size[0]; ++lx) {
-            const int local[3] = {lx, ly, lz};
-            const size_t idx   = static_cast<size_t>(lx + hv[0]) +
-                               static_cast<size_t>(tile.internal[0]) *
-                                   ((ly + hv[1]) +
-                                    static_cast<size_t>(tile.internal[1]) * (lz + hv[2]));
-            if(flags[idx] != static_cast<uint8_t>(lbm::CellFlag::Fluid)) continue;
+          if(fast) {
+            flag |= 0x80;
+          } else if(wallLean) {
+            // 「壁面のみ slow」印 (0x40、LBM_BENCH_WALL_LEAN 時のみ):
+            // 非流体の近傍が非周期面の外だけであるセルに付ける。既定
+            // 構成では付けず flags は従来どおり。Collider pass は印を
+            // 付け直さないため再構築範囲内では消えるが、範囲外では
+            // 近傍が変わらないので印は有効なまま。
             bool wallOnly = true;
             for(const auto& e : info.e) {
-              const int ng[3] = {tile.origin[0] + local[0] + e[0],
-                                 tile.origin[1] + local[1] + e[1],
-                                 tile.origin[2] + local[2] + e[2]};
+              const int ng[3] = {global[0] + e[0], global[1] + e[1],
+                                 global[2] + e[2]};
               bool outsideNonPeriodic = false;
               for(int axis = 0; axis < 3; ++axis)
                 if((ng[axis] < 0 || ng[axis] >= dims[axis]) &&
                    !(axis < info.dim && config.periodic[axis]))
                   outsideNonPeriodic = true;
-              if(outsideNonPeriodic) continue; // 壁/Zou-He ghost/角: 位置で決まる
-              const size_t nidx =
-                  static_cast<size_t>(lx + e[0] + hv[0]) +
-                  static_cast<size_t>(tile.internal[0]) *
-                      ((ly + e[1] + hv[1]) +
-                       static_cast<size_t>(tile.internal[1]) * (lz + e[2] + hv[2]));
-              // ドメイン内近傍と周期巻き戻し先 (halo flag) は流体でなければならない
-              if((flags[nidx] & 0x3f) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+              if(outsideNonPeriodic) continue;
+              if(typeAt(ng) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
                 wallOnly = false;
                 break;
               }
             }
-            if(wallOnly) flags[idx] |= 0x40;
+            if(wallOnly) flag |= 0x40;
           }
+        }
+        flagBuf[k] = flag;
+        if(++ix == tile.internal[0]) {
+          ix = 0;
+          if(++iy == tile.internal[1]) { iy = 0; ++iz; }
+        }
+      }
+      uploadLogicalRange(tile.flagsChunkNames, idx, flagBuf.data(), n);
+      if(hasColliderBuffers_)
+        uploadLogicalRange(tile.baseFlagsChunkNames, idx, flagBuf.data(), n);
+      idx += n;
     }
-    uploadChunked(tile.flagsChunkNames, flags.data(), flags.size());
-    if(hasColliderBuffers_)
-      uploadChunked(tile.baseFlagsChunkNames, flags.data(), flags.size());
+    // 要素整列の padding は 0 で埋める (従来の全体配列アップロードと同じ)
+    if(tile.flagsBytes > tile.internalCells) {
+      const std::vector<uint8_t> zeros(tile.flagsBytes - tile.internalCells, 0);
+      uploadLogicalRange(tile.flagsChunkNames, tile.internalCells,
+                         zeros.data(), zeros.size());
+      if(hasColliderBuffers_)
+        uploadLogicalRange(tile.baseFlagsChunkNames, tile.internalCells,
+                           zeros.data(), zeros.size());
+    }
   }
   emitterStepsDone_.assign(emitters_.size(), 0);
 
-  // sparse brick 活性リスト
-  activeBricks_.clear();
+  // sparse brick 活性リスト (リスト自体は常駐させず、chunk ごとに
+  // アップロードして個数だけ保持する)
+  activeBrickCount_ = 0;
   if(config.brickSize > 0) {
     const int bs = config.brickSize;
+    auto brickActive = [&](int bx, int by, int bz) {
+      for(int z = bz; z < std::min(bz + bs, config.nz); ++z)
+        for(int y = by; y < std::min(by + bs, config.ny); ++y)
+          for(int x = bx; x < std::min(bx + bs, config.nx); ++x) {
+            const size_t nidx = nominalIndex(x, y, z);
+            if(!solidAt(nidx) && !inactiveAt(nidx)) return true;
+          }
+      return false;
+    };
+    const size_t blockBricks = std::max<size_t>(1, chunkBytes / 12);
+    std::vector<int32_t> origins(blockBricks * 3);
+    size_t filled = 0;
     for(int bz = 0; bz < config.nz; bz += bs)
       for(int by = 0; by < config.ny; by += bs)
         for(int bx = 0; bx < config.nx; bx += bs) {
-          bool active = false;
-          for(int z = bz; z < std::min(bz + bs, config.nz) && !active; ++z)
-            for(int y = by; y < std::min(by + bs, config.ny) && !active; ++y)
-              for(int x = bx; x < std::min(bx + bs, config.nx); ++x) {
-                const size_t nidx = nominalIndex(x, y, z);
-                if(!solidMask_[nidx] && !inactiveMask_[nidx]) { active = true; break; }
-              }
-          if(active) activeBricks_.push_back({bx, by, bz});
+          if(!brickActive(bx, by, bz)) continue;
+          origins[filled * 3 + 0] = bx;
+          origins[filled * 3 + 1] = by;
+          origins[filled * 3 + 2] = bz;
+          ++filled;
+          ++activeBrickCount_;
+          if(filled == blockBricks) {
+            uploadLogicalRange(brickListChunkNames_,
+                               static_cast<size_t>(activeBrickCount_ - filled) * 12,
+                               origins.data(), filled * 12);
+            filled = 0;
+          }
         }
-    if(!activeBricks_.empty()) {
-      std::vector<int32_t> origins;
-      origins.reserve(activeBricks_.size() * 3);
-      for(const auto& b : activeBricks_) {
-        origins.push_back(b[0]);
-        origins.push_back(b[1]);
-        origins.push_back(b[2]);
-      }
-      uploadChunked(brickListChunkNames_, origins.data(),
-                    origins.size() * sizeof(int32_t));
-    }
+    if(filled > 0)
+      uploadLogicalRange(brickListChunkNames_,
+                         static_cast<size_t>(activeBrickCount_ - filled) * 12,
+                         origins.data(), filled * 12);
   }
 
   cur_  = 0;
@@ -1800,7 +1959,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       if(config.brickSize > 0) {
         const uint32_t bs = static_cast<uint32_t>(config.brickSize);
         const uint32_t brickCells = (info.dim == 2) ? bs * bs : bs * bs * bs;
-        count = static_cast<uint32_t>(activeBricks_.size()) * brickCells;
+        count = static_cast<uint32_t>(activeBrickCount_) * brickCells;
       } else {
         count = static_cast<uint32_t>(tile.size[0]) * static_cast<uint32_t>(tile.size[1]) *
                 static_cast<uint32_t>(tile.size[2]);
@@ -1858,43 +2017,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
 }
 
 void LBMEngine::readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const {
-  VkBuffer staging;
-  VmaAllocation alloc;
-  VkBufferCreateInfo bci{};
-  bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-  bci.size        = bytes;
-  bci.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  VmaAllocationCreateInfo aci{};
-  aci.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
-  aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
-  VmaAllocationInfo allocInfo{};
-  if(vmaCreateBuffer(allocator_, &bci, &aci, &staging, &alloc, &allocInfo) != VK_SUCCESS)
-    throw std::runtime_error("LBMEngine: staging buffer allocation failed");
-
-  VkCommandBufferAllocateInfo cai{};
-  cai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-  cai.commandPool        = cmdPool_;
-  cai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  cai.commandBufferCount = 1;
-  VkCommandBuffer cmd;
-  vkAllocateCommandBuffers(device_, &cai, &cmd);
-  VkCommandBufferBeginInfo begin{};
-  begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vkBeginCommandBuffer(cmd, &begin);
-  VkBufferCopy region{0, 0, bytes};
-  vkCmdCopyBuffer(cmd, src, staging, 1, &region);
-  vkEndCommandBuffer(cmd);
-  VkSubmitInfo submit{};
-  submit.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-  submit.commandBufferCount = 1;
-  submit.pCommandBuffers    = &cmd;
-  vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE);
-  vkQueueWaitIdle(queue_);
-  std::memcpy(dst, allocInfo.pMappedData, bytes);
-  vkFreeCommandBuffers(device_, cmdPool_, 1, &cmd);
-  vmaDestroyBuffer(allocator_, staging, alloc);
+  downloadBufferRange(src, 0, dst, bytes);
 }
 
 void LBMEngine::ensureMacroBuffer() {
@@ -1904,8 +2027,7 @@ void LBMEngine::ensureMacroBuffer() {
   hasMacro_ = true;
 }
 
-void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
-                                              std::vector<float>& velocityXYZ) {
+void LBMEngine::runMacroKernel() {
   if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
   ensureMacroBuffer();
   const bool aa        = (config.streaming == lbm::Streaming::AA);
@@ -1920,16 +2042,35 @@ void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
       dispatch(cmd, pipelines().macro, pc, count);
     }
   });
-  std::vector<float> macro(cells() * 4);
-  readChunked(macroChunkNames_, macro.data(), macro.size() * sizeof(float));
+}
+
+void LBMEngine::streamMacroChunks(
+    const std::function<void(size_t, const float*, size_t)>& fn) {
+  // macro バッファ (vec4/cell) を固定 chunk ごとに読み戻して渡す。
+  // 全体配列の中間コピーは持たない。
+  const size_t blockCells = std::max<size_t>(1, transferChunkBytes() / 16);
+  std::vector<float> buf(blockCells * 4);
+  for(size_t idx = 0; idx < cells();) {
+    const size_t n = std::min(blockCells, cells() - idx);
+    downloadLogicalRange(macroChunkNames_, idx * 16, buf.data(), n * 16);
+    fn(idx, buf.data(), n);
+    idx += n;
+  }
+}
+
+void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
+                                              std::vector<float>& velocityXYZ) {
+  runMacroKernel();
   rho.assign(cells(), 0.0f);
   velocityXYZ.assign(cells() * 3, 0.0f);
-  for(size_t i = 0; i < cells(); ++i) {
-    velocityXYZ[i * 3 + 0] = macro[i * 4 + 0];
-    velocityXYZ[i * 3 + 1] = macro[i * 4 + 1];
-    velocityXYZ[i * 3 + 2] = macro[i * 4 + 2];
-    rho[i]                 = macro[i * 4 + 3];
-  }
+  streamMacroChunks([&](size_t idx, const float* macro, size_t n) {
+    for(size_t k = 0; k < n; ++k) {
+      velocityXYZ[(idx + k) * 3 + 0] = macro[k * 4 + 0];
+      velocityXYZ[(idx + k) * 3 + 1] = macro[k * 4 + 1];
+      velocityXYZ[(idx + k) * 3 + 2] = macro[k * 4 + 2];
+      rho[idx + k]                   = macro[k * 4 + 3];
+    }
+  });
 }
 
 void LBMEngine::readPopulations(std::vector<float>& out) {
@@ -1938,114 +2079,137 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
   const auto hv                = haloVec(info);
   out.assign(static_cast<size_t>(info.q) * cells(), 0.0f);
   const bool aaOdd = (config.streaming == lbm::Streaming::AA) && (step_ % 2 == 1);
-  const int dims[3] = {config.nx, config.ny, config.nz};
+  const BufferLayout layout = bufferLayout(config, info, fp16Native_);
+  const size_t chunkBytes   = transferChunkBytes();
+  std::vector<uint8_t> raw(chunkBytes);
 
+  // 分布関数を plane ごとに固定 chunk で読み戻し、担当セルの人口へ
+  // 直接 scatter する (タイル全体の生データ配列を持たない)。
+  // AA 奇相ではスロット s @ y が担当セル x = y - e_s の人口
+  // g_{opp(s)}(x) に対応する。halo コピー側だけが担当セルへ届くため
+  // 二重書きにはならない。ただし周期境界の外にある halo スロットは、
+  // 巻き戻し先セルが同じタイルに属する場合は古い値 (単一ドメインでは
+  // 周期 halo コピーは奇相ステップ直前まで行われない) なので使わず、
+  // 巻き戻し先の担当スロット側を周期 wrap して読む。巻き戻し先が
+  // 隣接タイルにある場合は pre-exchange 済みの halo コピーが正。
+  const int dims[3] = {config.nx, config.ny, config.nz};
   for(const Tile& tile : tiles_) {
-    std::vector<uint8_t> raw(tile.distBytes);
-    if(!split_) {
-      readBufferToCPU(attrBuf_.getBuffer(tile.distChunkNames[cur_][0]),
-                      raw.data(), raw.size());
-    } else {
-      // plane-major チャンク列を論理レイアウト (plane 連続) へ再構成する
-      const BufferLayout layout = bufferLayout(config, info, fp16Native_);
-      const size_t chunkElems   = chunkBytes_ / layout.distElem;
-      const size_t nChunks      = ceilDivSize(tile.internalCells, chunkElems);
-      for(size_t plane = 0; plane < layout.planes; ++plane)
-        for(size_t c = 0; c < nChunks; ++c) {
-          const size_t elems =
-              std::min(chunkElems, tile.internalCells - c * chunkElems);
-          const size_t offset =
-              (plane * tile.internalCells + c * chunkElems) * layout.distElem;
-          readBufferToCPU(
-              attrBuf_.getBuffer(tile.distChunkNames[cur_][plane * nChunks + c]),
-              raw.data() + offset, elems * layout.distElem);
+    const size_t chunkElems =
+        split_ ? chunkBytes_ / layout.distElem : tile.internalCells;
+    const size_t nChunks = ceilDivSize(tile.internalCells, chunkElems);
+    auto scatter = [&](int dir, const int local[3], float v) {
+      int global[3];
+      for(int axis = 0; axis < 3; ++axis) {
+        const int srcGlobal = tile.origin[axis] + local[axis];
+        if(config.periodic[axis] &&
+           (srcGlobal < 0 || srcGlobal >= dims[axis])) {
+          const int wrapped =
+              ((srcGlobal % dims[axis]) + dims[axis]) % dims[axis];
+          if(wrapped >= tile.origin[axis] &&
+             wrapped < tile.origin[axis] + tile.size[axis])
+            return; // 同タイル担当スロット側が正
         }
-    }
-    auto rawPop = [&](int dir, size_t internalIdx) -> float {
-      if(config.storage == lbm::Storage::FP32) {
-        float v;
-        std::memcpy(&v, raw.data() + (static_cast<size_t>(dir) * tile.internalCells +
-                                      internalIdx) * sizeof(float),
-                    sizeof(float));
-        return v;
+        global[axis] = srcGlobal -
+                       (aaOdd ? info.e[dir][axis] : 0);
+        if(config.periodic[axis])
+          global[axis] =
+              ((global[axis] % dims[axis]) + dims[axis]) % dims[axis];
+        if(global[axis] < tile.origin[axis] ||
+           global[axis] >= tile.origin[axis] + tile.size[axis])
+          return;
       }
-      uint16_t h;
-      if(fp16Native_) {
-        std::memcpy(&h, raw.data() + (static_cast<size_t>(dir) * tile.internalCells +
-                                      internalIdx) * sizeof(uint16_t),
-                    sizeof(uint16_t));
-      } else {
-        uint32_t word;
-        std::memcpy(&word, raw.data() + (static_cast<size_t>(dir >> 1) * tile.internalCells +
-                                         internalIdx) * sizeof(uint32_t),
-                    sizeof(uint32_t));
-        h = static_cast<uint16_t>((dir & 1) ? (word >> 16) : (word & 0xffffu));
-      }
-      return decodeHalf(h) + static_cast<float>(info.w[dir]);
+      const size_t nidx =
+          static_cast<size_t>(global[0]) +
+          static_cast<size_t>(config.nx) *
+              (global[1] + static_cast<size_t>(config.ny) * global[2]);
+      if(solidAt(nidx) || inactiveAt(nidx)) return;
+      const int outDir = aaOdd ? info.opp[dir] : dir;
+      out[static_cast<size_t>(outDir) * cells() + nidx] = v;
     };
-    auto internalIndex = [&](const std::array<int, 3>& local) {
-      return static_cast<size_t>(local[0] + hv[0]) +
-             static_cast<size_t>(tile.internal[0]) *
-                 (static_cast<size_t>(local[1] + hv[1]) +
-                  static_cast<size_t>(tile.internal[1]) *
-                      static_cast<size_t>(local[2] + hv[2]));
-    };
-    for(int lz = 0; lz < tile.size[2]; ++lz)
-      for(int ly = 0; ly < tile.size[1]; ++ly)
-        for(int lx = 0; lx < tile.size[0]; ++lx) {
-          const std::array<int, 3> global{tile.origin[0] + lx, tile.origin[1] + ly,
-                                          tile.origin[2] + lz};
-          const size_t nidx = static_cast<size_t>(global[0]) +
-                              static_cast<size_t>(config.nx) *
-                                  (global[1] + static_cast<size_t>(config.ny) * global[2]);
-          if(solidMask_[nidx] || inactiveMask_[nidx]) continue;
-          for(int i = 0; i < info.q; ++i) {
-            int dir;
-            std::array<int, 3> local;
-            if(!aaOdd) {
-              dir   = i;
-              local = {lx, ly, lz};
-            } else {
-              dir = info.opp[i];
-              std::array<int, 3> srcGlobal{global[0] - info.e[i][0],
-                                           global[1] - info.e[i][1],
-                                           global[2] - info.e[i][2]};
-              if(!decomposed_) {
-                for(int axis = 0; axis < 3; ++axis)
-                  if(config.periodic[axis])
-                    srcGlobal[axis] =
-                        ((srcGlobal[axis] % dims[axis]) + dims[axis]) % dims[axis];
-              }
-              local = {srcGlobal[0] - tile.origin[0], srcGlobal[1] - tile.origin[1],
-                       srcGlobal[2] - tile.origin[2]};
+    for(size_t plane = 0; plane < layout.planes; ++plane) {
+      size_t idx = 0;
+      while(idx < tile.internalCells) {
+        size_t blockEnd = std::min(tile.internalCells,
+                                   idx + std::max<size_t>(1, chunkBytes / layout.distElem));
+        if(split_)
+          blockEnd = std::min(blockEnd, (idx / chunkElems + 1) * chunkElems);
+        const size_t n = blockEnd - idx;
+        if(split_) {
+          const size_t c = idx / chunkElems;
+          downloadBufferRange(
+              attrBuf_.getBuffer(tile.distChunkNames[cur_][plane * nChunks + c]),
+              (idx % chunkElems) * layout.distElem, raw.data(),
+              n * layout.distElem);
+        } else {
+          downloadBufferRange(attrBuf_.getBuffer(tile.distChunkNames[cur_][0]),
+                              (plane * tile.internalCells + idx) * layout.distElem,
+                              raw.data(), n * layout.distElem);
+        }
+        int ix = static_cast<int>(idx % static_cast<size_t>(tile.internal[0]));
+        int iy = static_cast<int>((idx / static_cast<size_t>(tile.internal[0])) %
+                                  static_cast<size_t>(tile.internal[1]));
+        int iz = static_cast<int>(idx / (static_cast<size_t>(tile.internal[0]) *
+                                         static_cast<size_t>(tile.internal[1])));
+        for(size_t k = 0; k < n; ++k) {
+          const int local[3] = {ix - hv[0], iy - hv[1], iz - hv[2]};
+          if(config.storage == lbm::Storage::FP32) {
+            float v;
+            std::memcpy(&v, raw.data() + k * sizeof(float), sizeof(float));
+            scatter(static_cast<int>(plane), local, v);
+          } else if(fp16Native_) {
+            uint16_t h;
+            std::memcpy(&h, raw.data() + k * sizeof(uint16_t), sizeof(uint16_t));
+            const int dir = static_cast<int>(plane);
+            scatter(dir, local,
+                    decodeHalf(h) + static_cast<float>(info.w[dir]));
+          } else {
+            uint32_t word;
+            std::memcpy(&word, raw.data() + k * sizeof(uint32_t), sizeof(uint32_t));
+            for(int half = 0; half < 2; ++half) {
+              const int dir = static_cast<int>(plane) * 2 + half;
+              if(dir >= info.q) break;
+              const uint16_t h =
+                  static_cast<uint16_t>(half ? (word >> 16) : (word & 0xffffu));
+              scatter(dir, local,
+                      decodeHalf(h) + static_cast<float>(info.w[dir]));
             }
-            out[static_cast<size_t>(i) * cells() + nidx] =
-                rawPop(dir, internalIndex(local));
+          }
+          if(++ix == tile.internal[0]) {
+            ix = 0;
+            if(++iy == tile.internal[1]) { iy = 0; ++iz; }
           }
         }
+        idx = blockEnd;
+      }
+    }
   }
 }
 
 lbm::Stats LBMEngine::computeStats() {
-  std::vector<float> rho, vel;
-  computeMacroscopicAndReadback(rho, vel);
+  runMacroKernel();
   lbm::Stats s;
   s.step = step_;
   size_t fluidCells = 0;
-  for(size_t i = 0; i < cells(); ++i) {
-    if(solidMask_[i] || inactiveMask_[i]) continue;
-    if(collidersEnabled_ && rho[i] == 0.0f) continue; // Collider 固体セル
-    ++fluidCells;
-    const double r  = rho[i];
-    const double ux = vel[i * 3 + 0], uy = vel[i * 3 + 1], uz = vel[i * 3 + 2];
-    if(!isFiniteVal(r) || !isFiniteVal(ux) || !isFiniteVal(uy) || !isFiniteVal(uz)) s.finite = false;
-    s.mass += r;
-    s.kineticEnergy += 0.5 * r * (ux * ux + uy * uy + uz * uz);
-    s.maxSpeed = std::max(s.maxSpeed, std::sqrt(ux * ux + uy * uy + uz * uz));
-    s.momentum[0] += r * ux;
-    s.momentum[1] += r * uy;
-    s.momentum[2] += r * uz;
-  }
+  streamMacroChunks([&](size_t idx, const float* macro, size_t n) {
+    for(size_t k = 0; k < n; ++k) {
+      const size_t i = idx + k;
+      if(solidAt(i) || inactiveAt(i)) continue;
+      const double r = macro[k * 4 + 3];
+      if(collidersEnabled_ && r == 0.0) continue; // Collider 固体セル
+      ++fluidCells;
+      const double ux = macro[k * 4 + 0], uy = macro[k * 4 + 1],
+                   uz = macro[k * 4 + 2];
+      if(!isFiniteVal(r) || !isFiniteVal(ux) || !isFiniteVal(uy) ||
+         !isFiniteVal(uz))
+        s.finite = false;
+      s.mass += r;
+      s.kineticEnergy += 0.5 * r * (ux * ux + uy * uy + uz * uz);
+      s.maxSpeed = std::max(s.maxSpeed, std::sqrt(ux * ux + uy * uy + uz * uz));
+      s.momentum[0] += r * ux;
+      s.momentum[1] += r * uy;
+      s.momentum[2] += r * uz;
+    }
+  });
   s.meanDensity = fluidCells ? s.mass / static_cast<double>(fluidCells) : 0.0;
   return s;
 }
@@ -2054,38 +2218,232 @@ std::array<double, 3> LBMEngine::solidForce() {
   if(!config.computeSolidForce)
     throw std::runtime_error("LBMEngine::solidForce: config.computeSolidForce is false");
   if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
-  const size_t partials = (cells() + 255) / 256;
-  std::vector<float> data(partials * 4);
-  readChunked(forcePartialsChunkNames_, data.data(),
-              data.size() * sizeof(float));
+  const size_t partials     = (cells() + 255) / 256;
+  const size_t blockPartials = std::max<size_t>(1, transferChunkBytes() / 16);
+  std::vector<float> buf(blockPartials * 4);
   std::array<double, 3> force{0.0, 0.0, 0.0};
-  for(size_t i = 0; i < partials; ++i) {
-    force[0] += data[i * 4 + 0];
-    force[1] += data[i * 4 + 1];
-    force[2] += data[i * 4 + 2];
+  for(size_t idx = 0; idx < partials;) {
+    const size_t n = std::min(blockPartials, partials - idx);
+    downloadLogicalRange(forcePartialsChunkNames_, idx * 16, buf.data(), n * 16);
+    for(size_t k = 0; k < n; ++k) {
+      force[0] += buf[k * 4 + 0];
+      force[1] += buf[k * 4 + 1];
+      force[2] += buf[k * 4 + 2];
+    }
+    idx += n;
   }
   return force;
 }
 
 void LBMEngine::writeVTI(const std::string& path, double spacing) {
   validateUnits();
-  lbm::VtiField field;
-  field.nx      = config.nx;
-  field.ny      = config.ny;
-  field.nz      = config.nz;
-  field.spacing = spacing > 0.0 ? spacing : cellSize;
-  field.origin  = {origin.x + 0.5 * field.spacing, origin.y + 0.5 * field.spacing,
-                   origin.z + 0.5 * field.spacing};
-  computeMacroscopicAndReadback(field.density, field.velocity);
-  // 格子速度 → [m/s]。spacing は出力の格子間隔だけを変え、速度の値は変えない
+  if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
+  // .vti を配列ごとに固定 chunk でストリーミング書き出しする。
+  // フォーマット・配列順・値は lbm::writeVTI (LBMOutput) と同一で、
+  // 密度・速度・渦度・speed・mask の全体配列をホストに持たない。
+  // spacing <= 0 なら cellSize [m] を使い、速度は物理速度 [m/s] で
+  // 書き出す。spacing 明示時は格子間隔だけが変わり、速度は
+  // cellSize / dt で換算する。solid_mask には Collider も含む。
+  const double fieldSpacing = spacing > 0.0 ? spacing : cellSize;
+  const std::array<double, 3> fieldOrigin{
+      origin.x + 0.5 * fieldSpacing, origin.y + 0.5 * fieldSpacing,
+      origin.z + 0.5 * fieldSpacing};
   const double velScale = static_cast<double>(cellSize) / dt;
-  for(float& v : field.velocity) v = static_cast<float>(v * velScale);
-  field.solidMask = solidMask_;
-  // Collider の固体セルは巨視量の密度が 0 になる
-  if(collidersEnabled_)
-    for(size_t i = 0; i < field.solidMask.size(); ++i)
-      if(field.density[i] == 0.0f && !inactiveMask_[i]) field.solidMask[i] = 1;
-  lbm::writeVTI(path, field);
+  const size_t chunkBytes = transferChunkBytes();
+  runMacroKernel();
+
+  std::ofstream out(path, std::ios::binary);
+  if(!out) throw std::runtime_error("lbm::writeVTI: cannot open " + path);
+  auto writeRaw = [&](const void* data, size_t bytes) {
+    out.write(reinterpret_cast<const char*>(data),
+              static_cast<std::streamsize>(bytes));
+    if(!out) throw std::runtime_error("lbm::writeVTI: write failed for " + path);
+  };
+  auto writeArrayHeader = [&](size_t bytes) {
+    const uint64_t nbytes = bytes;
+    writeRaw(&nbytes, sizeof(nbytes));
+  };
+
+  const int nx = config.nx, ny = config.ny, nz = config.nz;
+  out << "<?xml version=\"1.0\"?>\n";
+  out << "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\" "
+         "header_type=\"UInt64\">\n";
+  out << "<ImageData WholeExtent=\"0 " << (nx - 1) << " 0 " << (ny - 1) << " 0 "
+      << (nz - 1) << "\" Origin=\"" << fieldOrigin[0] << " " << fieldOrigin[1]
+      << " " << fieldOrigin[2] << "\" Spacing=\"" << fieldSpacing << " "
+      << fieldSpacing << " " << fieldSpacing << "\">\n";
+  out << "<Piece Extent=\"0 " << (nx - 1) << " 0 " << (ny - 1) << " 0 "
+      << (nz - 1) << "\">\n<PointData Scalars=\"density\" Vectors=\"velocity\">\n";
+  struct ArrayDesc { const char* name; const char* type; int components; size_t bytes; };
+  const ArrayDesc arrays[] = {
+      {"density", "Float32", 1, cells() * sizeof(float)},
+      {"velocity", "Float32", 3, cells() * 3 * sizeof(float)},
+      {"vorticity", "Float32", 3, cells() * 3 * sizeof(float)},
+      {"speed", "Float32", 1, cells() * sizeof(float)},
+      {"solid_mask", "UInt8", 1, cells()},
+  };
+  size_t offset = 0;
+  for(const auto& a : arrays) {
+    out << "<DataArray type=\"" << a.type << "\" Name=\"" << a.name
+        << "\" NumberOfComponents=\"" << a.components
+        << "\" format=\"appended\" offset=\"" << offset << "\"/>\n";
+    offset += sizeof(uint64_t) + a.bytes;
+  }
+  out << "</PointData>\n<CellData>\n</CellData>\n</Piece>\n</ImageData>\n";
+  out << "<AppendedData encoding=\"raw\">\n_";
+
+  const size_t blockCells = std::max<size_t>(1, chunkBytes / 16);
+  auto velPhys = [&](float v) { return static_cast<float>(v * velScale); };
+  std::vector<float> fbuf(blockCells * 3);
+  // density
+  writeArrayHeader(arrays[0].bytes);
+  streamMacroChunks([&](size_t, const float* macro, size_t n) {
+    for(size_t k = 0; k < n; ++k) fbuf[k] = macro[k * 4 + 3];
+    writeRaw(fbuf.data(), n * sizeof(float));
+  });
+  // velocity [m/s]
+  writeArrayHeader(arrays[1].bytes);
+  streamMacroChunks([&](size_t, const float* macro, size_t n) {
+    for(size_t k = 0; k < n; ++k)
+      for(int c = 0; c < 3; ++c)
+        fbuf[k * 3 + c] = static_cast<float>(macro[k * 4 + c] * velScale);
+    writeRaw(fbuf.data(), n * 3 * sizeof(float));
+  });
+  // vorticity (中心差分、境界はクランプ。lbm::computeVorticity と同一式)
+  writeArrayHeader(arrays[2].bytes);
+  {
+    const double inv = 1.0 / fieldSpacing;
+    if(static_cast<size_t>(nx) * 48 <= chunkBytes) {
+      // y バンド単位: z-1..z+1 の 3 スラブ分を chunk 内に収める
+      const int bandRows = std::max(
+          1, static_cast<int>(chunkBytes / (static_cast<size_t>(nx) * 48)));
+      std::vector<float> slab[3];
+      for(auto& s : slab) s.resize(static_cast<size_t>(bandRows + 2) * nx * 4);
+      std::vector<float> vort(static_cast<size_t>(bandRows) * nx * 3);
+      for(int z = 0; z < nz; ++z) {
+        const int zz[3] = {std::max(z - 1, 0), z, std::min(z + 1, nz - 1)};
+        for(int y0 = 0; y0 < ny; y0 += bandRows) {
+          const int bandH = std::min(bandRows, ny - y0);
+          const int firstRow = std::max(y0 - 1, 0);
+          const int lastRow  = std::min(y0 + bandH, ny - 1);
+          for(int s = 0; s < 3; ++s) {
+            const size_t cell0 =
+                (static_cast<size_t>(zz[s]) * ny + firstRow) * nx;
+            float* dst = slab[s].data() +
+                         static_cast<size_t>(firstRow - (y0 - 1)) * nx * 4;
+            downloadLogicalRange(macroChunkNames_, cell0 * 16, dst,
+                                 static_cast<size_t>(lastRow - firstRow + 1) *
+                                     nx * 16);
+            if(y0 == 0) // y=-1 は y=0 のクランプ複製
+              std::memcpy(slab[s].data(), slab[s].data() + nx * 4,
+                          static_cast<size_t>(nx) * 16);
+            if(y0 + bandH == ny) // y=ny は y=ny-1 のクランプ複製
+              std::memcpy(slab[s].data() +
+                              static_cast<size_t>(bandH + 1) * nx * 4,
+                          slab[s].data() + static_cast<size_t>(bandH) * nx * 4,
+                          static_cast<size_t>(nx) * 16);
+          }
+          auto vel = [&](int s, int row, int x, int c) -> float {
+            return velPhys(slab[s][(static_cast<size_t>(row) * nx + x) * 4 + c]);
+          };
+          for(int yy = 0; yy < bandH; ++yy) {
+            const int row = yy + 1; // バンド内中心行
+            for(int x = 0; x < nx; ++x) {
+              const int xm = std::max(x - 1, 0), xp = std::min(x + 1, nx - 1);
+              const double dudy = (vel(1, row + 1, x, 0) - vel(1, row - 1, x, 0)) * 0.5 * inv;
+              const double dudz = (nz > 1) ? (vel(2, row, x, 0) - vel(0, row, x, 0)) * 0.5 * inv : 0.0;
+              const double dvdx = (vel(1, row, xp, 1) - vel(1, row, xm, 1)) * 0.5 * inv;
+              const double dvdz = (nz > 1) ? (vel(2, row, x, 1) - vel(0, row, x, 1)) * 0.5 * inv : 0.0;
+              const double dwdx = (vel(1, row, xp, 2) - vel(1, row, xm, 2)) * 0.5 * inv;
+              const double dwdy = (vel(1, row + 1, x, 2) - vel(1, row - 1, x, 2)) * 0.5 * inv;
+              float* v = &vort[(static_cast<size_t>(yy) * nx + x) * 3];
+              v[0] = static_cast<float>(dwdy - dvdz);
+              v[1] = static_cast<float>(dudz - dwdx);
+              v[2] = static_cast<float>(dvdx - dudy);
+            }
+          }
+          writeRaw(vort.data(), static_cast<size_t>(bandH) * nx * 3 * sizeof(float));
+        }
+      }
+    } else {
+      // nx が大きい場合: x ブロックごとに近傍 9 セグメントを読む
+      const int blockX = std::max(1, static_cast<int>(chunkBytes / (16 * 9)));
+      std::vector<float> seg[9];
+      for(auto& s : seg) s.resize(static_cast<size_t>(blockX + 2) * 4);
+      std::vector<float> vort(static_cast<size_t>(blockX) * 3);
+      for(int z = 0; z < nz; ++z)
+        for(int y = 0; y < ny; ++y)
+          for(int x0 = 0; x0 < nx; x0 += blockX) {
+            const int blockW  = std::min(blockX, nx - x0);
+            const int segX0   = std::max(x0 - 1, 0);
+            const int segEnd  = std::min(x0 + blockX + 1, nx);
+            const int segLen  = segEnd - segX0;
+            for(int dz = -1; dz <= 1; ++dz) {
+              const int zz = std::clamp(z + dz, 0, nz - 1);
+              for(int dy = -1; dy <= 1; ++dy) {
+                const int yy = std::clamp(y + dy, 0, ny - 1);
+                const size_t cell0 =
+                    (static_cast<size_t>(zz) * ny + yy) * nx + segX0;
+                downloadLogicalRange(macroChunkNames_, cell0 * 16,
+                                     seg[(dz + 1) * 3 + (dy + 1)].data(),
+                                     static_cast<size_t>(segLen) * 16);
+              }
+            }
+            auto vel = [&](int dz, int dy, int x, int c) -> float {
+              const int xx = std::clamp(x, 0, nx - 1) - segX0;
+              return velPhys(seg[(dz + 1) * 3 + (dy + 1)][xx * 4 + c]);
+            };
+            for(int k = 0; k < blockW; ++k) {
+              const int x = x0 + k;
+              const double dudy = (vel(0, 1, x, 0) - vel(0, -1, x, 0)) * 0.5 * inv;
+              const double dudz = (nz > 1) ? (vel(1, 0, x, 0) - vel(-1, 0, x, 0)) * 0.5 * inv : 0.0;
+              const double dvdx = (vel(0, 0, x + 1, 1) - vel(0, 0, x - 1, 1)) * 0.5 * inv;
+              const double dvdz = (nz > 1) ? (vel(1, 0, x, 1) - vel(-1, 0, x, 1)) * 0.5 * inv : 0.0;
+              const double dwdx = (vel(0, 0, x + 1, 2) - vel(0, 0, x - 1, 2)) * 0.5 * inv;
+              const double dwdy = (vel(0, 1, x, 2) - vel(0, -1, x, 2)) * 0.5 * inv;
+              vort[k * 3 + 0] = static_cast<float>(dwdy - dvdz);
+              vort[k * 3 + 1] = static_cast<float>(dudz - dwdx);
+              vort[k * 3 + 2] = static_cast<float>(dvdx - dudy);
+            }
+            writeRaw(vort.data(), static_cast<size_t>(blockW) * 3 * sizeof(float));
+          }
+    }
+  }
+  // speed
+  writeArrayHeader(arrays[3].bytes);
+  streamMacroChunks([&](size_t, const float* macro, size_t n) {
+    for(size_t k = 0; k < n; ++k) {
+      const float ux = velPhys(macro[k * 4 + 0]);
+      const float uy = velPhys(macro[k * 4 + 1]);
+      const float uz = velPhys(macro[k * 4 + 2]);
+      fbuf[k] = std::sqrt(ux * ux + uy * uy + uz * uz);
+    }
+    writeRaw(fbuf.data(), n * sizeof(float));
+  });
+  // solid_mask (Collider の固体セルは巨視量の密度が 0 になる)
+  writeArrayHeader(arrays[4].bytes);
+  {
+    std::vector<uint8_t> mbuf(blockCells);
+    if(collidersEnabled_) {
+      streamMacroChunks([&](size_t idx, const float* macro, size_t n) {
+        for(size_t k = 0; k < n; ++k)
+          mbuf[k] = (solidAt(idx + k) ||
+                     (macro[k * 4 + 3] == 0.0f && !inactiveAt(idx + k)))
+                        ? 1
+                        : 0;
+        writeRaw(mbuf.data(), n);
+      });
+    } else {
+      for(size_t idx = 0; idx < cells();) {
+        const size_t n = std::min(blockCells, cells() - idx);
+        for(size_t k = 0; k < n; ++k) mbuf[k] = solidAt(idx + k) ? 1 : 0;
+        writeRaw(mbuf.data(), n);
+        idx += n;
+      }
+    }
+  }
+  out << "\n</AppendedData>\n</VTKFile>\n";
+  if(!out) throw std::runtime_error("lbm::writeVTI: write failed for " + path);
 }
 
 VkBuffer LBMEngine::getDistBuffer() const {

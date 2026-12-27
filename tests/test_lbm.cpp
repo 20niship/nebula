@@ -6,11 +6,13 @@
 #include "core/Emitter.h"
 #include "core/LBMLattice.h"
 #include "engine/LBMEngine.h"
+#include "engine/LBMOutput.h"
 #include "helpers/HeadlessCtx.h"
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <tuple>
@@ -616,6 +618,147 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
     CHECK(maxDiff(single.rho, decomp.rho) < 1e-6);
     CHECK(maxDiff(single.vel, decomp.vel) < 1e-6);
   }
+}
+
+
+TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
+  // Phase 2 項目3: 初期場評価・flags 構築・macro/readPopulations
+  // readback・統計・固体力・writeVTI を固定 chunk ストリーミング化しても
+  // 結果が変わらないこと。chunk を 4 KiB まで小さくして全経路で
+  // chunk 境界を跨がせる。
+  Harness h;
+  h.initCtx();
+  auto maxDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  auto readFile = [](const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<char>(std::istreambuf_iterator<char>(in),
+                             std::istreambuf_iterator<char>());
+  };
+
+  struct Result {
+    std::vector<float> pops, rho, vel;
+    lbm::Stats stats;
+    std::array<double, 3> force{0, 0, 0};
+    std::vector<char> vti;
+  };
+  auto runCase = [&](size_t chunkBytes, const std::string& vtiPath) {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 32, 1);
+    cfg.periodic    = {false, false, true};
+    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+    cfg.faces[1].type     = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].density  = 1.0;
+    cfg.tiles             = {2, 2, 1}; // AA 分解併用
+    cfg.computeSolidForce = true;
+    LBMEngine engine;
+    engine.config                 = cfg;
+    engine.hostTransferChunkBytes = chunkBytes;
+    engine.cellSize               = 0.1f;
+    engine.dt                     = 0.05f;
+    std::vector<uint8_t> mask(engine.cells(), 0), inactive(engine.cells(), 0);
+    for(int y = 0; y < 32; ++y)
+      for(int x = 0; x < 48; ++x) {
+        const int dx = x - 24, dy = y - 16;
+        if(dx * dx + dy * dy < 25) mask[x + 48 * y] = 1;
+        if(x >= 40 && y >= 24) inactive[x + 48 * y] = 1;
+      }
+    engine.setSolidMask(mask);
+    engine.setInactiveMask(inactive);
+    engine.initializeField([](int x, int y, int, double& rho,
+                              std::array<double, 3>& u) {
+      rho = 1.0 + 0.01 * std::sin(2.0 * PI * x / 48);
+      u   = {0.03 * std::sin(2.0 * PI * y / 32), 0.01, 0.0};
+    });
+    auto emitter            = std::make_shared<SphereEmitter>();
+    emitter->center         = {2.4f, 1.6f, 0.05f};
+    emitter->radius         = 0.6f;
+    emitter->inflowVelocity = {0.1f, 0.0f, 0.0f};
+    emitter->velRate        = 20.0f;
+    emitter->step_count     = 0;
+    engine.addEmitter(emitter);
+    h.initEngine(engine);
+    ColliderSet cols;
+    cols.addSphere({1.2f, 1.6f, 0.05f}, 0.4f, 0.3f, 0.0f, {0.01f, 0.0f, 0.0f});
+    engine.setColliders(cols);
+    h.run(engine, 61); // 奇数ステップ (AA 奇相 readback)
+    Result r;
+    engine.readPopulations(r.pops);
+    engine.computeMacroscopicAndReadback(r.rho, r.vel);
+    r.stats = engine.computeStats();
+    r.force = engine.solidForce();
+    engine.writeVTI(vtiPath, 0.2);
+    r.vti = readFile(vtiPath);
+
+    // writeVTI ストリーミング版が lbm::writeVTI (全体配列版) と
+    // バイト一致すること (速度換算・Collider mask 込み)
+    lbm::VtiField field;
+    field.nx      = 48;
+    field.ny      = 32;
+    field.nz      = 1;
+    field.spacing = 0.2;
+    field.origin  = {0.5 * 0.2, 0.5 * 0.2, 0.5 * 0.2};
+    field.density = r.rho;
+    field.velocity.resize(r.vel.size());
+    const double velScale = 0.1 / 0.05;
+    for(size_t i = 0; i < r.vel.size(); ++i)
+      field.velocity[i] = static_cast<float>(r.vel[i] * velScale);
+    field.solidMask = mask;
+    for(size_t i = 0; i < field.solidMask.size(); ++i)
+      if(field.density[i] == 0.0f && !inactive[i]) field.solidMask[i] = 1;
+    const std::string expectedPath = vtiPath + ".expected";
+    lbm::writeVTI(expectedPath, field);
+    CHECK(r.vti == readFile(expectedPath));
+    engine.cleanup();
+    return r;
+  };
+  auto def  = runCase(size_t(16) << 20, "/tmp/lbm_hostmem_default.vti");
+  auto tiny = runCase(4096, "/tmp/lbm_hostmem_tiny.vti");
+  CHECK(maxDiff(def.pops, tiny.pops) == 0.0);
+  CHECK(maxDiff(def.rho, tiny.rho) == 0.0);
+  CHECK(maxDiff(def.vel, tiny.vel) == 0.0);
+  CHECK(def.stats.mass == tiny.stats.mass);
+  CHECK(def.stats.kineticEnergy == tiny.stats.kineticEnergy);
+  CHECK(def.force == tiny.force);
+  CHECK(def.vti == tiny.vti);
+  CHECK(!def.vti.empty());
+
+  // sparse brick リストのストリーミング upload
+  auto runSparse = [&](size_t chunkBytes) {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 24, 24, 24);
+    cfg.brickSize   = 6;
+    LBMEngine engine;
+    engine.config                 = cfg;
+    engine.hostTransferChunkBytes = chunkBytes;
+    std::vector<uint8_t> mask(engine.cells(), 0);
+    for(int z = 0; z < 24; ++z)
+      for(int y = 0; y < 24; ++y)
+        for(int x = 12; x < 24; ++x) mask[x + 24 * (y + 24 * z)] = 1;
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+    h.initEngine(engine);
+    h.run(engine, 15);
+    std::vector<float> pops;
+    engine.readPopulations(pops);
+    auto bricks = engine.brickStats();
+    engine.cleanup();
+    return std::pair<std::vector<float>, std::pair<int, int>>{pops, bricks};
+  };
+  auto sparseDef  = runSparse(size_t(16) << 20);
+  auto sparseTiny = runSparse(4096);
+  CHECK(maxDiff(sparseDef.first, sparseTiny.first) == 0.0);
+  CHECK(sparseDef.second == sparseTiny.second);
+  CHECK(sparseDef.second.second < sparseDef.second.first);
+
+  // 不正な chunk サイズは理由付きエラー
+  LBMEngine bad;
+  bad.config                    = baseConfig(lbm::Lattice::D2Q9, 16, 16, 1);
+  bad.hostTransferChunkBytes    = 8;
+  CHECK_THROWS(h.initEngine(bad));
 }
 
 TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {

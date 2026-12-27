@@ -204,6 +204,39 @@ atomic 半ワード更新するフォールバックになる (奇数 Q では�
 増える。例: D3Q19 packed は分布関数 40 B/cell)。halo 層・macro・brick
 リスト・力集計等の固定費は `memoryReport()` が実確保量として別掲する。
 
+### ホストメモリ (Phase 2 項目3)
+
+初期化・readback・出力でセル数比例のホスト配列を持たない。転送 staging と
+作業バッファは固定 chunk `C = hostTransferChunkBytes` (既定 16 MiB、上限
+64 MiB) 単位で、初期場コールバック評価・flags 構築・macro readback・
+`readPopulations` の plane scatter・統計集計・固体力 partial 集計・
+sparse brick リスト upload・`writeVTI` の配列ごとの書き出し (渦度は
+y バンド / x ブロック単位) をストリーミングする。固体・非活性マスクの
+常駐は 2 bit/cell にビット詰めする。API が全体配列を返す出力
+(rho/velocity 16 B/cell、`readPopulations` 4Q B/cell) 自体は呼び出し側の
+要求として残る。GPU 側の macro (初回 readback 後 16 B/cell) と初期場
+(16 B/cell) の常駐は従来どおり。
+
+削減前後のホストピーク (理論、B/cell。N = 公称セル数、C = chunk バイト数。
+作業バッファ最大 C + staging 最大 C の合計 2C を数える):
+
+| 経路 | 削減前 | 削減後 |
+|---|---:|---:|
+| マスク常駐 | 2 | 0.25 |
+| 初期場評価 + upload | 16 (場) + 16 (staging) + 2 = 34 | 2C/N + 0.25 |
+| flags 構築 + upload | 約 1 (タイル内部) + 1 (staging) + 2 = 約 4 | 2C/N + 0.25 |
+| macro readback | 16 (中間) + 16 (staging) + 16 (出力) + 2 = 50 | 16 (出力) + 2C/N + 0.25 |
+| 統計集計 | 50 (macro readback 経由) | 2C/N + 0.25 |
+| readPopulations (D3Q19) | 76 (出力) + 38..76 (生データ) + 38..76 (staging) + 2 | 76 (出力) + 2C/N + 0.25 |
+| writeVTI | 約 50 (macro readback ピーク) + 配列 33 | 約 2.25C/N + 0.25 |
+| sparse brick リスト | 活性 brick 数 x 24 (常駐 + upload 配列) | 2C/N (個数のみ常駐) |
+
+例 (理論): C = 16 MiB、N = 200M セルで 2C/N = 0.17 B/cell。
+N = 256^3 = 16.7M セルでは 2C/N = 2.0 B/cell で、chunk 固定費が相対的に
+大きい (小さい格子では `hostTransferChunkBytes` を下げられる)。
+結果不変は chunk を 4 KiB に強制したテストで確認する (人口・巨視量・
+統計・固体力・VTI バイト列が既定 chunk と一致)。
+
 ### 分割バッファと上限表 (Phase 2 項目1)
 
 単一 SSBO の上限 (デバイスの `maxStorageBufferRange` / `maxBufferSize`。
@@ -406,7 +439,10 @@ uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
   固体力、高 Re 安定性 (LES 有無)、不正組み合わせの棄却、bytes/cell、
   移動する球 Collider (AA/AB・FP16/FP32・sparse・decomposition)、
   回転する箱 Collider、Collider プリミティブ全種 + メッシュ SDF、
-  Emitter 流入 (全形状・center_vel・step_count・放射速度)、単位変換。
+  Emitter 流入 (全形状・center_vel・step_count・放射速度)、単位変換、
+  AA 分解 vs 単一 (周期・壁・固体・Zou-He・Collider・Emitter・多速度・
+  FP16 native/packed・分割バッファ・wall_lean)、ホスト chunk
+  ストリーミングの結果不変 (4 KiB chunk 強制)。
 - `lbm_validate --out lbm_validation.md`: 検証数値レポート生成。
 - `lbm_bench --out lbm_benchmark.csv [--quick]`: 代表格子
   (D2Q9/D3Q15/D3Q19/D3Q27) × AA/AB × FP32/FP16 の Vulkan MLUPS 計測

@@ -75,13 +75,14 @@ void main() {
         }
         if (any(notEqual(srcOffset, offset))) continue;
         // 送り側セルが流体でなければ、受け側に書かれた反射人口を保持する
+        // GLSL の % は負の値で結果が未定義 (NVIDIA では実際に別の値になる) なので、非負にしてから取る
         ivec3 srcGlobal = global - LBM_E[i];
         for (int axis = 0; axis < 3; ++axis) {
             if ((pc.modeFlags & (1u << (8u + uint(axis)))) == 0u) continue;
             int extent = (axis == 0) ? globalN.x : (axis == 1) ? globalN.y : globalN.z;
-            if (axis == 0) srcGlobal.x = ((srcGlobal.x % extent) + extent) % extent;
-            else if (axis == 1) srcGlobal.y = ((srcGlobal.y % extent) + extent) % extent;
-            else srcGlobal.z = ((srcGlobal.z % extent) + extent) % extent;
+            if (axis == 0) srcGlobal.x = (srcGlobal.x + LBM_MAX_SPEED * extent) % extent;
+            else if (axis == 1) srcGlobal.y = (srcGlobal.y + LBM_MAX_SPEED * extent) % extent;
+            else srcGlobal.z = (srcGlobal.z + LBM_MAX_SPEED * extent) % extent;
         }
         ivec3 srcLocal = srcGlobal - ivec3(pc.srcOriginX, pc.srcOriginY, pc.srcOriginZ);
         uint srcFlagIdx = internalIndexWithDims(srcLocal, srcDims);

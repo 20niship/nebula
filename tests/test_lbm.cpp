@@ -1732,7 +1732,7 @@ TEST_CASE("LBM collider AABB dispatch keeps the static moving wall velocity") {
 // ── Phase 2 項目1: 分割バッファ ─────────────────────────────────────────────
 // config.maxBufferBytes を小さくして小格子でも分割経路 (LBM_SPLIT_BUFFERS)
 // を強制し、分割なしと結果が一致すること (メモリ配置だけの変更なので
-// ビット一致を期待する) と、上限・予算の理由付きエラーを検証する。
+// 丸めの範囲で一致する) と、上限・予算の理由付きエラーを検証する。
 namespace {
 
 struct SplitResult {
@@ -1755,9 +1755,10 @@ void checkSplitMatches(const SplitResult& ref, const SplitResult& got,
   CHECK(!ref.split);
   CHECK(got.split);
   CHECK(got.chunk == expectedChunk);
-  CHECK(maxAbsDiff(got.rho, ref.rho) == 0.0);
-  CHECK(maxAbsDiff(got.vel, ref.vel) == 0.0);
-  CHECK(maxAbsDiff(got.pops, ref.pops) == 0.0);
+  // 分割の有無でシェーダーのコードが変わるため、実 GPU では丸めが数 ulp ずれることがある
+  CHECK(maxAbsDiff(got.rho, ref.rho) < 1e-6);
+  CHECK(maxAbsDiff(got.vel, ref.vel) < 1e-6);
+  CHECK(maxAbsDiff(got.pops, ref.pops) < 1e-6);
   CHECK(got.force == ref.force);
   CHECK(got.report.totalBytes == ref.report.totalBytes);
   CHECK(got.report.bytesPerCell == ref.report.bytesPerCell);

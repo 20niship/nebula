@@ -165,13 +165,13 @@ ivec3 lbmWrapGlobal(ivec3 g) {
     // 最大速度以下の極小ケースだけ剰余にフォールバック)。
     if ((pc.modeFlags & (1u << 8)) != 0u)
         g.x = (n.x > LBM_MAX_SPEED) ? (g.x < 0 ? g.x + n.x : (g.x >= n.x ? g.x - n.x : g.x))
-                                    : ((g.x % n.x) + n.x) % n.x;
+                                    : (g.x + LBM_MAX_SPEED * n.x) % n.x;
     if ((pc.modeFlags & (1u << 9)) != 0u)
         g.y = (n.y > LBM_MAX_SPEED) ? (g.y < 0 ? g.y + n.y : (g.y >= n.y ? g.y - n.y : g.y))
-                                    : ((g.y % n.y) + n.y) % n.y;
+                                    : (g.y + LBM_MAX_SPEED * n.y) % n.y;
     if ((pc.modeFlags & (1u << 10)) != 0u)
         g.z = (n.z > LBM_MAX_SPEED) ? (g.z < 0 ? g.z + n.z : (g.z >= n.z ? g.z - n.z : g.z))
-                                    : ((g.z % n.z) + n.z) % n.z;
+                                    : (g.z + LBM_MAX_SPEED * n.z) % n.z;
     return g;
 }
 

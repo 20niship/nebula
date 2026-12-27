@@ -1,6 +1,7 @@
 #include "engine/lbm/LBMEngine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -316,6 +317,11 @@ void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
   if(cfg.collision == LBMCollision::Regularized && !info.isotropy4)
     fail(name + " lacks 4th-order isotropy; regularized collision is not valid "
                 "(use BGK/TRT, or a lattice with 4th-order isotropy)");
+  if(cfg.collision == LBMCollision::RecursiveRegularized && !info.isotropy4)
+    fail(name + " lacks 4th-order isotropy; recursive regularized collision is not "
+                "valid (the Hermite reconstruction of the non-equilibrium stress "
+                "needs 4th-order isotropy; use BGK/TRT, or a lattice with "
+                "4th-order isotropy)");
   if(cfg.les && !info.isotropy4)
     fail(name + " lacks 4th-order isotropy; Smagorinsky LES stress estimate is not valid");
   for(int axis = 0; axis < info.dim; ++axis) {
@@ -416,6 +422,9 @@ ShaderDefines LBMEngine::baseDefines() const {
     case LBMCollision::Regularized:
       defines.push_back({"LBM_COLLISION_REGULARIZED", "1"});
       break;
+    case LBMCollision::RecursiveRegularized:
+      defines.push_back({"LBM_COLLISION_RECURSIVE_REGULARIZED", "1"});
+      break;
   }
   defines.push_back({config.streaming == LBMStreaming::AA ? "LBM_STREAMING_AA"
                                                             : "LBM_STREAMING_AB",
@@ -449,7 +458,11 @@ ShaderDefines LBMEngine::baseDefines() const {
     defines.push_back({"LBM_SPLIT_BUFFERS", "1"});
     defines.push_back({"LBM_CHUNK_BYTES_LOG2", std::to_string(chunkLog2_)});
   }
-  // Phase 1 切り分けベンチ専用 define (既定は空 = 従来どおり)
+  // 壁・固体 slow path の lean 化は既定 (実 GPU 実測で cavity
+  // AA_FP16 +37% / AB_FP16 +45%、channel・sphere はほぼ不変。
+  // docs/LBM.md)。極小ドメインでは自動で外れる。
+  if(wallLeanEnabled()) defines.push_back({"LBM_WALL_LEAN", "1"});
+  // Phase 1 切り分けベンチ専用 define (既定は空)
   for(const std::string& d : benchDefines) {
     const size_t eq = d.find('=');
     const std::string name = d.substr(0, eq);
@@ -468,6 +481,19 @@ bool LBMEngine::hasBenchDefine(const char* name) const {
   for(const std::string& d : benchDefines)
     if(d == name || d.rfind(std::string(name) + "=", 0) == 0) return true;
   return false;
+}
+
+bool LBMEngine::wallLeanEnabled() const {
+  if(hasBenchDefine("LBM_BENCH_NO_WALL_LEAN")) return false;
+  // lean slow path の周期巻き戻し補正は 1 回の加減前提。周期軸寸法が
+  // 格子最大速度未満の極小ドメインでは従来 slow path に戻す
+  // (以前は bench define 時に init で弾いていたが、既定化に伴い
+  // 自動フォールバックにした。結果はどちらも同じ)。
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
+  const int dims[3]            = {config.nx, config.ny, config.nz};
+  for(int axis = 0; axis < info.dim; ++axis)
+    if(config.periodic[axis] && dims[axis] < info.maxSpeed) return false;
+  return true;
 }
 
 LBMEngine::PipelineSet& LBMEngine::pipelines() { return pipelineCache_.at(variantKey_); }
@@ -490,13 +516,16 @@ void LBMEngine::createPipelines() {
     k.init(device_, attrBuf_.descriptorSetLayout, shaderDir_ + "/" + file + ".spv", defines);
   };
   load(set.step, "lbm/lbm_step.comp", stepDefines);
-  if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
-    // Phase 1 追加切り分け: fast/slow を別 pipeline に分ける試作。
+  if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE") ||
+     hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
+    // fast/slow を別 pipeline に分ける試作 (slow list でも使う)。
     ShaderDefines fastDefines = stepDefines;
     fastDefines.push_back({"LBM_BENCH_SPLIT_FAST", "1"});
     load(set.stepFast, "lbm/lbm_step.comp", fastDefines);
     ShaderDefines slowDefines = stepDefines;
     slowDefines.push_back({"LBM_BENCH_SPLIT_SLOW", "1"});
+    if(hasBenchDefine("LBM_BENCH_SLOW_LIST"))
+      slowDefines.push_back({"LBM_BENCH_SLOW_LIST_KERNEL", "1"});
     load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
   }
   if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", base);
@@ -781,20 +810,28 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   normalizeConfig(config);
   validateConfig(config);
   validateUnits();
-  if(hasBenchDefine("LBM_BENCH_WALL_LEAN")) {
-    // lean slow path の周期巻き戻し補正は 1 回の加減前提
-    const LBMLatticeInfo& info0 = lbmLatticeInfo(config.lattice);
-    const int dims0[3]            = {config.nx, config.ny, config.nz};
-    for(int axis = 0; axis < info0.dim; ++axis)
-      if(config.periodic[axis] && dims0[axis] < info0.maxSpeed)
-        throw std::runtime_error(
-            "LBMEngine::benchDefines: LBM_BENCH_WALL_LEAN requires periodic "
-            "axis size >= lattice max speed");
+  if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
+    // slow セルリストは静的 flags からホストで構築するため、毎ステップ
+    // flags が変わる Collider と、dispatch 形が異なる sparse /
+    // decomposition とは併用できない (切り分け試作の範囲)。
+    if(collidersEnabled_)
+      throw std::runtime_error(
+          "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
+          "colliders (slow cell list is built from static flags)");
+    if(config.brickSize > 0)
+      throw std::runtime_error(
+          "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
+          "sparse bricks");
+    if(config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1)
+      throw std::runtime_error(
+          "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
+          "domain decomposition");
   }
   for(const auto& e : emitters_) validateEmitter(*e);
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   shaderDir_  = shaderDir;
-  fp16Native_ = fp16NativeSupported && config.storage == LBMStorage::FP16;
+  fp16Native_ = fp16NativeSupported && config.storage == LBMStorage::FP16 &&
+                !hasBenchDefine("LBM_BENCH_FORCE_PACKED_FP16");
   decomposed_ = config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1;
   hasZouHe_   = false;
   hasSponge_  = false;
@@ -902,6 +939,13 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
                                  brickListBytes_, brickListChunkNames_);
     hasBrickList_ = true;
   }
+  if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
+    // slow セルリスト (担当セル線形添字 uint32 × 全セル分を上限に確保。
+    // 実使用は slow 比率分だけ。256^3・slow 2.3% で約 1.5 MB)
+    slowListIdx_ = addAuxBuffer("lbmSlowList", cells() * 4, slowListBytes_,
+                                slowListChunkNames_);
+    hasSlowList_ = true;
+  }
   if(config.computeSolidForce) {
     forceScratchIdx_ = addAuxBuffer("lbmForceScratch", cells() * 12,
                                     forceScratchBytes_, forceScratchChunkNames_);
@@ -936,6 +980,9 @@ void LBMEngine::cleanup() {
     kv.second.periodicHaloPost.cleanup();
     kv.second.reduce.cleanup();
     kv.second.collider.cleanup();
+    kv.second.renderVolume.cleanup();
+    kv.second.renderQIso.cleanup();
+    kv.second.renderQField.cleanup();
     for(int i = 0; i < 5; ++i) kv.second.emit[i].cleanup();
   }
   pipelineCache_.clear();
@@ -945,6 +992,12 @@ void LBMEngine::cleanup() {
   initialized_ = false;
   hasMacro_ = hasInitField_ = hasBrickList_ = false;
   hasForceScratch_ = hasForcePartials_ = false;
+  hasSlowList_ = false; slowListCount_ = 0;
+  hasRenderImage_ = hasRenderQField_ = false;
+  renderQFieldBytes_ = 0;
+  renderImageBytes_ = renderImageTotalBytes_ = 0;
+  renderImageAllocations_ = 0;
+  renderImageChunksTotal_ = 0;
   macroBytes_ = initFieldBytes_ = brickListBytes_ = 0;
   forceScratchBytes_ = forcePartialsBytes_ = 0;
   totalBricks_ = 0;
@@ -966,7 +1019,10 @@ void LBMEngine::cleanup() {
   forceScratchChunkNames_.clear();
   forcePartialsChunkNames_.clear();
   colliderChunkNames_.clear();
+  renderImageChunkNames_.clear();
+  renderQFieldChunkNames_.clear();
   collidersDirty_     = collidersEnabled_;
+  slowListChunkNames_.clear();
   emitterStepsDone_.assign(emitters_.size(), 0);
   descriptorSetLayout = VK_NULL_HANDLE;
   descriptorSet       = VK_NULL_HANDLE;
@@ -1384,7 +1440,10 @@ void LBMEngine::uploadFlagsAndInitial() {
                ? static_cast<uint8_t>(LBMCellFlag::Inactive)
                : static_cast<uint8_t>(LBMCellFlag::Fluid);
   };
-  const bool wallLean = hasBenchDefine("LBM_BENCH_WALL_LEAN");
+  const bool wallLean = wallLeanEnabled();
+  const bool slowList = hasBenchDefine("LBM_BENCH_SLOW_LIST");
+  std::vector<uint32_t> slowCells;
+  if(slowList) slowCells.reserve(cells() / 16);
   std::vector<uint8_t> flagBuf(chunkBytes);
   for(const Tile& tile : tiles_) {
     size_t idx = 0;
@@ -1447,6 +1506,11 @@ void LBMEngine::uploadFlagsAndInitial() {
             if(wallOnly) flag |= 0x40;
           }
         }
+        if(slowList && owned &&
+           (flag & 0x3f) == static_cast<uint8_t>(LBMCellFlag::Fluid) &&
+           (flag & 0x80) == 0)
+          slowCells.push_back(static_cast<uint32_t>(
+              local[0] + tile.size[0] * (local[1] + tile.size[1] * local[2])));
         flagBuf[k] = flag;
         if(++ix == tile.internal[0]) {
           ix = 0;
@@ -1467,6 +1531,12 @@ void LBMEngine::uploadFlagsAndInitial() {
         uploadLogicalRange(tile.baseFlagsChunkNames, tile.internalCells,
                            zeros.data(), zeros.size());
     }
+  }
+  if(slowList) {
+    slowListCount_ = static_cast<uint32_t>(slowCells.size());
+    if(!slowCells.empty())
+      uploadLogicalRange(slowListChunkNames_, 0, slowCells.data(),
+                         slowCells.size() * 4);
   }
   emitterStepsDone_.assign(emitters_.size(), 0);
 
@@ -2244,7 +2314,17 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       detail::LBMSimPC pc = buildPC(tile, count, parity);
       if(config.brickSize > 0) pc.auxIdx = brickListIdx_;
       if(config.computeSolidForce) pc.macroIdx = forceScratchIdx_;
-      if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
+      if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
+        // fast は全領域、slow はリスト分だけ dispatch (試作)。
+        // 書き込み先スロットは担当セルで一意に決まるため barrier 不要。
+        dispatch(cmd, pipelines().stepFast, pc, count);
+        if(slowListCount_ > 0) {
+          detail::LBMSimPC slowPc   = pc;
+          slowPc.totalCells = slowListCount_;
+          slowPc.auxIdx     = slowListIdx_;
+          dispatch(cmd, pipelines().stepSlow, slowPc, slowListCount_);
+        }
+      } else if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
         // fast/slow 別 dispatch (試作)。書き込み先スロットは担当セルで
         // 一意に決まるため 2 dispatch 間に barrier は要らない。
         dispatch(cmd, pipelines().stepFast, pc, count);
@@ -2348,6 +2428,240 @@ void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
       rho[idx + k]                   = macro[k * 4 + 3];
     }
   });
+}
+
+// ── GPU レンダリング (Phase 3、既定 off) ────────────────────────────────────
+// macro バッファを lbm_render.comp でレイマーチングし、画像だけ読み戻す。
+// pipeline は方式ごとに遅延生成するため、呼ばない限り既定構成の define
+// 集合・確保量・速度は変わらない。
+ComputePipeline& LBMEngine::renderPipeline(LBMRenderMode mode) {
+  PipelineSet& set = pipelines();
+  const int idx    = (mode == LBMRenderMode::Volume) ? 0 : 1;
+  if(!set.renderLoaded[idx]) {
+    ShaderDefines defines = baseDefines();
+    defines.push_back(
+        {mode == LBMRenderMode::Volume ? "LBM_RENDER_VOLUME" : "LBM_RENDER_QISO",
+         "1"});
+    ComputePipeline& k = (idx == 0) ? set.renderVolume : set.renderQIso;
+    k.init(device_, attrBuf_.descriptorSetLayout,
+           shaderDir_ + "/lbm/lbm_render.comp.spv", defines);
+    set.renderLoaded[idx] = true;
+  }
+  return (idx == 0) ? set.renderVolume : set.renderQIso;
+}
+
+ComputePipeline& LBMEngine::renderQFieldPipeline() {
+  PipelineSet& set = pipelines();
+  if(!set.renderLoaded[2]) {
+    ShaderDefines defines = baseDefines();
+    defines.push_back({"LBM_RENDER_QFIELD", "1"});
+    set.renderQField.init(device_, attrBuf_.descriptorSetLayout,
+                          shaderDir_ + "/lbm/lbm_render.comp.spv", defines);
+    set.renderLoaded[2] = true;
+  }
+  return set.renderQField;
+}
+
+void LBMEngine::ensureRenderQFieldBuffer() {
+  if(hasRenderQField_) return;
+  const size_t bytes  = cells() * 4;
+  const size_t chunks = split_ ? ceilDivSize(bytes, chunkBytes_) : 1;
+  checkBufferBudget(renderImageChunksTotal_ + chunks,
+                    collidersEnabled_ || hasColliderBuffers_);
+  renderQFieldIdx_ = addAuxBuffer("lbmRenderQField", bytes,
+                                  renderQFieldBytes_,
+                                  renderQFieldChunkNames_);
+  renderImageChunksTotal_ += renderQFieldChunkNames_.size();
+  hasRenderQField_ = true;
+}
+
+void LBMEngine::ensureRenderImageBuffer(size_t bytes) {
+  if(hasRenderImage_ && renderImageBytes_ >= bytes) return;
+  const size_t chunks = split_ ? ceilDivSize(bytes, chunkBytes_) : 1;
+  checkBufferBudget(renderImageChunksTotal_ + chunks,
+                    collidersEnabled_ || hasColliderBuffers_);
+  // 拡大時は新しいバッファを確保する (旧バッファは bindless スロットを
+  // 占有したまま残る。頻繁な拡大は避け、最大解像度で最初に呼ぶこと)
+  const std::string name = "lbmRenderImage" +
+                           (renderImageAllocations_ > 0
+                                ? "_" + std::to_string(renderImageAllocations_)
+                                : std::string());
+  size_t actual = 0;
+  renderImageIdx_ =
+      addAuxBuffer(name, bytes, actual, renderImageChunkNames_);
+  renderImageBytes_ = actual;
+  renderImageTotalBytes_ += actual;
+  renderImageChunksTotal_ += renderImageChunkNames_.size();
+  ++renderImageAllocations_;
+  hasRenderImage_ = true;
+}
+
+LBMRenderResult LBMEngine::renderImage(const LBMRenderParams& params) {
+  if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
+  auto fail = [](const std::string& msg) {
+    throw std::runtime_error("LBMEngine::renderImage: " + msg);
+  };
+  if(params.width < 1 || params.height < 1 ||
+     static_cast<size_t>(params.width) * params.height >
+         std::numeric_limits<uint32_t>::max() / 4)
+    fail("width/height must be >= 1 and width*height <= 2^30");
+  if(!isFiniteVal(params.azimuthDeg) || !isFiniteVal(params.elevationDeg) ||
+     std::abs(params.elevationDeg) >= 90.0)
+    fail("azimuthDeg must be finite and |elevationDeg| < 90");
+  if(!isFiniteVal(params.fovYDeg) || params.fovYDeg <= 0.0 ||
+     params.fovYDeg >= 180.0)
+    fail("fovYDeg must be in (0, 180)");
+  if(params.maxSteps < 1) fail("maxSteps must be >= 1");
+  if(!isFiniteVal(params.stepSize) || params.stepSize <= 0.0)
+    fail("stepSize must be > 0");
+  if(params.mode == LBMRenderMode::QIso &&
+     (!isFiniteVal(params.qThreshold) || params.qThreshold <= 0.0))
+    fail("qThreshold must be > 0 for QIso mode");
+  if(!isFiniteVal(params.speedMin) || !isFiniteVal(params.speedMax) ||
+     params.speedMax <= params.speedMin)
+    fail("speedMax must be > speedMin");
+  if(!isFiniteVal(params.opacity) || params.opacity < 0.0)
+    fail("opacity must be >= 0");
+  if(!isFiniteVal3(params.referenceVelocity) ||
+     !isFiniteVal3(params.solidColor) || !isFiniteVal3(params.background) ||
+     (params.targetSet && !isFiniteVal3(params.target)))
+    fail("referenceVelocity/solidColor/background/target must be finite");
+
+  // カメラ (右手系 Z-up、格子座標)
+  const double dims[3] = {static_cast<double>(config.nx),
+                          static_cast<double>(config.ny),
+                          static_cast<double>(config.nz)};
+  std::array<double, 3> target = params.target;
+  if(!params.targetSet)
+    target = {dims[0] * 0.5, dims[1] * 0.5, dims[2] * 0.5};
+  const double aspect =
+      static_cast<double>(params.width) / params.height;
+  const double fovY = params.fovYDeg * 3.14159265358979323846 / 180.0;
+  const double az = params.azimuthDeg * 3.14159265358979323846 / 180.0;
+  const double el = params.elevationDeg * 3.14159265358979323846 / 180.0;
+  auto normalize3 = [](std::array<double, 3> v) {
+    const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    return std::array<double, 3>{v[0] / len, v[1] / len, v[2] / len};
+  };
+  auto cross3 = [](const std::array<double, 3>& a,
+                   const std::array<double, 3>& b) {
+    return std::array<double, 3>{a[1] * b[2] - a[2] * b[1],
+                                 a[2] * b[0] - a[0] * b[2],
+                                 a[0] * b[1] - a[1] * b[0]};
+  };
+  auto dot3 = [](const std::array<double, 3>& a,
+                 const std::array<double, 3>& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  };
+  // target からカメラへの単位ベクトルとカメラ基底 (右手系 Z-up)
+  const std::array<double, 3> toEye{std::cos(el) * std::cos(az),
+                                    std::cos(el) * std::sin(az),
+                                    std::sin(el)};
+  const std::array<double, 3> forward{-toEye[0], -toEye[1], -toEye[2]};
+  const std::array<double, 3> worldUp =
+      (std::abs(forward[2]) > 0.99) ? std::array<double, 3>{0, 1, 0}
+                                    : std::array<double, 3>{0, 0, 1};
+  const std::array<double, 3> right = normalize3(cross3(forward, worldUp));
+  const std::array<double, 3> up    = cross3(right, forward);
+  double distance                   = params.distance;
+  if(distance <= 0.0) {
+    // ドメイン箱の 8 頂点が画角にちょうど収まる距離 (bounding sphere
+    // より細長いドメインでも無駄な余白が出ない)
+    const double tanHalf = std::tan(fovY * 0.5);
+    distance             = 0.0;
+    for(int corner = 0; corner < 8; ++corner) {
+      const std::array<double, 3> rel{
+          (corner & 1 ? dims[0] : 0.0) - target[0],
+          (corner & 2 ? dims[1] : 0.0) - target[1],
+          (corner & 4 ? dims[2] : 0.0) - target[2]};
+      const double depth = dot3(rel, toEye);
+      distance = std::max(
+          distance,
+          depth + std::abs(dot3(rel, right)) / (aspect * tanHalf));
+      distance = std::max(distance,
+                          depth + std::abs(dot3(rel, up)) / tanHalf);
+    }
+    distance *= 1.03;
+  }
+  if(!isFiniteVal(distance) || distance <= 0.0)
+    fail("distance must be > 0 (or <= 0 for automatic)");
+  const std::array<double, 3> eye{target[0] + distance * toEye[0],
+                                  target[1] + distance * toEye[1],
+                                  target[2] + distance * toEye[2]};
+
+  const size_t pixels =
+      static_cast<size_t>(params.width) * params.height;
+  ensureRenderImageBuffer(pixels * 4);
+  if(params.mode == LBMRenderMode::QIso) ensureRenderQFieldBuffer();
+  runMacroKernel(); // 巨視量を GPU で再計算 (場の readback はしない)
+
+  detail::LBMSimPC pc{};
+  pc.macroIdx   = macroIdx_;
+  pc.distIdxA   = renderQFieldIdx_;
+  pc.auxIdx     = renderImageIdx_;
+  pc.nx         = static_cast<uint32_t>(params.width);
+  pc.ny         = static_cast<uint32_t>(params.height);
+  pc.totalCells = static_cast<uint32_t>(pixels);
+  pc.globalNx   = static_cast<uint32_t>(config.nx);
+  pc.globalNy   = static_cast<uint32_t>(config.ny);
+  pc.globalNz   = static_cast<uint32_t>(config.nz);
+  pc.modeFlags  = params.drawSolids ? 1u : 0u;
+  for(int axis = 0; axis < 3; ++axis)
+    if(config.periodic[axis]) pc.modeFlags |= (1u << (8 + axis));
+  pc.forceX    = static_cast<float>(params.background[0]);
+  pc.forceY    = static_cast<float>(params.background[1]);
+  pc.forceZ    = static_cast<float>(params.background[2]);
+  pc.solidVelX = static_cast<float>(params.solidColor[0]);
+  pc.solidVelY = static_cast<float>(params.solidColor[1]);
+  pc.solidVelZ = static_cast<float>(params.solidColor[2]);
+  auto setVec4 = [&](int slot, const std::array<double, 3>& v, double w) {
+    pc.faceParam[slot * 4 + 0] = static_cast<float>(v[0]);
+    pc.faceParam[slot * 4 + 1] = static_cast<float>(v[1]);
+    pc.faceParam[slot * 4 + 2] = static_cast<float>(v[2]);
+    pc.faceParam[slot * 4 + 3] = static_cast<float>(w);
+  };
+  setVec4(0, eye, std::tan(fovY * 0.5));
+  setVec4(1, right, aspect);
+  setVec4(2, up, params.stepSize);
+  setVec4(3, forward, params.maxSteps);
+  pc.faceParam[16] = static_cast<float>(params.qThreshold);
+  pc.faceParam[17] = static_cast<float>(params.speedMin);
+  pc.faceParam[18] = static_cast<float>(params.speedMax);
+  pc.faceParam[19] = static_cast<float>(params.opacity);
+  setVec4(5, params.referenceVelocity, 0.0);
+
+  LBMRenderResult result;
+  result.width      = params.width;
+  result.height     = params.height;
+  result.rgba.assign(pixels * 4, 0);
+  result.imageBytes = renderImageBytes_;
+  result.qFieldBytes = renderQFieldBytes_;
+  const auto t0     = std::chrono::steady_clock::now();
+  runSync([&](VkCommandBuffer cmd) {
+    if(params.mode == LBMRenderMode::QIso) {
+      // Q 場プリパス: セルごとに Q を計算して Q バッファへ書く
+      detail::LBMSimPC qpc  = pc;
+      qpc.auxIdx    = renderQFieldIdx_;
+      qpc.totalCells = static_cast<uint32_t>(cells());
+      dispatch(cmd, renderQFieldPipeline(), qpc,
+               static_cast<uint32_t>(cells()));
+      computeBarrier(cmd);
+    }
+    dispatch(cmd, renderPipeline(params.mode), pc,
+             static_cast<uint32_t>(pixels));
+  });
+  downloadLogicalRange(renderImageChunkNames_, 0, result.rgba.data(),
+                       pixels * 4);
+  const auto t1    = std::chrono::steady_clock::now();
+  result.renderMs  = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  return result;
+}
+
+LBMRenderResult LBMEngine::writeRenderPNG(const std::string& path,
+                                            const LBMRenderParams& params) {
+  LBMRenderResult result = renderImage(params);
+  writePNG(path, result.width, result.height, result.rgba);
+  return result;
 }
 
 void LBMEngine::readPopulations(std::vector<float>& out) {
@@ -2739,7 +3053,7 @@ LBMMemoryReport LBMEngine::memoryReport() const {
   }
   r.auxiliaryBytes = macroBytes_ + initFieldBytes_ + brickListBytes_ +
                      forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
-                     meshSDFBytes_;
+                     meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_;
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;

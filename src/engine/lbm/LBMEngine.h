@@ -92,11 +92,24 @@ public:
   //     時は既定でも全領域 dispatch に戻る)
   //   LBM_BENCH_NO_PERIODIC_FAST: 周期境界の端セルを fast path に
   //     入れない従来動作に戻す (Phase 1 修正の効果切り分け用)
-  //   LBM_BENCH_WALL_LEAN: 壁・固体ケース対策の試作。slow path を
-  //     オフセット添字化し、「壁面のみ slow」印 (flags 0x40、ホストが
-  //     この define 時のみ付ける) のセルでは近傍 flag 読みを省く。
-  //     結果は base と一致する想定。既定化は実 GPU 計測待ち。周期軸寸法が格子最大速度
-  //     未満の場合は init で理由付きエラー
+  //   壁・固体 slow path の lean 化 (オフセット添字化 + 「壁面のみ
+  //     slow」印 0x40 で近傍 flag 読み省略) は実 GPU 実測 (cavity
+  //     AA_FP16 +37% / AB_FP16 +45% 等、他ケース低下なし) により
+  //     既定動作になった。周期軸寸法が格子最大速度未満の極小
+  //     ドメインでは自動で従来 slow path に戻る。
+  //   LBM_BENCH_NO_WALL_LEAN: lean 化を止めて従来 slow path に戻す
+  //     (効果切り分け用。結果は既定と一致する)
+  //   LBM_BENCH_WALL_LEAN: 旧名。既定化後は付けても既定と同一
+  //   LBM_BENCH_WALL_BRANCHLESS: lean slow path の書き込みを
+  //     reflect/push の分岐なし (select で宛先・スロット・値を決めて
+  //     1 回だけ書く) にする試作 (結果は既定と一致する想定。
+  //     既定化は実 GPU 計測待ち。docs/LBM.md)
+  //   LBM_BENCH_SLOW_LIST: fast セルは全領域 dispatch、slow セルは
+  //     ホスト構築の slow セルリストだけを別 dispatch する試作
+  //     (静的壁・固体のみ。Collider / sparse / decomposition 併用は
+  //     理由付きエラー。結果は既定と一致する想定)
+  //   LBM_BENCH_FORCE_PACKED_FP16: FP16 native 対応デバイスでも
+  //     packed (方向ペア詰め + atomic) 経路を強制する切り分け用
   std::vector<std::string> benchDefines;
   bool benchSkipColliderPass = false;
   bool benchSkipEmitterPass  = false;
@@ -231,6 +244,23 @@ public:
   // 変わり、速度は cellSize / dt で換算する。solid_mask には Collider も含む。
   void writeVTI(const std::string& path, double spacing = 0.0);
 
+  // ── GPU レンダリング (Phase 3、既定 off) ────────────────────────────────
+  // 場全体を readback せず、巨視量バッファを GPU 上でレイマーチングして
+  // 画像バッファへ描き、画像 (RGBA8) だけを読み戻す
+  // (shaders/lbm/lbm_render.comp)。方式は define 切替:
+  //   LBMRenderMode::Volume = 速度体積描画 (|u-uRef| の前方合成)
+  //   LBMRenderMode::QIso   = Q 値等値面 (マーチング + 二分法、法線シェーディング)
+  // 呼ばない限り pipeline・画像バッファとも確保されず、既定構成の結果・
+  // 速度は変わらない。追加メモリは macro バッファ (16 B/cell、出力時に
+  // 既存経路でも確保される) + 画像 4 B/pixel (+ QIso のみ Q 場
+  // 4 B/cell。Q はプリパスでセルごとに計算し、レイマーチングは
+  // trilinear 補間する)。
+  // step() を記録したコマンドバッファは先に submit 済みであること。
+  LBMRenderResult renderImage(const LBMRenderParams& params);
+  // renderImage() して PNG へ書く。LBMRenderResult (時間・確保量) を返す。
+  LBMRenderResult writeRenderPNG(const std::string& path,
+                                   const LBMRenderParams& params);
+
   LBMMemoryReport memoryReport() const;
   // sparse brick の (総数, 活性数)。brickSize=0 のときは (0,0)
   std::pair<int, int> brickStats() const {
@@ -295,6 +325,10 @@ private:
     ComputePipeline reduce;
     ComputePipeline collider;   // LBM_COLLIDERS variant のみ
     ComputePipeline colliderAABB; // 物体 AABB dispatch 版 (既定)
+    ComputePipeline renderVolume; // GPU レンダリング (遅延生成、既定 off)
+    ComputePipeline renderQIso;   // 同上
+    ComputePipeline renderQField; // Q 場プリパス (QIso 用、遅延生成)
+    bool renderLoaded[3] = {};
     ComputePipeline emit[5];    // EmitterShape ごと (遅延生成)
     bool emitLoaded[5] = {};
   };
@@ -334,12 +368,25 @@ private:
   // 補助バッファ (bindless index 0 は有効値のため has* で確保有無を持つ)
   bool hasMacro_ = false, hasInitField_ = false, hasBrickList_ = false;
   bool hasForceScratch_ = false, hasForcePartials_ = false;
+  bool hasSlowList_ = false; // LBM_BENCH_SLOW_LIST 時のみ
+  uint32_t slowListIdx_ = 0;
+  uint32_t slowListCount_ = 0;
+  size_t slowListBytes_ = 0;
+  std::vector<std::string> slowListChunkNames_;
+  bool hasRenderImage_ = false, hasRenderQField_ = false;
   uint32_t macroIdx_ = 0, initFieldIdx_ = 0, brickListIdx_ = 0;
   uint32_t forceScratchIdx_ = 0, forcePartialsIdx_ = 0;
+  uint32_t renderImageIdx_ = 0, renderQFieldIdx_ = 0;
   std::vector<std::string> macroChunkNames_, initFieldChunkNames_, brickListChunkNames_;
   std::vector<std::string> forceScratchChunkNames_, forcePartialsChunkNames_;
-  std::vector<std::string> colliderChunkNames_;
+  std::vector<std::string> colliderChunkNames_, renderImageChunkNames_;
+  std::vector<std::string> renderQFieldChunkNames_;
   size_t macroBytes_ = 0, initFieldBytes_ = 0, brickListBytes_ = 0;
+  size_t renderImageBytes_ = 0;   // 現在の画像バッファ確保量 (容量)
+  size_t renderImageTotalBytes_ = 0; // 拡大時に旧バッファも残るため累計
+  int renderImageAllocations_ = 0;
+  size_t renderImageChunksTotal_ = 0; // bindless 予算検査用 (旧バッファ含む)
+  size_t renderQFieldBytes_ = 0;
   size_t forceScratchBytes_ = 0, forcePartialsBytes_ = 0;
   int totalBricks_ = 0;
   int activeBrickCount_ = 0; // 活性 brick 数 (リスト自体は常駐させない)
@@ -383,6 +430,7 @@ private:
   // 周期境界の端セルを fast path で処理するための halo コピー
   // (単一タイルのみ。decomposition 時は halo exchange が担う)
   bool periodicFastAxis(int axis) const;
+  bool wallLeanEnabled() const; // lean slow path を使うか (既定 on)
   void recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre);
   void uploadFlagsAndInitial();
   // 補助バッファ確保 (分割時は線形チャンク化し、先頭チャンク index を返す。
@@ -399,6 +447,10 @@ private:
   void recordUploadChunked(VkCommandBuffer cmd, const std::vector<std::string>& chunkNames,
                            const void* data, size_t bytes);
   void ensureMacroBuffer();
+  ComputePipeline& renderPipeline(LBMRenderMode mode); // 遅延生成
+  ComputePipeline& renderQFieldPipeline();               // 遅延生成
+  void ensureRenderImageBuffer(size_t bytes);
+  void ensureRenderQFieldBuffer();
   // 固定 chunk 転送 (staging は最大 1 chunk。セル数比例に確保しない)
   size_t transferChunkBytes() const;
   void uploadBufferRange(VkBuffer dst, size_t dstOffset, const void* src,

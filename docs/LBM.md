@@ -4,8 +4,8 @@
 Vulkan compute** (`shaders/lbm/*.comp`) で行い、CPU solver / OpenMP は持たない。
 ホスト側に残るのは初期条件・境界マスクの構築とアップロード、dispatch 制御、
 readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も GPU の
-`lbm_init.comp` で行う。可視化レンダラは持たず、PyVista
-(`examples/lbm_view.py`) に任せる。
+`lbm_init.comp` で行う。可視化は PyVista (`examples/lbm_view.py`) 経路に加え、場全体を readback
+しない GPU レンダリング (後述、既定 off) を持つ。
 
 ## 構成 (既存 core / Pyro の作法)
 
@@ -15,8 +15,8 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 | push constants | `src/engine/lbm/LBMSimPC.h` | 252 bytes (共通範囲 `sizeof(SimPC)`=252) |
 | GPU エンジン | `src/engine/lbm/LBMEngine.{h,cpp}` | `EngineBase` 直系。設定は Pyro 流に `config` へ直接書く |
 | VTK/CSV 出力 | `src/engine/lbm/LBMOutput.{h,cpp}` | `.vti` (appended binary) + 統計 CSV |
-| シェーダー | `shaders/lbm/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 |
-| examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
+| シェーダー | `shaders/lbm/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_render.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 / GPU レンダリング |
+| examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` / `lbm_render.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 (render は PNG) |
 | テスト | `tests/test_lbm.cpp` (`vulkan_tests` 内、doctest) | 解析解・文献値・自己一致 |
 | 可視化 | `examples/lbm_view.py` | PyVista で `.vti` を描画 |
 
@@ -68,8 +68,15 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
 - 格子単位系 dx = dt = 1。セル添字は x 最速の線形配置。内部的には全周に
   halo 層 (厚さ = 格子の最大速度成分、2D 格子では z 方向 halo なし) を持ち、
   境界条件は halo セルの種別で表す (halfway bounce-back)。
-- 衝突: BGK / TRT (Lambda = 3/16) / regularized (非平衡部を応力テンソルから
-  再構成)。Smagorinsky LES (実効 tau を局所増加) オプション。
+- 衝突: BGK (既定) / TRT (Lambda = 3/16) / regularized (非平衡部を
+  応力テンソルから 2 次 Hermite 射影で再構成、Latt & Chopard 2006) /
+  recursive regularized (RR、既定 off の高 Re 向け追加モデル。3 次
+  Hermite 係数を再帰関係 `a3_abc = u_a Pi_bc + u_b Pi_ca + u_c Pi_ab` で
+  与えて加える、Malaspinas 2015)。regularized / RR は 4 次等方性の
+  ある格子のみ (無い格子は理由付きエラー)。RR の 3 次モーメント厳密
+  再現には 6 次等方性が要るため D2Q9/D3Q19 等では aliasing を含む近似。
+  Smagorinsky LES (実効 tau を局所増加) オプションは全衝突モデルと併用可。
+  到達 Re/tau の実測は下記「高 Re 衝突モデルと到達 Re/tau」。
 - streaming: AB (two-grid push) / AA (in-place 単一バッファ)、fused
   collide-stream、SoA 配置。AA と AB の結果は一致する (テストで確認)。
 - 境界: 周期 (軸ごと)、halfway bounce-back 固体マスク (形状/SDF から生成)、
@@ -131,6 +138,61 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
 - 固体力: 運動量交換による drag/lift をセルごとにスクラッチへ書き、
   GPU reduction (`lbm_reduce.comp`) で partial まで集計する
   (最終合計のみホスト。固体マスクへの反射のみで、壁面力は含まない)。
+
+### 高 Re 衝突モデルと到達 Re/tau (Phase 3、2026-12-27 実測)
+
+掃引に使ったツールはリポジトリに含めていない。以下は全て lavapipe 小格子での**実測値**
+(理論値・推定値ではない)。安定判定は「全 step 有限かつ max|u| が代表
+速度の 3 倍未満かつ質量ドリフト < 1%」(円柱は Zou-He 入口/出口のため
+質量ドリフトは判定に使わず参考値)。発散時は 250 step 刻みの確認で
+打ち切り、到達 step 数を併記する。格子解像度が粗い条件の境界であり、
+解像度を上げれば到達 Re は変わる (未検証)。
+
+cavity (D2Q9、64x64、u_lid=0.1、4000 step、FP32、LES 無し):
+
+| Re | tau | BGK | TRT | regularized | RR |
+|---:|---:|---|---|---|---|
+| 1000 | 0.5192 | 安定 | 安定 | 安定 | 安定 |
+| 2000 | 0.5096 | 発散 (500) | 発散 (2250) | 発散 (1000) | **安定** (max\|u\|=0.143、質量ドリフト 7.3e-4) |
+| 3000 | 0.5064 | 発散 (500) | 発散 (750) | 発散 (750) | 発散 (2000) |
+| 5000 | 0.50384 | 発散 (500) | 発散 (750) | 発散 (1000) | 発散 (500) |
+| 10000 | 0.50192 | 発散 (500) | 発散 (500) | 発散 (500) | 発散 (500) |
+
+cavity 同条件 + Smagorinsky LES (Cs=0.1): Re=3000/5000/10000
+(tau=0.5064/0.50384/0.50192) は 4 モデルとも安定。Re=20000
+(tau=0.50096) は regularized / RR が安定 (max|u|=0.104 / 0.151)、
+BGK は有限だが max|u|=0.315 で判定外、TRT は 3500 step で発散。
+
+Taylor-Green (D2Q9、64x64 周期、u0=0.04、1000 step、LES 無し):
+tau=0.51〜0.5005 (Re=u0/(nu k)=122〜2445) は 4 モデルとも安定で
+質量ドリフト < 1.5e-5。KE 減衰率の理論比は tau=0.51 で 1.02〜1.03、
+tau=0.501 で BGK/regularized/RR が約 1.25、TRT が 1.54、tau=0.5005 で
+BGK 1.43 / regularized・RR 1.50 / TRT 2.38 と、tau→0.5 では減衰が
+理論より速くなる (数値散逸。安定でも精度は落ちる)。
+
+円柱 (D2Q9、192x96、D=16、u_in=0.05、Zou-He 入口/出口、4000 step):
+LES 無し Re=100 (tau=0.524) は BGK/TRT/RR が安定 (後半平均 Cd=
+1.06/1.35/0.87)、regularized は 1750 step で発散。Re=1000
+(tau=0.5024) は 4 モデルとも 250 step 以内に発散。LES 有りでは
+Re=1000 は BGK のみ安定判定内 (Cd=0.61)、regularized/RR は有限だが
+max|u|=0.36/0.27 で判定外。Re=5000 (tau=0.50048) は LES 有りでも
+3 モデルとも有限だが判定外 (max|u|=0.17〜0.39)。
+
+FP16 vs FP32 (実測、native half 経路): cavity Re=1000 は regularized /
+RR とも FP16 でも安定で KE 差は +0.2% / +2.6%。Re=2000 RR は FP16 でも
+安定だが max|u| が 0.143 (FP32) → 0.249 (FP16)、KE 差 +6.0% と
+境界近傍では差が広がる。TG tau=0.505/0.501 は FP16 でも安定で
+KE 減衰率の理論比差 < 0.004、質量ドリフトは FP32 の約 7.5e-6 に対し
+FP16 で約 3e-5。
+
+判断: 既存 3 モデル + LES では cavity LES 無し到達 Re=1000 (N=64) が
+上限で、regularized は円柱 Re=100 でも発散する不足があったため、
+RR を既定 off で追加した。RR は cavity LES 無し到達 Re を 2000 へ、
+円柱 Re=100 を安定化し、LES 有り cavity Re=20000 でも安定。ただし
+円柱高 Re (LES 有り Re=1000 以上) では BGK+LES の方が判定内に収まる
+場合があり、RR が全条件で優位なわけではない。cumulant / entropic /
+MRT は未実装 (RR で不足が残る円柱高 Re は、境界条件側の
+regularized BC や解像度の影響と切り分けが未了)。
 
 ## 単位 (m / s)・Emitter・Collider
 
@@ -333,7 +395,7 @@ bindless 上限になる。AB FP32 D3Q19 は 200M セルで 42 本
 | D3Q19 FP16 メモリ | **39 B/cell** (理論値) | 55 B/cell 公称 (rho/u 常駐 16 B/cell を含む) |
 | 帯域 (D3Q19 FP16) | 約 76 B/step (読み書き 38×2、flags 除く) | 77 B/step 公称 |
 | 格子切替 | 同一バイナリで 12 格子を実行時切替 (define variant) | コンパイル時選択 (D2Q9/D3Q15/D3Q19/D3Q27) |
-| 衝突 | BGK/TRT/regularized + LES | SRT 中心 + LES 等 |
+| 衝突 | BGK/TRT/regularized/RR + LES | SRT 中心 + LES 等 |
 | 機能 | sparse / decomposition / 固体力 / Zou-He | 自由表面・熱・粒子連成・multi-GPU 等 (本実装に無い) |
 | ライセンス | nebula のライセンスに従う | 商用利用禁止等の制限あり (コードは取り込んでいない) |
 | 速度 | 実 GPU 未検証。CPU 実行同士 (lavapipe vs pocl) では下記 | 実 GPU 実測値が公開されている |
@@ -382,6 +444,13 @@ CPU 実行同士では FluidX3D (pocl) が本実装 (lavapipe) の約 1.3〜2.1 
   Zou-He ghost が近傍にあるセルは従来どおり slow path で、
   この修正は効かない (壁面だけの cavity 等では端セルは slow のまま)。
   周期軸の寸法が最大速度の 2 倍以下の極小ドメインも従来動作。
+- 壁・固体 slow path の lean 化 (既定): 近傍添字を定数オフセット +
+  周期巻き戻し補正で求め、「壁面のみ slow」印 (0x40) のセルでは
+  近傍 flag 読みを省く。実 GPU 実測 (RTX 3060、256^3) で cavity
+  AA_FP16 1442→1977、AB_FP16 2489→3607 MLUPS 等の改善により
+  既定化した。残存低下の切り分け variant (wall_branchless /
+  slow_list / force_packed_fp16 等) と判定基準は
+  `src/engine/lbm/LBMEngine.h` の `benchDefines` の説明を参照。
 - 人口配列を `float[39]` 固定から `float[LBM_Q]` にし、レジスタ圧を削減。
 - 周期 wrap の剰余演算を条件付き加減算に置換。
 - 体積力がゼロのとき Guo ソース項の計算を省略 (一様分岐)。
@@ -456,6 +525,70 @@ examples (格子は `--lattice` で切替):
 uv run examples/lbm_view.py cavity2d.vti --scalar vorticity
 ```
 
+## GPU レンダリング (Phase 3、既定 off)
+
+場全体を readback せず、巨視量バッファ (macro、vec4/cell) を compute
+shader (`shaders/lbm_render.comp`) でレイマーチングして画像バッファ
+(RGBA8、4 B/pixel) へ描き、画像だけを読み戻す。方式は define 切替で、
+実行時分岐は持たない。呼ばない限り pipeline・画像バッファとも確保されず、
+既定構成の結果・速度は変わらない。`.vti` + PyVista 経路は従来どおり残る。
+
+| 方式 | define | 内容 |
+|---|---|---|
+| 速度体積描画 | `LBM_RENDER_VOLUME` | `s = clamp((|u-uRef|-speedMin)/(speedMax-speedMin))` を色 (青→赤) と不透明度 `1-exp(-opacity*s^2*step)` に写像し前方合成。固体は不透明として打ち切る |
+| Q 値等値面 | `LBM_RENDER_QISO` | `Q = 0.5*(||Omega||^2-||S||^2)` の等値面をマーチング + 二分法で求め、法線 `-grad Q` で拡散+鏡面シェーディング、色は速度偏差。Q はプリパス (`LBM_RENDER_QFIELD`) でセルごとに速度勾配の中心差分 (h=1) から計算して Q バッファへ書き、レイマーチングは trilinear 補間する。三角形化 (marching cubes) はしない |
+
+サンプリングはセル中心基準の trilinear 補間で、周期軸は巻き戻し、
+非周期軸はクランプする。固体・非活性セルは macro の `rho=0` で判定する
+(Collider 固体も含む)。固体近傍では固体セルの速度 0 が補間に混ざる
+階段近似で、固体の法線は持たない (奥行き陰影のみ)。分割バッファ時も
+macro・画像ともチャンク経路で動き、非分割と画像がビット一致する
+(テストで確認)。画像バッファは最大解像度分を確保して再利用し、拡大時は
+旧バッファが bindless スロットを占有したまま残るため、最初に最大解像度で
+呼ぶこと。
+
+```cpp
+LBMRenderParams params;          // src/engine/lbm/LBMLattice.h
+params.width = 640; params.height = 400;
+params.mode = LBMRenderMode::QIso;   // または Volume
+params.qThreshold = 2e-5;
+params.referenceVelocity = {0.06, 0, 0};
+params.speedMax = 0.08;
+auto result = engine.writeRenderPNG("qiso.png", params);
+// result.renderMs: 描画 dispatch + 画像 readback の壁時計 [ms]
+// (macro 再計算は含まない)。result.rgba でも受け取れる (renderImage)
+```
+
+カメラは右手系 Z-up・格子座標で、`azimuthDeg` (+x から +y へ)・
+`elevationDeg` (xy 平面から +z へ)・`distance` (0=自動)・`fovYDeg`・
+`target` (既定ドメイン中心) で指定する。
+
+```sh
+./build/lbm_render --steps 1200 --out lbm_render   # 球まわり流れ、両方式 PNG
+./build/lbm_render --mode qiso --q-threshold 1e-5 --width 960 --height 600
+```
+
+追加メモリ (理論): macro バッファ 16 B/cell (出力時に既存経路でも確保
+される分。レンダリング固有ではない) + 画像 4 B/pixel
+(= `4*width*height/cells` B/cell。例: 640x400・96x48x48 セルで
+0.046 B/cell) + QIso のみ Q 場 4 B/cell。分布関数・flags の確保量は
+変わらない。
+
+描画時間 metric (640x400、96x48x48 セル球まわり流れ、stepSize=0.5、
+`lbm_render` 既定。描画 dispatch + 画像 readback の壁時計で macro 再計算は
+含まない):
+
+| 方式 | lavapipe 実測 | 理論推定 (実 GPU、未検証) |
+|---|---:|---|
+| Volume | 3021 ms | 約 4-15 ms |
+| QIso (Q プリパス含む) | 4093 ms | 約 5-20 ms |
+
+lavapipe 実測は共有 CPU quota 下の値で実 GPU 性能ではない。理論推定の
+前提: 画素 256k x 平均約 150 マーチステップ x trilinear 8 ワード読み
+= 約 3.1 億ワード読み (約 1.2 GB、キャッシュ再利用を無視した上限)。
+帯域 300 GB/s なら約 4 ms で、実際はキャッシュヒットと早期打ち切りで
+読み量は減る一方、dispatch・readback 固定費が乗る。実 GPU では未検証。
+
 ## 検証・ベンチ
 
 - `vulkan_tests --test-case="LBM*"` (lavapipe 可): 全格子の平衡モーメント・
@@ -466,6 +599,8 @@ uv run examples/lbm_view.py cavity2d.vti --scalar vorticity
   移動する球 Collider (AA/AB・FP16/FP32・sparse・decomposition)、
   回転する箱 Collider、Collider プリミティブ全種 + メッシュ SDF、
   Emitter 流入 (全形状・center_vel・step_count・放射速度)、単位変換、
+  GPU レンダリング (均一流で背景のみ・球後流の両方式・再描画ビット一致・
+  分割バッファと画像一致・PNG ヘッダ・不正パラメータ棄却)、
   AA 分解 vs 単一 (周期・壁・固体・Zou-He・Collider・Emitter・多速度・
   FP16 native/packed・分割バッファ・wall_lean)、ホスト chunk
   ストリーミングの結果不変 (4 KiB chunk 強制)。

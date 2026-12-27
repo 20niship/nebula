@@ -33,7 +33,8 @@ inline LBMCollision parseCollision(const std::string& s) {
   if(s == "bgk" || s == "BGK") return LBMCollision::BGK;
   if(s == "trt" || s == "TRT") return LBMCollision::TRT;
   if(s == "regularized" || s == "reg") return LBMCollision::Regularized;
-  throw std::runtime_error("unknown collision: " + s + " (bgk/trt/regularized)");
+  if(s == "rr" || s == "recursive-regularized") return LBMCollision::RecursiveRegularized;
+  throw std::runtime_error("unknown collision: " + s + " (bgk/trt/regularized/rr)");
 }
 inline LBMStreaming parseStreaming(const std::string& s) {
   if(s == "aa" || s == "AA") return LBMStreaming::AA;
@@ -50,6 +51,7 @@ inline const char* collisionName(LBMCollision c) {
     case LBMCollision::BGK: return "BGK";
     case LBMCollision::TRT: return "TRT";
     case LBMCollision::Regularized: return "regularized";
+    case LBMCollision::RecursiveRegularized: return "rr";
   }
   return "?";
 }

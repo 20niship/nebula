@@ -10,7 +10,7 @@ struct Args : public argparse::Args {
   float& re = kwarg("re", "Reynolds number").set_default(100.0f);
   int& steps = kwarg("steps", "time steps").set_default(10000);
   std::string& lattice = kwarg("lattice", "D2Q5/D2Q9/D2Q13/D2Q17/D2Q21").set_default(std::string("d2q9"));
-  std::string& collision = kwarg("collision", "bgk/trt/regularized").set_default(std::string("trt"));
+  std::string& collision = kwarg("collision", "bgk/trt/regularized/rr").set_default(std::string("trt"));
   std::string& streaming = kwarg("streaming", "aa/ab").set_default(std::string("aa"));
   std::string& storage = kwarg("storage", "fp32/fp16").set_default(std::string("fp32"));
   bool& les = flag("les", "Smagorinsky LES");

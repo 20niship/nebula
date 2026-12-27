@@ -16,7 +16,16 @@ layout(local_size_x = LBM_WORKGROUP) in;
 void main() {
     uint gid = lbmGid();
     if (gid >= pc.totalCells) return;
+#ifdef LBM_BENCH_SLOW_LIST_KERNEL
+    // slow セルリスト dispatch: gid はリスト添字。担当セル線形添字を
+    // aux バッファから読んで座標へ戻す (% の被除数は uint で非負)。
+    uint linear = lbmBufReadU32(pc.auxIdx, gid);
+    ivec3 cell = ivec3(int(linear % pc.nx),
+                       int((linear / pc.nx) % pc.ny),
+                       int(linear / (pc.nx * pc.ny)));
+#else
     ivec3 cell = lbmCellCoord(gid);
+#endif
     if (!lbmCellInDomain(cell)) return; // sparse brick 端のはみ出し
     uint ii = lbmInternalIndex(cell);
 #ifdef LBM_BENCH_NO_FLAGS
@@ -105,8 +114,9 @@ void main() {
     // 下の slow path はこのカーネルからコンパイル時に消える。
     return;
 #endif
-#ifdef LBM_BENCH_WALL_LEAN
-    // 壁・固体ケース対策の試作 (既定 off、結果は下の通常 slow path と一致)。
+#if defined(LBM_WALL_LEAN) || defined(LBM_BENCH_WALL_LEAN)
+    // 壁・固体 slow path の lean 化 (既定 on。実 GPU 実測で cavity
+    // AA_FP16 +37% / AB_FP16 +45%。結果は通常 slow path と一致)。
     // 通常 slow path は方向ごとに周期 wrap・座標→内部添字変換・
     // internalCells 再計算・近傍 flag のバイト抽出読み・壁面軸ループを
     // 繰り返す。ここでは:
@@ -181,6 +191,69 @@ void main() {
         vec3 solidForce = vec3(0.0);
 #ifdef LBM_BENCH_NO_WRITE
         if (fs[0] > 1e30) lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0], icells);
+#elif defined(LBM_BENCH_WALL_BRANCHLESS)
+        // 切り分け試作: reflect / push を分岐せず、宛先・スロット・値を
+        // select で決めて方向ごとに 1 回だけ書く。混合 subgroup で
+        // 両経路の pack + store が直列実行されるのを避ける狙い。
+        // 結果は分岐版と一致する想定 (既定化は実 GPU 計測待ち)。
+        {
+            const bool wallOnly = (rawFlag & LBM_FLAG_WALL_ONLY) != 0u;
+            for (int i = 0; i < LBM_Q; ++i) {
+                const ivec3 e = LBM_E[i];
+                const int off = e.x + strideY * e.y + strideZ * e.z;
+                const int corr =
+                    (e.x < xWrapLo ? globalN.x : (e.x > xWrapHi ? -globalN.x : 0)) +
+                    (e.y < yWrapLo ? globalN.y * strideY
+                                   : (e.y > yWrapHi ? -globalN.y * strideY : 0)) +
+                    (e.z < zWrapLo ? globalN.z * strideZ
+                                   : (e.z > zWrapHi ? -globalN.z * strideZ : 0));
+                const uint ti = ii + uint(off + corr);
+                const int fx = (e.x < xFaceLo) ? 0 : ((e.x > xFaceHi) ? 1 : -1);
+                const int fy = (e.y < yFaceLo) ? 2 : ((e.y > yFaceHi) ? 3 : -1);
+                const int fz = (e.z < zFaceLo) ? 4 : ((e.z > zFaceHi) ? 5 : -1);
+                const int outCount = int(fx >= 0) + int(fy >= 0) + int(fz >= 0);
+                const int firstFace = (fx >= 0) ? fx : ((fy >= 0) ? fy : fz);
+                uint tf;
+                if (wallOnly) {
+                    const uint faceType =
+                        firstFace >= 0
+                            ? ((pc.faceTypes >> (uint(firstFace) * 3u)) & 7u)
+                            : 0u;
+                    tf = (outCount >= 2) ? LBM_SOLID
+                         : (outCount == 1 && faceType == 0u) ? LBM_GHOST_WALL
+                                                             : LBM_FLUID;
+                } else {
+                    tf = lbmFlag(ti);
+                }
+                const bool reflect = !(tf == LBM_FLUID ||
+                                       tf == LBM_GHOST_ZOUHE_VEL ||
+                                       tf == LBM_GHOST_ZOUHE_DEN);
+                vec3 uw = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+#ifdef LBM_COLLIDERS
+#ifndef LBM_BENCH_NO_WALLVEL
+                if (tf == LBM_SOLID) uw = lbmWallVel(ti);
+#endif
+#endif
+                if (firstFace >= 0) uw = pc.faceParam[firstFace].xyz;
+                const float reflected =
+                    fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * dot(vec3(e), uw);
+                const float value = reflect ? reflected : fs[i];
+#if defined(LBM_STREAMING_AB)
+                const int slot = reflect ? LBM_OPP[i] : i;
+                const uint dst = reflect ? ii : ti;
+                lbmWriteDistCells(pc.distIdxB, slot, dst, value, icells);
+#else
+                const bool even = (pc.parity == 0u);
+                const int slot = (reflect == even) ? i : LBM_OPP[i];
+                const uint dst = (reflect == even) ? ti : ii;
+                lbmWriteDistCells(pc.distIdxA, slot, dst, value, icells);
+#endif
+#ifdef LBM_SOLID_FORCE
+                if (tf == LBM_SOLID)
+                    solidForce += vec3(e) * (fs[i] + reflected);
+#endif
+            }
+        }
 #else
         if ((rawFlag & LBM_FLAG_WALL_ONLY) != 0u) {
             // 壁面のみ slow: 近傍 flag を読まない。反射するのは
@@ -371,5 +444,5 @@ void main() {
     lbmBufWriteF32(pc.macroIdx, base + 1u, solidForce.y);
     lbmBufWriteF32(pc.macroIdx, base + 2u, solidForce.z);
 #endif
-#endif // LBM_BENCH_WALL_LEAN
+#endif // LBM_WALL_LEAN
 }

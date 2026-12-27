@@ -15,7 +15,7 @@ struct Args : public argparse::Args {
   float& u_in = kwarg("u-in", "inlet velocity").set_default(0.05f);
   int& steps = kwarg("steps", "time steps").set_default(20000);
   std::string& lattice = kwarg("lattice", "2D lattice (Zou-He needs max speed 1: d2q9)").set_default(std::string("d2q9"));
-  std::string& collision = kwarg("collision", "bgk/trt/regularized").set_default(std::string("trt"));
+  std::string& collision = kwarg("collision", "bgk/trt/regularized/rr").set_default(std::string("trt"));
   std::string& streaming = kwarg("streaming", "aa/ab").set_default(std::string("aa"));
   std::string& storage = kwarg("storage", "fp32/fp16").set_default(std::string("fp32"));
   bool& les = flag("les", "Smagorinsky LES");

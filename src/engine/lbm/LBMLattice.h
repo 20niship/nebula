@@ -49,6 +49,13 @@ enum class LBMCollision {
   BGK,         // 単一緩和時間 (SRT)
   TRT,         // two-relaxation-time (magic parameter Lambda = 3/16)
   Regularized, // 非平衡部を応力テンソルから再構成 (4次等方性のある格子のみ)
+               // Latt & Chopard, Phys. Rev. E 74, 056705 (2006)
+  RecursiveRegularized, // regularized に 3 次 Hermite 項を再帰関係
+               // a3_abc = u_a Pi_bc + u_b Pi_ca + u_c Pi_ab で加えたもの
+               // (既定 off の高 Re 向け追加モデル。4次等方性のある格子のみ。
+               //  Malaspinas, arXiv:1505.06900 (2015) の recursive
+               //  regularization。3 次モーメントの厳密再現には 6 次等方性が
+               //  要るため D2Q9/D3Q19 等では aliasing を含む近似になる)
 };
 
 enum class LBMStreaming {
@@ -179,6 +186,59 @@ struct LBMMemoryReport {
   double bytesPerCell = 0.0;          // 理論値 (halo 固定費を除く)
   double allocatedBytesPerCell = 0.0; // 実確保量 / 公称セル数
   std::string describe() const;
+};
+
+// ── GPU レンダリング (Phase 3、既定 off) ────────────────────────────────────
+// 場全体を readback せず、巨視量 (macro) バッファを GPU 上でレイマーチング
+// して画像バッファへ描き、画像だけを読み戻す (shaders/lbm/lbm_render.comp)。
+// 方式は shader define (LBM_RENDER_VOLUME / LBM_RENDER_QISO) で切り替える。
+enum class LBMRenderMode {
+  Volume, // 速度体積描画: |u - referenceVelocity| を不透明度・色に写像し
+          // 前方合成 (front-to-back) する
+  QIso,   // Q 値等値面: Q = 0.5*(||Omega||^2 - ||S||^2) の等値面を
+          // レイマーチング + 二分法で求め、法線シェーディングする
+          // (marching cubes のような三角形化はしない)
+};
+
+struct LBMRenderParams {
+  int width  = 512;
+  int height = 384;
+  LBMRenderMode mode = LBMRenderMode::QIso;
+  // カメラ (右手系 Z-up、格子座標)。target はドメイン中心が既定
+  // (targetSet=false)。distance <= 0 ならドメイン対角から自動決定。
+  // azimuth は +x 軸から +y 方向へ、elevation は xy 平面から +z 方向へ。
+  double azimuthDeg   = -35.0;
+  double elevationDeg = 22.0;
+  double distance     = 0.0; // [cells]
+  double fovYDeg      = 40.0;
+  std::array<double, 3> target{0.0, 0.0, 0.0};
+  bool targetSet = false;
+  int maxSteps   = 1024;  // レイあたり最大マーチステップ数
+  double stepSize = 0.5;  // マーチ刻み [cells]
+  // QIso: 等値面の Q 閾値 [格子単位 1/step^2]。正であること
+  double qThreshold = 1.0e-5;
+  // Volume: s = clamp((|u-uRef| - speedMin) / (speedMax - speedMin)) を
+  // 色と不透明度 (alpha = 1 - exp(-opacity * s^2 * stepSize)) に写像する
+  std::array<double, 3> referenceVelocity{0.0, 0.0, 0.0};
+  double speedMin = 0.0;
+  double speedMax = 0.08;
+  double opacity  = 0.35; // [1/cell]
+  // 固体セル (macro の rho=0) の描画色と背景色 (線形 RGB 0..1)
+  std::array<double, 3> solidColor{0.55, 0.55, 0.58};
+  std::array<double, 3> background{0.05, 0.07, 0.10};
+  bool drawSolids = true;
+};
+
+struct LBMRenderResult {
+  int width  = 0;
+  int height = 0;
+  std::vector<uint8_t> rgba; // width*height*4、行優先 (上行が先)
+  // 描画 dispatch (QIso は Q 場プリパス含む) + 画像 readback の壁時計
+  // 時間 [ms] (macro 再計算は含まない。同期実行のため submit・完了待ち・
+  // 転送を含む実測値)
+  double renderMs = 0.0;
+  size_t imageBytes = 0; // GPU 画像バッファ確保量 [bytes] (4 B/pixel)
+  size_t qFieldBytes = 0; // Q 場バッファ確保量 [bytes] (QIso のみ 4 B/cell)
 };
 
 // 理論 bytes/cell (分布関数 + flags 1B。rho/u は常駐しない)

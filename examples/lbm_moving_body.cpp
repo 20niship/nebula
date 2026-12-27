@@ -24,7 +24,7 @@ struct Args : public argparse::Args {
   int& steps = kwarg("steps", "time steps").set_default(2000);
   int& chunk = kwarg("chunk", "collider update interval [steps]").set_default(10);
   std::string& lattice = kwarg("lattice", "3D lattice").set_default(std::string("d3q19"));
-  std::string& collision = kwarg("collision", "bgk/trt/regularized").set_default(std::string("trt"));
+  std::string& collision = kwarg("collision", "bgk/trt/regularized/rr").set_default(std::string("trt"));
   std::string& streaming = kwarg("streaming", "aa/ab").set_default(std::string("aa"));
   std::string& storage = kwarg("storage", "fp32/fp16").set_default(std::string("fp32"));
   int& stats_every = kwarg("stats-every", "stats interval").set_default(200);

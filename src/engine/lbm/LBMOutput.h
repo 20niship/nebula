@@ -33,6 +33,12 @@ void writeVTI(const std::string& path, const VtiField& field);
 std::vector<float> computeVorticity(int nx, int ny, int nz, const std::vector<float>& velocity,
                                     double spacing = 1.0);
 
+// RGBA8 画像を PNG (8bit RGBA、無圧縮 DEFLATE stored block) で書き出す。
+// 外部ライブラリに依存しない最小実装 (GPU レンダリング結果の出力用)。
+// rgba は width*height*4 バイト、行優先 (上行が先)。
+void writePNG(const std::string& path, int width, int height,
+              const std::vector<uint8_t>& rgba);
+
 // 統計 CSV の追記用ロガー (step,time,mass,mean_density,kinetic_energy,max_speed,...)
 class LBMStatsCsvWriter {
 public:

@@ -9,7 +9,8 @@
 //               LBM_LATTICE_D3Q7/D3Q13/D3Q15/D3Q19/D3Q27/D3Q33/D3Q39
 //               (lbm_lattice.glsl。既定 D3Q19)
 //   衝突      : LBM_COLLISION_BGK (既定) / LBM_COLLISION_TRT /
-//               LBM_COLLISION_REGULARIZED
+//               LBM_COLLISION_REGULARIZED /
+//               LBM_COLLISION_RECURSIVE_REGULARIZED (高 Re 向け、既定 off)
 //   streaming : LBM_STREAMING_AA (既定, in-place) / LBM_STREAMING_AB
 //   格納      : LBM_STORAGE_FP32 (既定) / LBM_STORAGE_FP16
 //               FP16 は偏差形 f_i - w_i を half で格納し演算は FP32。
@@ -29,10 +30,13 @@
 //               COLLIDER_FULL (Collider pass を全領域 dispatch に戻す。
 //               既定は物体 AABB だけ dispatch) / NO_PERIODIC_FAST
 //               (周期端セルを fast path に入れない従来動作) /
-//               WALL_LEAN (壁・固体ケース対策の試作。slow path を
-//               オフセット添字化し、「壁面のみ slow」印 0x40 のセルでは
-//               近傍 flag 読みを省く。結果は base と一致する想定で、
-//               既定化は実 GPU 計測待ち)
+//               NO_WALL_LEAN (既定の lean slow path を止める) /
+//               WALL_BRANCHLESS (lean の書き込みを分岐なし化する試作) /
+//               SLOW_LIST (slow セルだけ別 dispatch する試作) /
+//               FORCE_PACKED_FP16 (packed FP16 経路を強制)
+//   壁・固体  : LBM_WALL_LEAN (既定。slow path をオフセット添字化し、
+//               「壁面のみ slow」印 0x40 のセルでは近傍 flag 読みを
+//               省く。実 GPU 実測で既定化。§10)
 //   分割      : LBM_SPLIT_BUFFERS + LBM_CHUNK_BYTES_LOG2 (チャンクバイト数の
 //               log2、最大 30 = 1 GiB)。論理バッファが単一 SSBO 上限
 //               (config.maxBufferBytes、自動時は約 4 GiB) を超える場合だけ
@@ -117,7 +121,7 @@ layout(push_constant) uniform PC {
     uint colliderIdx; // 248 ColliderPrimitive 配列 (Collider 用)
 } pc;
 
-// セル種別 (lbm::CellFlag と一致)
+// セル種別 (LBMCellFlag と一致)
 #define LBM_FLUID 0u
 #define LBM_SOLID 1u
 #define LBM_INACTIVE 2u
@@ -162,7 +166,9 @@ ivec3 lbmWrapGlobal(ivec3 g) {
     ivec3 n = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
     // 対象座標はドメイン外へ最大でも LBM_MAX_SPEED しか出ないため、
     // 剰余演算ではなく条件付き加減算 1 回で巻き戻せる (ドメインが
-    // 最大速度以下の極小ケースだけ剰余にフォールバック)。
+    // 最大速度以下の極小ケースだけ剰余にフォールバック。剰余の
+    // 被除数は g + LBM_MAX_SPEED*n >= 0 で、GLSL で未定義の負の %
+    // にはならない。全 LBM シェーダーの % は被除数が非負であること)
     if ((pc.modeFlags & (1u << 8)) != 0u)
         g.x = (n.x > LBM_MAX_SPEED) ? (g.x < 0 ? g.x + n.x : (g.x >= n.x ? g.x - n.x : g.x))
                                     : (g.x + LBM_MAX_SPEED * n.x) % n.x;
@@ -585,9 +591,9 @@ float lbmCollide(in float f[LBM_Q], out float fs[LBM_Q]) {
         }
     }
 
-    // 非平衡応力 Pi = sum e_i e_i (f_i - feq_i) (regularized / LES 用)
+    // 非平衡応力 Pi = sum e_i e_i (f_i - feq_i) (regularized / RR / LES 用)
     float pixx = 0.0, pixy = 0.0, pixz = 0.0, piyy = 0.0, piyz = 0.0, pizz = 0.0;
-#if defined(LBM_COLLISION_REGULARIZED) || defined(LBM_LES)
+#if defined(LBM_COLLISION_REGULARIZED) || defined(LBM_COLLISION_RECURSIVE_REGULARIZED) || defined(LBM_LES)
     for (int i = 0; i < LBM_Q; ++i) {
         float d = f[i] - feq[i];
         vec3 e = vec3(LBM_E[i]);
@@ -644,19 +650,40 @@ float lbmCollide(in float f[LBM_Q], out float fs[LBM_Q]) {
         fs[i] = f[i] - omega * (fPlus - feqPlus) - omegaMinus * (fMinus - feqMinus)
                 + cPlus * srcPlus + cMinus * srcMinus;
     }
-#elif defined(LBM_COLLISION_REGULARIZED)
+#elif defined(LBM_COLLISION_REGULARIZED) || defined(LBM_COLLISION_RECURSIVE_REGULARIZED)
     // regularized: 非平衡部を 2 次 Hermite 射影で再構成し高次モーメントを消去。
     // 4 次等方性のある格子でのみ正しい (ホスト側で組み合わせを検証する)。
+    // recursive regularized (RR, Malaspinas 2015): 3 次 Hermite 係数を
+    // 再帰関係 a3_abc = u_a Pi_bc + u_b Pi_ca + u_c Pi_ab で与えて加える。
+    // regularized が消す 3 次非平衡モーメントを Chapman-Enskog の形で
+    // 復元するため、ガリレイ不変性の誤差と高 Re での不安定化が減る。
+    // H3:a3 の縮約は eu = e.u、ePie = e_a e_b Pi_ab、s = Pi.u として
+    //   H3:a3 = 3 eu ePie - 3 cs^2 (eu tr(Pi) + 2 e.s)
+    // (H3_abc = e_a e_b e_c - cs^2 (e_a d_bc + e_b d_ca + e_c d_ab))。
+    // 質量・運動量・応力モーメントは 4 次等方性のもとで regularized と
+    // 同じく厳密に保たれる。3 次モーメント自体の厳密再現には 6 次等方性が
+    // 要るため、D2Q9/D3Q19 等では aliasing を含む近似である。
     float c = 1.0 - 0.5 * omega;
     float trace = pixx + piyy + pizz;
+#ifdef LBM_COLLISION_RECURSIVE_REGULARIZED
+    vec3 sVec = vec3(pixx * u.x + pixy * u.y + pixz * u.z,
+                     pixy * u.x + piyy * u.y + piyz * u.z,
+                     pixz * u.x + piyz * u.y + pizz * u.z);
+#endif
     for (int i = 0; i < LBM_Q; ++i) {
         vec3 e = vec3(LBM_E[i]);
-        float contracted = e.x*e.x*pixx + e.y*e.y*piyy + e.z*e.z*pizz +
-                           2.0 * (e.x*e.y*pixy + e.x*e.z*pixz + e.y*e.z*piyz) -
-                           LBM_CS2 * trace;
+        float ePie = e.x*e.x*pixx + e.y*e.y*piyy + e.z*e.z*pizz +
+                     2.0 * (e.x*e.y*pixy + e.x*e.z*pixz + e.y*e.z*piyz);
+        float contracted = ePie - LBM_CS2 * trace;
         // Guo 半力補正による非平衡部 1 次モーメント -F/2 の Hermite 項
         float fneqReg = LBM_W[i] * (contracted / (2.0 * LBM_CS2 * LBM_CS2) -
                                     dot(e, force) / (2.0 * LBM_CS2));
+#ifdef LBM_COLLISION_RECURSIVE_REGULARIZED
+        float eu = dot(e, u);
+        float h3a3 = 3.0 * eu * ePie -
+                     3.0 * LBM_CS2 * (eu * trace + 2.0 * dot(e, sVec));
+        fneqReg += LBM_W[i] * h3a3 / (6.0 * LBM_CS2 * LBM_CS2 * LBM_CS2);
+#endif
         fs[i] = feq[i] + (1.0 - omega) * fneqReg + c * src[i];
     }
 #else // BGK

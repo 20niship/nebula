@@ -1,0 +1,304 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// ── GPU レンダリング (Phase 3、既定 off) ────────────────────────────────────
+// 場全体を readback せず、巨視量バッファ (macro: vec4/cell、xyz=速度、
+// w=密度。固体・非活性セルは 0) を GPU 上でレイマーチングして画像
+// バッファ (RGBA8 を uint32 に詰めたもの、1 word/pixel) へ描く。
+// ホストが読み戻すのは画像だけ。方式は define で切り替える:
+//   LBM_RENDER_VOLUME : 速度体積描画。s = clamp((|u-uRef|-speedMin) /
+//                       (speedMax-speedMin)) を色と不透明度に写像し
+//                       前方合成する
+//   LBM_RENDER_QISO   : Q 値等値面。Q = 0.5*(||Omega||^2 - ||S||^2) の
+//                       等値面をマーチング + 二分法で求め、法線
+//                       (-grad Q) でシェーディングする。三角形化
+//                       (marching cubes) はしない。Q は先に
+//                       LBM_RENDER_QFIELD パスでセルごとに計算して
+//                       Q バッファ (4 B/cell) へ書き、レイマーチングは
+//                       それを trilinear 補間する (画素ごとに速度勾配を
+//                       再計算しない)
+//   LBM_RENDER_QFIELD : Q 場プリパス (セルごとに Q を計算する)
+// どれも未定義なら QISO。実行時 if による方式分岐は持たない。
+//
+// push constants は LBMSimPC を流用する (lbm_collider / lbm_emit と同じ作法):
+//   pc.nx, pc.ny     : 画像幅・高さ [pixel]
+//   pc.totalCells    : 画素数
+//   pc.macroIdx      : 巨視量バッファ (全体線形添字 vec4/cell)
+//   pc.distIdxA      : Q バッファ (float/cell、QISO のみ)
+//   pc.auxIdx        : 画像バッファ (uint32/pixel、RGBA8 詰め)。
+//                      QFIELD パスでは Q バッファの書き込み先
+//   pc.globalNx..Nz  : ドメイン寸法 [cells]
+//   pc.modeFlags     : bit0 = 固体を描く、bit8..10 = 軸ごとの周期境界
+//                      (サンプリングの巻き戻し用)
+//   pc.forceX..Z     : 背景色 (線形 RGB)
+//   pc.solidVelX..Z  : 固体色 (線形 RGB)
+//   pc.faceParam[0]  : (eye.xyz [cells], tan(fovY/2))
+//   pc.faceParam[1]  : (right.xyz, aspect)
+//   pc.faceParam[2]  : (up.xyz, stepSize [cells])
+//   pc.faceParam[3]  : (forward.xyz, maxSteps)
+//   pc.faceParam[4]  : (qThreshold, speedMin, speedMax, opacity)
+//   pc.faceParam[5]  : (referenceVelocity.xyz, 未使用)
+// 座標系は右手系 Z-up、セル (x,y,z) の中心は (x+0.5, y+0.5, z+0.5)。
+layout(local_size_x = LBM_WORKGROUP) in;
+
+#if !defined(LBM_RENDER_VOLUME) && !defined(LBM_RENDER_QISO)
+#define LBM_RENDER_QISO 1
+#endif
+
+vec3 lbmRenderDomain() {
+    return vec3(float(pc.globalNx), float(pc.globalNy), float(pc.globalNz));
+}
+
+// セル添字の巻き戻し (周期軸) / クランプ (非周期軸)。剰余の被除数は
+// 非負になるよう周期を足してから取る。
+ivec3 lbmRenderWrapCell(ivec3 c) {
+    ivec3 n = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    for (int axis = 0; axis < 3; ++axis) {
+        if ((pc.modeFlags & (1u << uint(8 + axis))) != 0u) {
+            int v = c[axis] % n[axis];
+            c[axis] = (v < 0) ? v + n[axis] : v;
+        } else {
+            c[axis] = clamp(c[axis], 0, n[axis] - 1);
+        }
+    }
+    return c;
+}
+
+vec4 lbmRenderMacroAt(ivec3 c) {
+    c = lbmRenderWrapCell(c);
+    uint base = (uint(c.x) + pc.globalNx *
+                 (uint(c.y) + pc.globalNy * uint(c.z))) * 4u;
+    return vec4(lbmBufReadF32(pc.macroIdx, base + 0u),
+                lbmBufReadF32(pc.macroIdx, base + 1u),
+                lbmBufReadF32(pc.macroIdx, base + 2u),
+                lbmBufReadF32(pc.macroIdx, base + 3u));
+}
+
+// 巨視量の trilinear 補間 (セル中心基準)。固体近傍では固体セルの
+// 速度 0 が混ざる (階段近似の描画として許容する)。
+vec4 lbmRenderSample(vec3 pos) {
+    vec3 p = pos - 0.5;
+    ivec3 i0 = ivec3(floor(p));
+    vec3 f = p - vec3(i0);
+    vec4 c000 = lbmRenderMacroAt(i0);
+    vec4 c100 = lbmRenderMacroAt(i0 + ivec3(1, 0, 0));
+    vec4 c010 = lbmRenderMacroAt(i0 + ivec3(0, 1, 0));
+    vec4 c110 = lbmRenderMacroAt(i0 + ivec3(1, 1, 0));
+    vec4 c001 = lbmRenderMacroAt(i0 + ivec3(0, 0, 1));
+    vec4 c101 = lbmRenderMacroAt(i0 + ivec3(1, 0, 1));
+    vec4 c011 = lbmRenderMacroAt(i0 + ivec3(0, 1, 1));
+    vec4 c111 = lbmRenderMacroAt(i0 + ivec3(1, 1, 1));
+    return mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y),
+               mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
+}
+
+// 最近傍セルの密度 (固体判定用。固体・非活性は macro が 0)
+float lbmRenderRhoNearest(vec3 pos) {
+    return lbmRenderMacroAt(ivec3(floor(pos))).w;
+}
+
+// セル中心の Q = 0.5*(||Omega||^2 - ||S||^2)。速度勾配は最近傍セルの
+// 中心差分 (h=1 cell、周期軸は巻き戻し、非周期軸はクランプ)。
+float lbmRenderQCell(ivec3 c) {
+    if (lbmRenderMacroAt(c).w <= 0.5) return 0.0; // 固体・非活性
+    vec3 dudx = (lbmRenderMacroAt(c + ivec3(1, 0, 0)).xyz -
+                 lbmRenderMacroAt(c - ivec3(1, 0, 0)).xyz) * 0.5;
+    vec3 dudy = (lbmRenderMacroAt(c + ivec3(0, 1, 0)).xyz -
+                 lbmRenderMacroAt(c - ivec3(0, 1, 0)).xyz) * 0.5;
+    vec3 dudz = (lbmRenderMacroAt(c + ivec3(0, 0, 1)).xyz -
+                 lbmRenderMacroAt(c - ivec3(0, 0, 1)).xyz) * 0.5;
+    mat3 g = mat3(dudx, dudy, dudz); // 列 j が du/dx_j
+    float s2 = 0.0;
+    float o2 = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            float sij = 0.5 * (g[j][i] + g[i][j]);
+            float oij = 0.5 * (g[j][i] - g[i][j]);
+            s2 += sij * sij;
+            o2 += oij * oij;
+        }
+    }
+    return 0.5 * (o2 - s2);
+}
+
+// Q バッファ (pc.distIdxA、float/cell) の trilinear 補間
+float lbmRenderQAt(ivec3 c) {
+    c = lbmRenderWrapCell(c);
+    uint idx = uint(c.x) + pc.globalNx * (uint(c.y) + pc.globalNy * uint(c.z));
+    return lbmBufReadF32(pc.distIdxA, idx);
+}
+float lbmRenderQ(vec3 pos) {
+    vec3 p = pos - 0.5;
+    ivec3 i0 = ivec3(floor(p));
+    vec3 f = p - vec3(i0);
+    float c000 = lbmRenderQAt(i0);
+    float c100 = lbmRenderQAt(i0 + ivec3(1, 0, 0));
+    float c010 = lbmRenderQAt(i0 + ivec3(0, 1, 0));
+    float c110 = lbmRenderQAt(i0 + ivec3(1, 1, 0));
+    float c001 = lbmRenderQAt(i0 + ivec3(0, 0, 1));
+    float c101 = lbmRenderQAt(i0 + ivec3(1, 0, 1));
+    float c011 = lbmRenderQAt(i0 + ivec3(0, 1, 1));
+    float c111 = lbmRenderQAt(i0 + ivec3(1, 1, 1));
+    return mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y),
+               mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
+}
+
+// 青→シアン→緑→黄→赤のカラーマップ (t は 0..1)
+vec3 lbmRenderColormap(float t) {
+    t = clamp(t, 0.0, 1.0);
+    vec3 c0 = vec3(0.10, 0.20, 0.85);
+    vec3 c1 = vec3(0.00, 0.75, 0.90);
+    vec3 c2 = vec3(0.15, 0.85, 0.30);
+    vec3 c3 = vec3(0.98, 0.85, 0.15);
+    vec3 c4 = vec3(0.90, 0.15, 0.10);
+    if (t < 0.25) return mix(c0, c1, t * 4.0);
+    if (t < 0.50) return mix(c1, c2, (t - 0.25) * 4.0);
+    if (t < 0.75) return mix(c2, c3, (t - 0.50) * 4.0);
+    return mix(c3, c4, (t - 0.75) * 4.0);
+}
+
+// レイとドメイン箱 [0,nx]x[0,ny]x[0,nz] の交差区間。交わらなければ false。
+bool lbmRenderRayBox(vec3 eye, vec3 dir, out float t0, out float t1) {
+    vec3 n = lbmRenderDomain();
+    vec3 inv = 1.0 / dir;
+    vec3 ta = (vec3(0.0) - eye) * inv;
+    vec3 tb = (n - eye) * inv;
+    vec3 tmin = min(ta, tb);
+    vec3 tmax = max(ta, tb);
+    t0 = max(max(tmin.x, tmin.y), tmin.z);
+    t1 = min(min(tmax.x, tmax.y), tmax.z);
+    t0 = max(t0, 0.0);
+    return t1 > t0;
+}
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+#ifdef LBM_RENDER_QFIELD
+    // Q 場プリパス: gid = 全体線形セル添字、書き込み先は pc.auxIdx
+    ivec3 cell = ivec3(int(gid % pc.globalNx),
+                       int((gid / pc.globalNx) % pc.globalNy),
+                       int(gid / (pc.globalNx * pc.globalNy)));
+    lbmBufWriteF32(pc.auxIdx, gid, lbmRenderQCell(cell));
+    return;
+#endif
+    uint px = gid % pc.nx;
+    uint py = gid / pc.nx;
+
+    vec3 eye = pc.faceParam[0].xyz;
+    float tanHalfFov = pc.faceParam[0].w;
+    vec3 right = pc.faceParam[1].xyz;
+    float aspect = pc.faceParam[1].w;
+    vec3 up = pc.faceParam[2].xyz;
+    float stepSize = pc.faceParam[2].w;
+    vec3 forward = pc.faceParam[3].xyz;
+    int maxSteps = int(pc.faceParam[3].w);
+    float qThreshold = pc.faceParam[4].x;
+    float speedMin = pc.faceParam[4].y;
+    float speedMax = pc.faceParam[4].z;
+    float opacity = pc.faceParam[4].w;
+    vec3 uRef = pc.faceParam[5].xyz;
+    vec3 background = vec3(pc.forceX, pc.forceY, pc.forceZ);
+    vec3 solidColor = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+    bool drawSolids = (pc.modeFlags & 1u) != 0u;
+
+    float ndcX = ((float(px) + 0.5) / float(pc.nx) * 2.0 - 1.0) *
+                 aspect * tanHalfFov;
+    float ndcY = (1.0 - (float(py) + 0.5) / float(pc.ny) * 2.0) * tanHalfFov;
+    vec3 dir = normalize(forward + right * ndcX + up * ndcY);
+
+    vec3 color = background;
+    float t0, t1;
+    if (lbmRenderRayBox(eye, dir, t0, t1)) {
+        int steps = min(maxSteps, int(ceil((t1 - t0) / stepSize)) + 1);
+#ifdef LBM_RENDER_VOLUME
+        // 前方合成。固体に当たったら固体色を不透明として打ち切る。
+        vec3 accum = vec3(0.0);
+        float alpha = 0.0;
+        for (int s = 0; s < steps; ++s) {
+            float t = t0 + (float(s) + 0.5) * stepSize;
+            if (t > t1) break;
+            vec3 pos = eye + dir * t;
+            if (drawSolids && lbmRenderRhoNearest(pos) <= 0.5) {
+                float a = 0.95;
+                accum += (1.0 - alpha) * a * solidColor;
+                alpha += (1.0 - alpha) * a;
+                break;
+            }
+            vec3 u = lbmRenderSample(pos).xyz;
+            float v = clamp((length(u - uRef) - speedMin) /
+                            max(speedMax - speedMin, 1e-12), 0.0, 1.0);
+            float a = 1.0 - exp(-opacity * v * v * stepSize);
+            accum += (1.0 - alpha) * a * lbmRenderColormap(v);
+            alpha += (1.0 - alpha) * a;
+            if (alpha > 0.99) break;
+        }
+        color = accum + (1.0 - alpha) * background;
+#else // LBM_RENDER_QISO
+        float prevT = t0;
+        float prevF = lbmRenderQ(eye + dir * t0) - qThreshold;
+        bool hit = false;
+        float hitT = 0.0;
+        bool hitSolid = false;
+        for (int s = 1; s < steps; ++s) {
+            float t = min(t0 + float(s) * stepSize, t1);
+            vec3 pos = eye + dir * t;
+            if (drawSolids && lbmRenderRhoNearest(pos) <= 0.5) {
+                hit = true;
+                hitSolid = true;
+                hitT = t;
+                break;
+            }
+            float f = lbmRenderQ(pos) - qThreshold;
+            if (prevF < 0.0 && f >= 0.0) {
+                // 二分法で等値面位置を詰める
+                float lo = prevT;
+                float hi = t;
+                for (int it = 0; it < 10; ++it) {
+                    float mid = 0.5 * (lo + hi);
+                    float fm = lbmRenderQ(eye + dir * mid) - qThreshold;
+                    if (fm >= 0.0) hi = mid; else lo = mid;
+                }
+                hit = true;
+                hitT = 0.5 * (lo + hi);
+                break;
+            }
+            prevT = t;
+            prevF = f;
+            if (t >= t1) break;
+        }
+        if (hit && hitSolid) {
+            // 固体は奥行きでわずかに陰影を付ける (法線は持たない)
+            float shade = clamp(1.15 - 0.35 * hitT /
+                                max(length(lbmRenderDomain()), 1.0), 0.45, 1.0);
+            color = solidColor * shade;
+        } else if (hit) {
+            vec3 pos = eye + dir * hitT;
+            // 法線 = -grad Q / |grad Q| (Q は渦核内部で大きい)
+            const float h = 0.75;
+            vec3 gradQ = vec3(
+                lbmRenderQ(pos + vec3(h, 0, 0)) - lbmRenderQ(pos - vec3(h, 0, 0)),
+                lbmRenderQ(pos + vec3(0, h, 0)) - lbmRenderQ(pos - vec3(h, 0, 0)),
+                lbmRenderQ(pos + vec3(0, 0, h)) - lbmRenderQ(pos - vec3(0, 0, h)));
+            vec3 normal = (dot(gradQ, gradQ) > 0.0)
+                              ? -normalize(gradQ) : -dir;
+            if (dot(normal, dir) > 0.0) normal = -normal;
+            vec3 u = lbmRenderSample(pos).xyz;
+            float v = clamp((length(u - uRef) - speedMin) /
+                            max(speedMax - speedMin, 1e-12), 0.0, 1.0);
+            vec3 base = lbmRenderColormap(v);
+            vec3 lightDir = normalize(vec3(-0.35, -0.45, 0.82));
+            float diffuse = max(dot(normal, lightDir), 0.0);
+            vec3 halfVec = normalize(lightDir - dir);
+            float spec = pow(max(dot(normal, halfVec), 0.0), 48.0) * 0.35;
+            color = base * (0.30 + 0.75 * diffuse) + spec;
+        }
+#endif
+    }
+
+    vec3 srgb = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
+    uvec3 rgb = uvec3(srgb * 255.0 + 0.5);
+    uint packed = rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (255u << 24u);
+    lbmBufWriteU32(pc.auxIdx, gid, packed);
+}

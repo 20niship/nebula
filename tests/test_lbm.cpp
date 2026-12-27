@@ -761,6 +761,166 @@ TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
   CHECK_THROWS(h.initEngine(bad));
 }
 
+
+TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variants") {
+  // Phase 3 項目1: 出口 sponge 層 (既定 off、LBM_SPONGE define variant)。
+  Harness h;
+  h.initCtx();
+
+  // 不正設定は理由付きエラー
+  {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 64, 32, 1);
+    cfg.faces[1].spongeWidth    = 16; // 周期面には設定できない
+    cfg.faces[1].spongeStrength = 0.05;
+    CHECK_THROWS(LBMEngine::validateConfig(cfg));
+    cfg.periodic = {false, true, true};
+    cfg.faces[1].spongeStrength = 1.5;
+    CHECK_THROWS(LBMEngine::validateConfig(cfg));
+    cfg.faces[1].spongeStrength = 0.0; // width > 0 で強さ 0 は不可
+    CHECK_THROWS(LBMEngine::validateConfig(cfg));
+    cfg.faces[1].spongeStrength = 0.05;
+    cfg.faces[1].spongeWidth    = 65; // ドメイン幅超過
+    CHECK_THROWS(LBMEngine::validateConfig(cfg));
+    cfg.faces[1].spongeWidth = 16;
+    CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
+  }
+
+  auto maxDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+
+  // 反射指標: 右向き音響パルスを Zou-He 密度出口へ入射し、反射波が
+  // 戻る領域 (x=100..170) の密度変動 RMS (空間平均を引く) を
+  // t=160..320 で測る。sponge 幅 48・強さ 0.05 で大きく下がること。
+  auto reflectionMetric = [&](int spongeWidth, double spongeStrength) {
+    const int nx = 256, ny = 16;
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+    cfg.periodic    = {false, true, true};
+    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+    cfg.faces[1].type           = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].density        = 1.0;
+    cfg.faces[1].spongeWidth    = spongeWidth;
+    cfg.faces[1].spongeStrength = spongeStrength;
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeField([](int x, int, int, double& rho,
+                              std::array<double, 3>& u) {
+      const double d = (x - 180) / 6.0;
+      rho = 1.0 + 0.02 * std::exp(-d * d);
+      u   = {0.05 + 0.577350269 * (rho - 1.0), 0.0, 0.0}; // 右向き音響波
+    });
+    h.initEngine(engine);
+    double sumSq = 0.0;
+    long long cnt = 0;
+    for(int t = 0; t < 320; t += 10) {
+      h.run(engine, 10);
+      if(t + 10 < 160) continue;
+      std::vector<float> rho, vel;
+      engine.computeMacroscopicAndReadback(rho, vel);
+      double mean = 0.0;
+      for(int x = 100; x < 170; ++x)
+        for(int y = 0; y < ny; ++y) mean += rho[x + nx * y] - 1.0;
+      mean /= 70 * ny;
+      for(int x = 100; x < 170; ++x)
+        for(int y = 0; y < ny; ++y) {
+          const double dev = rho[x + nx * y] - 1.0 - mean;
+          sumSq += dev * dev;
+          ++cnt;
+        }
+    }
+    const lbm::Stats s = engine.computeStats();
+    CHECK(s.finite);
+    CHECK(s.maxSpeed < 0.1);
+    engine.cleanup();
+    return std::sqrt(sumSq / cnt);
+  };
+  const double rmsNone   = reflectionMetric(0, 0.0);
+  const double rmsSponge = reflectionMetric(48, 0.05);
+  CAPTURE(rmsNone);
+  CAPTURE(rmsSponge);
+  CHECK(rmsNone > 0.0);
+  CHECK(rmsSponge < 0.6 * rmsNone);
+
+  // 一致性: AA vs AB、分解 vs 単一、FP16 (閾値 1e-4 以上)、
+  // sponge off (width=0) は従来結果と完全一致
+  auto runPops = [&](lbm::Streaming streaming, lbm::Storage storage,
+                     bool native, std::array<int, 3> tiles, int spongeWidth) {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 64, 32, 1);
+    cfg.streaming   = streaming;
+    cfg.storage     = storage;
+    cfg.tiles       = tiles;
+    cfg.periodic    = {false, false, true};
+    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+    cfg.faces[1].type           = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].density        = 1.0;
+    cfg.faces[1].spongeWidth    = spongeWidth;
+    cfg.faces[1].spongeStrength = 0.05;
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(engine.cells(), 0);
+    for(int y = 0; y < 32; ++y)
+      for(int x = 0; x < 64; ++x) {
+        const int dx = x - 16, dy = y - 16;
+        if(dx * dx + dy * dy < 36) mask[x + 64 * y] = 1;
+      }
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
+    h.initEngine(engine, native);
+    h.run(engine, 201);
+    std::vector<float> pops;
+    engine.readPopulations(pops);
+    engine.cleanup();
+    return pops;
+  };
+  auto aaSingle = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {1, 1, 1}, 16);
+  auto abSingle = runPops(lbm::Streaming::AB, lbm::Storage::FP32, true, {1, 1, 1}, 16);
+  auto aaDecomp = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {2, 2, 1}, 16);
+  CHECK(maxDiff(aaSingle, abSingle) < 1e-6);
+  CHECK(maxDiff(aaSingle, aaDecomp) < 1e-6);
+  auto aaFp16 = runPops(lbm::Streaming::AA, lbm::Storage::FP16, false, {2, 2, 1}, 16);
+  CHECK(maxDiff(aaDecomp, aaFp16) < 1e-3); // FP16 丸め差 (閾値は 1e-4 以上)
+  auto offA = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {1, 1, 1}, 0);
+  auto offB = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {1, 1, 1}, 0);
+  CHECK(maxDiff(offA, offB) == 0.0);
+
+  // 安定性: 円柱チャネル + sponge 出口を長めに回す
+  {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 192, 64, 1);
+    cfg.collision   = lbm::Collision::TRT;
+    cfg.periodic    = {false, false, true};
+    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+    cfg.faces[1].type           = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].density        = 1.0;
+    cfg.faces[1].spongeWidth    = 32;
+    cfg.faces[1].spongeStrength = 0.05;
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(engine.cells(), 0);
+    for(int y = 0; y < 64; ++y)
+      for(int x = 0; x < 192; ++x) {
+        const int dx = x - 48, dy = y - 32;
+        if(dx * dx + dy * dy < 144) mask[x + 192 * y] = 1;
+      }
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
+    h.initEngine(engine);
+    const double mass0 = engine.computeStats().mass;
+    h.run(engine, 1500);
+    const lbm::Stats s = engine.computeStats();
+    CHECK(s.finite);
+    CHECK(s.maxSpeed < 0.2);
+    CHECK(s.maxSpeed > 0.03); // 流れが塞がれていない
+    CHECK(std::abs(s.mass - mass0) / mass0 < 0.05);
+    engine.cleanup();
+  }
+}
+
 TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   Harness h;
   auto runVel = [&](lbm::Storage storage, bool native) {

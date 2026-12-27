@@ -75,6 +75,20 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
   collide-stream、SoA 配置。AA と AB の結果は一致する (テストで確認)。
 - 境界: 周期 (軸ごと)、halfway bounce-back 固体マスク (形状/SDF から生成)、
   移動壁 (面速度 / 一様固体速度)、Zou-He 速度入口・密度出口、Guo 体積力。
+- 出口反射抑制 sponge 層 (既定 off): 面ごとに
+  `faces[f].spongeWidth` / `spongeStrength` を init 前に設定すると、
+  `LBM_SPONGE` define variant の step カーネルが衝突後・streaming 前に
+  面から width セル以内の人口を参照平衡分布
+  `f^eq(density, velocity)` へ二次プロファイルで緩和する (Zou-He 密度
+  出口では法線速度成分だけ局所速度を保ち、流出を塞がない)。別 pass に
+  すると AA 奇相のスロット所有と競合するため step 内で適用し、AA/AB・
+  分解・単一で一致する。小格子実測 (D2Q9 256x16、右向き音響パルスを
+  Zou-He 密度出口へ入射、反射波の密度変動 RMS を t=160..320 で測定):
+  幅 48・強さ 0.05 で RMS 1.60e-3 -> 5.23e-4 (約 1/3)、最大偏差
+  7.59e-3 -> 1.56e-3 (約 1/5)。強さ 0.2 以上は流出を塞いで反射を
+  悪化させるため、幅を広く・強さは 0.02..0.05 程度が目安
+  (2048x1024 円柱なら幅 64..128 から)。円柱 example は
+  `--sponge-width` / `--sponge-strength` で有効化できる。
   Zou-He の辺・角セルは対向人口が不定なため平衡近似 `w_i*rho` で代用する。
 - sparse brick skip: 流体を含まない brick の dispatch を省略する
   (brick リスト dispatch。非活性マスク対応)。

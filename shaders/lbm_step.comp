@@ -75,6 +75,9 @@ void main() {
 #endif
         }
         lbmCollide(f, fs);
+#ifdef LBM_SPONGE
+        lbmSpongeDamp(lbmGlobalCoord(cell), f, fs);
+#endif
 #ifdef LBM_BENCH_NO_WRITE
         // Phase 1 ベンチ専用: 人口書きを省く (読み+衝突だけ)。最適化で
         // 読みまで消えないよう、到達しない条件で 1 回だけ書く。
@@ -172,6 +175,9 @@ void main() {
 #endif
         }
         const float rho = lbmCollide(f, fs);
+#ifdef LBM_SPONGE
+        lbmSpongeDamp(global, f, fs);
+#endif
         vec3 solidForce = vec3(0.0);
 #ifdef LBM_BENCH_NO_WRITE
         if (fs[0] > 1e30) lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0], icells);
@@ -297,8 +303,11 @@ void main() {
 #endif
     }
     float rho = lbmCollide(f, fs);
-
     ivec3 global = lbmGlobalCoord(cell);
+#ifdef LBM_SPONGE
+    lbmSpongeDamp(global, f, fs);
+#endif
+
     ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
     vec3 solidForce = vec3(0.0);
 

@@ -75,6 +75,13 @@ struct FaceConfig {
   FaceBC type = FaceBC::Wall;
   std::array<double, 3> velocity{0.0, 0.0, 0.0};
   double density = 1.0;
+  // 出口反射抑制 sponge 層 (既定 off)。spongeWidth > 0 のとき、面から
+  // spongeWidth セル以内の流体セルで人口を参照平衡分布
+  // f^eq(density, velocity) へ毎ステップ緩和する (Zou-He 密度出口では
+  // 法線速度成分だけ局所速度を保つ)。緩和率は面で spongeStrength、
+  // 内側端へ二次プロファイルで 0 へ落とす。周期軸の面には設定できない。
+  int spongeWidth = 0;
+  double spongeStrength = 0.0; // [0, 1]。width > 0 なら正であること
 };
 
 // セル種別 (flags 1 byte/cell)

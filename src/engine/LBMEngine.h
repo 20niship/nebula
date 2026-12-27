@@ -290,6 +290,7 @@ private:
   uint64_t step_       = 0;
   bool initialized_    = false;
   bool hasZouHe_       = false;
+  bool hasSponge_      = false;
   bool decomposed_     = false;
   bool fp16Native_     = false;
   // 分割バッファ計画 (init() で確定。cleanup() で戻す)

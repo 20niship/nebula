@@ -22,6 +22,8 @@ struct Args : public argparse::Args {
   int& tiles_x = kwarg("tiles-x", "domain decomposition tiles in x").set_default(1);
   int& tiles_y = kwarg("tiles-y", "domain decomposition tiles in y").set_default(1);
   int& stats_every = kwarg("stats-every", "stats interval").set_default(1000);
+  int& sponge_width = kwarg("sponge-width", "outlet sponge layer width [cells] (0=off)").set_default(0);
+  float& sponge_strength = kwarg("sponge-strength", "outlet sponge max relaxation [0,1]").set_default(0.05f);
   std::string& out = kwarg("out", "output prefix").set_default(std::string("lbm_cylinder2d"));
 };
 
@@ -47,6 +49,8 @@ int main(int argc, char* argv[]) {
     cfg.faces[0].velocity = {args.u_in, 0.0, 0.0};
     cfg.faces[1].type = lbm::FaceBC::ZouHeDensity;
     cfg.faces[1].density = 1.0;
+    cfg.faces[1].spongeWidth = args.sponge_width;
+    cfg.faces[1].spongeStrength = args.sponge_strength;
 
     const double cx = args.nx * 0.25, cy = args.ny * 0.5, r = args.diameter * 0.5;
     std::vector<uint8_t> mask(static_cast<size_t>(args.nx) * args.ny, 0);

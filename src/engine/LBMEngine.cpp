@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -288,10 +289,27 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   if(!isFiniteVal(cfg.lesCs) || cfg.lesCs < 0.0) fail("lesCs must be finite and >= 0");
   if(!isFiniteVal3(cfg.bodyForce)) fail("bodyForce must be finite");
   if(!isFiniteVal3(cfg.solidVelocity)) fail("solidVelocity must be finite");
-  for(const auto& face : cfg.faces) {
+  for(int f = 0; f < 6; ++f) {
+    const auto& face = cfg.faces[f];
     if(!isFiniteVal3(face.velocity)) fail("face velocity must be finite");
     if(face.type == lbm::FaceBC::ZouHeDensity && (!isFiniteVal(face.density) || face.density <= 0.0))
       fail("Zou-He density must be finite and > 0");
+    if(face.spongeWidth < 0) fail("spongeWidth must be >= 0");
+    if(!isFiniteVal(face.spongeStrength) || face.spongeStrength < 0.0 ||
+       face.spongeStrength > 1.0)
+      fail("spongeStrength must be finite and in [0, 1]");
+    if(face.spongeWidth > 0) {
+      const int axis = f / 2;
+      const int dimsF[3] = {cfg.nx, cfg.ny, cfg.nz};
+      if(axis >= info.dim || cfg.periodic[axis])
+        fail("sponge layer cannot be set on a periodic face");
+      if(face.spongeStrength <= 0.0)
+        fail("spongeStrength must be > 0 when spongeWidth > 0");
+      if(face.spongeWidth > dimsF[axis])
+        fail("spongeWidth exceeds the domain extent on its axis");
+      if(!isFiniteVal(face.density) || face.density <= 0.0)
+        fail("sponge reference density (face density) must be finite and > 0");
+    }
   }
   if(cfg.collision == lbm::Collision::Regularized && !info.isotropy4)
     fail(name + " lacks 4th-order isotropy; regularized collision is not valid "
@@ -407,6 +425,23 @@ ShaderDefines LBMEngine::baseDefines() const {
     defines.push_back({"LBM_STORAGE_FP32", "1"});
   }
   if(config.les) defines.push_back({"LBM_LES", "1"});
+  // 出口 sponge 層 (既定 off。有効な面だけ define を付け、step カーネルの
+  // 衝突後・streaming 前に人口を参照平衡へ緩和する。設定は init 前に
+  // 行うこと。既定構成では define が付かず従来と同一)
+  if(hasSponge_) {
+    defines.push_back({"LBM_SPONGE", "1"});
+    for(int face = 0; face < 6; ++face) {
+      const auto& fc = config.faces[face];
+      if(fc.spongeWidth <= 0) continue;
+      defines.push_back(
+          {"LBM_SPONGE_FACE" + std::to_string(face) + "_WIDTH",
+           std::to_string(fc.spongeWidth)});
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "%.9g", fc.spongeStrength);
+      defines.push_back(
+          {"LBM_SPONGE_FACE" + std::to_string(face) + "_STRENGTH", buf});
+    }
+  }
   // 分割バッファ (init() で確定。既定構成では付かず従来と同一 define 集合)
   if(split_) {
     defines.push_back({"LBM_SPLIT_BUFFERS", "1"});
@@ -760,11 +795,15 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   fp16Native_ = fp16NativeSupported && config.storage == lbm::Storage::FP16;
   decomposed_ = config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1;
   hasZouHe_   = false;
+  hasSponge_  = false;
   for(int axis = 0; axis < info.dim; ++axis) {
     if(config.periodic[axis]) continue;
     if(config.faces[axis * 2].type != lbm::FaceBC::Wall ||
        config.faces[axis * 2 + 1].type != lbm::FaceBC::Wall)
       hasZouHe_ = true;
+    if(config.faces[axis * 2].spongeWidth > 0 ||
+       config.faces[axis * 2 + 1].spongeWidth > 0)
+      hasSponge_ = true;
   }
   (void)transferChunkBytes(); // hostTransferChunkBytes の妥当性検査
   ensureMaskBits();

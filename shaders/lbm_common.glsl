@@ -476,6 +476,86 @@ float lbmEquilibrium(int i, float rho, vec3 u) {
            (1.0 - 0.5 * invCs2 * u2 + eu * invCs2 * (1.0 + 0.5 * invCs2 * eu));
 }
 
+// ── 出口反射抑制 sponge 層 (Phase 3 項目1、既定 off) ───────────────────────
+// LBM_SPONGE 有効時のみ step カーネルが衝突後・streaming 前に呼ぶ。
+// 面から width セル以内のセルで衝突後人口を参照平衡分布へ
+//   fs_i <- (1 - sigma) fs_i + sigma f_i^eq(rho_ref, u_ref)
+// と緩和する。sigma = strength * s^2、s = (width - dist) / width
+// (dist = 面からの距離、面セルで 0) の二次プロファイル。
+// rho_ref / u_ref は面の density / velocity (pc.faceParam[face])。
+// Zou-He 密度出口では法線成分を局所速度のままにして流出運動量を
+// 塞がない。別 pass で行うと AA 奇相のスロット所有と競合するため、
+// スレッドが所有する衝突後人口に対してここで適用する (AA/AB で同一)。
+// 小格子実測 (D2Q9 256x16、右向き音響パルス、反射波の密度変動 RMS):
+// 幅 48・強さ 0.05 で RMS が sponge なしの約 1/3、最大偏差は約 1/5。
+// 強すぎる緩和 (0.2 以上) は流出を塞いで反射を悪化させる。
+#ifdef LBM_SPONGE
+#ifndef LBM_SPONGE_FACE0_WIDTH
+#define LBM_SPONGE_FACE0_WIDTH 0
+#define LBM_SPONGE_FACE0_STRENGTH 0.0
+#endif
+#ifndef LBM_SPONGE_FACE1_WIDTH
+#define LBM_SPONGE_FACE1_WIDTH 0
+#define LBM_SPONGE_FACE1_STRENGTH 0.0
+#endif
+#ifndef LBM_SPONGE_FACE2_WIDTH
+#define LBM_SPONGE_FACE2_WIDTH 0
+#define LBM_SPONGE_FACE2_STRENGTH 0.0
+#endif
+#ifndef LBM_SPONGE_FACE3_WIDTH
+#define LBM_SPONGE_FACE3_WIDTH 0
+#define LBM_SPONGE_FACE3_STRENGTH 0.0
+#endif
+#ifndef LBM_SPONGE_FACE4_WIDTH
+#define LBM_SPONGE_FACE4_WIDTH 0
+#define LBM_SPONGE_FACE4_STRENGTH 0.0
+#endif
+#ifndef LBM_SPONGE_FACE5_WIDTH
+#define LBM_SPONGE_FACE5_WIDTH 0
+#define LBM_SPONGE_FACE5_STRENGTH 0.0
+#endif
+void lbmSpongeDamp(ivec3 global, float f[LBM_Q], inout float fs[LBM_Q]) {
+    const int widths[6] = int[6](LBM_SPONGE_FACE0_WIDTH, LBM_SPONGE_FACE1_WIDTH,
+                                 LBM_SPONGE_FACE2_WIDTH, LBM_SPONGE_FACE3_WIDTH,
+                                 LBM_SPONGE_FACE4_WIDTH, LBM_SPONGE_FACE5_WIDTH);
+    const float strengths[6] = float[6](
+        float(LBM_SPONGE_FACE0_STRENGTH), float(LBM_SPONGE_FACE1_STRENGTH),
+        float(LBM_SPONGE_FACE2_STRENGTH), float(LBM_SPONGE_FACE3_STRENGTH),
+        float(LBM_SPONGE_FACE4_STRENGTH), float(LBM_SPONGE_FACE5_STRENGTH));
+    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    float rho = 0.0;
+    vec3 m = vec3(0.0);
+    for (int i = 0; i < LBM_Q; ++i) {
+        rho += f[i];
+        m += vec3(LBM_E[i]) * f[i];
+    }
+    if (rho <= 0.0) return;
+    vec3 force = vec3(pc.forceX, pc.forceY, pc.forceZ);
+    vec3 u = (m + 0.5 * force) / rho;
+    for (int face = 0; face < 6; ++face) {
+        int width = widths[face];
+        if (width <= 0) continue;
+        int axis = face / 2;
+        int coord = (axis == 0) ? global.x : (axis == 1) ? global.y : global.z;
+        int extent = (axis == 0) ? globalN.x : (axis == 1) ? globalN.y : globalN.z;
+        float dist = (face % 2 == 0) ? float(coord) : float(extent - 1 - coord);
+        float s = clamp((float(width) - dist) / float(width), 0.0, 1.0);
+        float sigma = strengths[face] * s * s;
+        if (sigma <= 0.0) continue;
+        vec3 uRef = pc.faceParam[face].xyz;
+        uint faceType = (pc.faceTypes >> (uint(face) * 3u)) & 7u;
+        if (faceType == 2u) { // Zou-He 密度出口: 法線成分は局所速度を保つ
+            if (axis == 0) uRef.x = u.x;
+            else if (axis == 1) uRef.y = u.y;
+            else uRef.z = u.z;
+        }
+        float rhoRef = pc.faceParam[face].w;
+        for (int i = 0; i < LBM_Q; ++i)
+            fs[i] = mix(fs[i], lbmEquilibrium(i, rhoRef, uRef), sigma);
+    }
+}
+#endif // LBM_SPONGE
+
 // ── 衝突演算子 ──────────────────────────────────────────────────────────────
 // f: 衝突前人口、fs: 衝突後人口。戻り値は密度 rho。
 // nu = cs^2 (tau - 1/2)。Guo forcing の速度定義 u = (sum e_i f_i + F/2)/rho。

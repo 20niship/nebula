@@ -6,7 +6,8 @@
 このベンチの結果を見てから行う。
 
 第一弾（cfea59d）の実 GPU 計測結果と解釈は §7、追加切り分け
-variant（flags 系 3 種・wg32・collider_aabb）は §2.1 と §4.1。
+variant（flags 系 3 種・wg32・collider 系）は §2.1 と §4.1。
+Phase 1 修正（周期端 fast path・Collider AABB 既定化）後の再測は §8。
 
 制約の再確認: FluidX3D のコードは読まない・移植しない（公開論文と
 README 公表仕様のみ）。物理は Vulkan compute、機能は `#define` 切替、
@@ -75,7 +76,8 @@ slow path のコンパイル時消去、(iii) 端セルも fast path 実行、
 | `flags_const_slow_kept` | flags は定数だが slow path を保持（push constant への到達しない分岐で消去を防ぐ） | `no_flags` との差 = slow path 肥大（レジスタ圧・占有率）。flags 読みは無い |
 | `split_slow_pipeline` | fast/slow を別 pipeline・別 dispatch（全領域を 2 回 dispatch、担当外は flags 読み後 return。結果は base と一致） | slow path 分離で fast 側の占有率が回復するか。2 回 dispatch + flags 2 回読みの上乗せ込みで評価 |
 | `wg32` | workgroup 32 | wg64 が効いた構成でさらに小さい workgroup が効くか |
-| `collider_aabb` | Collider pass を物体 AABB（前ステップ分との和集合 + 余白）だけ dispatch（結果は `collider_on` と一致） | Collider 低下の主因である flags 再構築 pass の範囲絞り込み効果。平面・メッシュ SDF・周期境界を跨ぐ物体・分解時は全領域に戻る |
+| `collider_full` | Collider pass を全領域 dispatch に戻す（既定は物体 AABB だけ dispatch。結果は `collider_on` と一致） | Collider 低下の主因である flags 再構築 pass の範囲絞り込み効果。平面・メッシュ SDF・周期境界を跨ぐ物体・分解時は既定でも全領域に戻る |
+| `no_periodic_fast` | 周期端セルを fast path に入れない従来動作 | Phase 1 修正（周期端 fast path）の効果切り分け |
 
 `flags_const_slow_kept` の slow path 保持方法: rawFlag を定数
 `LBM_FLAG_FAST` にした上で `if (pc.lesCs > 1e30) rawFlag = LBM_FLUID;`
@@ -231,3 +233,79 @@ FluidX3D 比【実測同士: FP32 1984 / FP16S 3557 MLUPS 基準】:
   主因は flags 再構築 pass の全領域 dispatch【推定】。
   `collider_aabb` variant で範囲絞り込みの効果を測る。
 - Emitter はほぼ無影響（±3% 以内）。
+
+
+## 8. Phase 1b 実測と修正（d53f5f7 以降）
+
+【実測: RTX 3060、256³、MLUPS。テスト 17 ケース通過】並びは
+AA_FP32 / AA_FP16 / AB_FP32 / AB_FP16。
+
+| variant | AA FP32 | AA FP16 | AB FP32 | AB FP16 |
+|---|---:|---:|---:|---:|
+| base | 1088 | 1327 | 1839 | 2250 |
+| no_flags | 2077 | 4081 | 2068 | 4114 |
+| flags_read_all_fast | 2050 | 3978 | 2056 | 4069 |
+| flags_const_slow_kept | 2074 | 4084 | 2060 | 4097 |
+| split_slow_pipeline | 1028 | 1319 | 1252 | 1756 |
+| no_fastpath | 1029 | 1009 | 1562 | 1515 |
+| wg32 | 1516 | 1605 | 1887 | 2544 |
+| wg64 | 1578 | 1737 | 1883 | 2777 |
+| collider_on | 882 | 986 | 1258 | 1405 |
+| collider_aabb | 1096 | 1295 | 1789 | 2159 |
+
+読み（推定）: flags の読みも slow path がバイナリに残ることも
+原因ではなく、端セル（256³ で約 2.3%）が slow path を実行する
+ことに差が集中している。slow path は方向ごとに近傍座標の wrap・
+内部添字変換・近傍 flag のバイト抽出読み・分岐を行うため
+セルあたりコストが fast path の数倍あり、x 方向の端を含む
+subgroup では分岐発散で両経路が直列実行される（未確認の仮説を
+含む）。split では改善しないため不採用（variant としては残す）。
+
+slow path のセルあたりコスト（コード上の数え上げ、D3Q19）:
+方向ごとに、読み側で周期 wrap（軸ごとの分岐）+ 内部添字変換 +
+人口読み、書き側で wrap + 添字変換 + 近傍 flag のバイト抽出読み
+（19 回の散らばった読み）+ 流体/壁の分岐 + 人口書きを行う。
+fast path は方向ごとに定数オフセット計算 + 人口読み書きのみ。
+256³・wg256 では 1 workgroup が x 方向 1 行に対応し、slow セルを
+含む subgroup は全体の約 26%【理論: y/z 端の行 1.6% + 残りの行で
+x 端を含む 2/8 subgroup】。混合 subgroup は両経路を直列実行する
+ため、端セル 2.3% でも全体が約半分になる【推定】。
+
+修正（本 patch）:
+
+1. 周期境界の端セルも fast path を通す。巻き戻し先が流体なら
+   fast 印を付け、halo 層への読み書きは `lbm_periodic_halo.comp`
+   の面スラブコピー（AB は step 後、AA は奇相の前後）が反対側
+   端セルとつなぐ。追加メモリ 0 B/cell（既存 halo 層を再利用）、
+   コピー流量は表面セル分のみ【理論: 256³ D3Q19 で約 2.0M スロット
+   × 読み書き 8 B (FP32) ≒ 16 MB/step、step 本体 2.55 GB/step の
+   約 0.6%】。非周期の壁・固体・Zou-He ghost が近傍にあるセルは
+   slow path のままで、この修正は効かない（壁面 cavity 等）。
+   周期軸寸法が最大速度の 2 倍以下の極小ドメインも従来動作。
+   `no_periodic_fast` variant で従来動作と比較できる。
+2. Collider flags 再構築の AABB dispatch を既定化
+   （`collider_aabb` が base 並みに回復したため）。全領域版は
+   `collider_full` variant とフォールバック用に残す。
+3. wg64 の採否は修正後に測り直す。1 コマンド:
+   `python scripts/lbm_phase1_bench.py --only wg` と
+   `--only base`（base = wg256）で AA/AB × FP32/FP16 の
+   base / wg32 / wg64 / wg128 を比較する。採否基準: 4 構成の
+   うち 3 構成以上で wg64 が base を 5% 以上上回り、残り構成の
+   低下が 2% 以内なら既定を 64 にする。構成で勝敗が割れる場合は
+   既定 256 を維持し、構成別の define 選択は Phase 1 の範囲外とする。
+   lavapipe の数値では採否を決めない。
+
+metric 現状（修正前 base【実測】、帯域効率【理論: MLUPS × B/step /
+360 GB/s、B/step は FP32 152 / FP16 76】、FluidX3D 比【実測同士:
+FP32 1984 / FP16S 3557】、目標 80%【理論】）:
+
+| 構成 | MLUPS | 帯域効率 | FluidX3D 比 | 目標 MLUPS (80%) |
+|---|---:|---:|---:|---:|
+| AA FP32 | 1088 | 46% | 55% | 1587 |
+| AA FP16 | 1327 | 28% | 37% | 2846 |
+| AB FP32 | 1839 | 78% | 93% | 1587 |
+| AB FP16 | 2250 | 48% | 63% | 2846 |
+
+修正後の期待値【推定】: 端セルの slow 実行が主因なら base は
+no_flags（2077 / 4081 / 2068 / 4114）近くまで上がり、4 構成とも
+FluidX3D 比 100% 前後になる。実 GPU 再測で確認すること。

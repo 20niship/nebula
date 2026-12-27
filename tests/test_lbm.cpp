@@ -877,7 +877,7 @@ TEST_CASE("LBM moving collider across a periodic boundary") {
   }
 }
 
-TEST_CASE("LBM phase1 bench split pipeline and collider AABB match base") {
+TEST_CASE("LBM phase1 bench split pipeline and collider AABB default match full") {
   // Phase 1 追加切り分け variant のうち結果が base と一致するはずの
   // split_slow_pipeline / collider_aabb を小格子で検証する。
   Harness h;
@@ -922,7 +922,8 @@ TEST_CASE("LBM phase1 bench split pipeline and collider AABB match base") {
     }
   }
 
-  // collider_aabb: 移動する球 (前ステップ分 AABB 和集合が必要なケース)。
+  // collider AABB 既定: 移動する球 (前ステップ分 AABB 和集合が必要な
+  // ケース) で、全領域 dispatch (LBM_BENCH_COLLIDER_FULL) と一致すること。
   // FP32 (atomic バイト更新) と FP16 native (2 セル詰めワード書き) の両方。
   struct Combo {
     lbm::Streaming streaming;
@@ -941,7 +942,7 @@ TEST_CASE("LBM phase1 bench split pipeline and collider AABB match base") {
       engine.config   = cfg;
       engine.cellSize = 0.1f;
       engine.dt       = 0.1f;
-      if(variant == 1) engine.benchDefines = {"LBM_BENCH_COLLIDER_AABB"};
+      if(variant == 0) engine.benchDefines = {"LBM_BENCH_COLLIDER_FULL"};
       engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
       h.initEngine(engine, combo.fp16Native);
       const glm::vec3 start{1.25f, 1.25f, 1.25f};
@@ -967,4 +968,127 @@ TEST_CASE("LBM phase1 bench split pipeline and collider AABB match base") {
       }
     }
   }
+}
+
+TEST_CASE("LBM periodic edge fast path matches slow path") {
+  // 周期境界の端セルを fast path に入れる修正 (halo コピー pass) が、
+  // 従来動作 (LBM_BENCH_NO_PERIODIC_FAST: 端セルは slow path) と
+  // 一致すること。固体を端に置いて fast/slow が混在するケースと、
+  // 周期軸が 1 軸だけ (他軸は壁) のケースも含める。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Case {
+    lbm::Lattice lattice;
+    int nx, ny, nz;
+    std::array<bool, 3> periodic;
+    bool solidAtEdge;
+  };
+  const Case cases[] = {
+      {lbm::Lattice::D3Q19, 32, 24, 24, {true, true, true}, false},
+      {lbm::Lattice::D3Q19, 32, 24, 24, {true, true, true}, true},
+      {lbm::Lattice::D3Q19, 32, 24, 24, {true, false, false}, true},
+      {lbm::Lattice::D2Q9, 48, 32, 1, {true, true, true}, true},
+      {lbm::Lattice::D3Q27, 24, 20, 20, {true, true, true}, true},
+  };
+  int caseIdx = 0;
+  for(const Case& c : cases) {
+    ++caseIdx;
+    for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB})
+      // FP16 と偶数ステップは代表ケースのみ (シェーダーコンパイル削減)
+      for(auto storage : (caseIdx <= 2
+                              ? std::vector<lbm::Storage>{lbm::Storage::FP32,
+                                                          lbm::Storage::FP16}
+                              : std::vector<lbm::Storage>{lbm::Storage::FP32}))
+        for(int steps : (caseIdx == 1 ? std::vector<int>{30, 31}
+                                      : std::vector<int>{31})) {
+          std::vector<float> refRho, refVel;
+          for(int variant = 0; variant < 2; ++variant) {
+            lbm::Config cfg = baseConfig(c.lattice, c.nx, c.ny, c.nz);
+            cfg.streaming = streaming;
+            cfg.storage = storage;
+            cfg.periodic = c.periodic;
+            LBMEngine engine;
+            engine.config = cfg;
+            if(variant == 0) engine.benchDefines = {"LBM_BENCH_NO_PERIODIC_FAST"};
+            if(c.solidAtEdge) {
+              std::vector<uint8_t> mask(engine.cells(), 0);
+              for(int z = 0; z < c.nz; ++z)
+                for(int y = 0; y < c.ny; ++y)
+                  for(int x = 0; x < c.nx; ++x) {
+                    // x=0 面に接する球と中央の球 (端の fast/slow 混在を作る)
+                    const double d0 = x * x + (y - c.ny / 2) * (y - c.ny / 2) +
+                                      (z - c.nz / 2) * (z - c.nz / 2);
+                    const double dx = x - c.nx / 2, dy = y - c.ny / 2, dz = z - c.nz / 2;
+                    if(d0 < 16 || dx * dx + dy * dy + dz * dz < 16)
+                      mask[x + c.nx * (y + c.ny * z)] = 1;
+                  }
+              engine.setSolidMask(mask);
+            }
+            engine.initializeField([](int x, int y, int z, double& rho,
+                                      std::array<double, 3>& u) {
+              rho = 1.0 + 0.01 * std::sin(0.3 * x + 0.2 * y);
+              u = {0.05 * std::sin(0.2 * y + 0.1 * z), 0.03 * std::cos(0.25 * x),
+                   0.02 * std::sin(0.15 * x + 0.3 * z)};
+            });
+            h.initEngine(engine);
+            h.run(engine, steps);
+            std::vector<float> rho, vel;
+            engine.computeMacroscopicAndReadback(rho, vel);
+            CHECK(engine.computeStats().finite);
+            engine.cleanup();
+            if(variant == 0) {
+              refRho = rho;
+              refVel = vel;
+            } else {
+              CAPTURE(static_cast<int>(c.lattice));
+              CAPTURE(static_cast<int>(streaming));
+              CAPTURE(static_cast<int>(storage));
+              CAPTURE(steps);
+              // fast/slow は演算順序が違うため丸めがずれる。FP16 は格納の
+              // 丸めで拡大し、実 GPU では既存の slow 経路どうしでも 1.5e-5 ずれる
+              const double tol = storage == lbm::Storage::FP16 ? 1e-4 : 1e-6;
+              CHECK(maxFieldDiff(rho, refRho) < tol);
+              CHECK(maxFieldDiff(vel, refVel) < tol);
+            }
+          }
+        }
+  }
+}
+
+TEST_CASE("LBM collider AABB dispatch keeps the static moving wall velocity") {
+  // Collider から離れた静的固体も config.solidVelocity で動き続ける
+  Harness h;
+  constexpr int N = 48;
+  auto run = [&](bool full) {
+    lbm::Config cfg   = baseConfig(lbm::Lattice::D2Q9, N, N, 1);
+    cfg.solidVelocity = {0.05, 0.0, 0.0};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(full) engine.benchDefines = {"LBM_BENCH_COLLIDER_FULL"};
+    std::vector<uint8_t> mask(N * N, 0);
+    for(int x = 0; x < N; ++x) mask[x + N * 4] = 1;
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    ColliderSet cols;
+    cols.addSphere({24.0f, 36.0f, 0.5f}, 3.0f);
+    engine.setColliders(cols);
+    h.run(engine, 40);
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    engine.cleanup();
+    return vel;
+  };
+  const std::vector<float> full = run(true);
+  const std::vector<float> aabb = run(false);
+  double maxDiff = 0.0;
+  for(size_t i = 0; i < full.size(); ++i)
+    maxDiff = std::max(maxDiff, static_cast<double>(std::abs(full[i] - aabb[i])));
+  CHECK(full[(24 + N * 5) * 3] > 0.01f); // 壁の隣の流体が引きずられる
+  CHECK(maxDiff < 1e-6);
 }

@@ -130,6 +130,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/lbm_macroscopic.comp
     ${SHADER_SRC_DIR}/lbm_init.comp
     ${SHADER_SRC_DIR}/lbm_halo.comp
+    ${SHADER_SRC_DIR}/lbm_periodic_halo.comp
     ${SHADER_SRC_DIR}/lbm_reduce.comp
     ${SHADER_SRC_DIR}/lbm_collider.comp
     ${SHADER_SRC_DIR}/lbm_emit.comp

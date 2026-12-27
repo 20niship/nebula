@@ -266,16 +266,23 @@ void LBMEngine::createPipelines() {
   load(set.macro, "lbm_macroscopic.comp", base);
   load(set.init, "lbm_init.comp", base);
   if(decomposed_) load(set.halo, "lbm_halo.comp", base);
+  if(!decomposed_) {
+    ShaderDefines preDefines = base;
+    preDefines.push_back({"LBM_PERIODIC_HALO_PRE", "1"});
+    load(set.periodicHaloPre, "lbm_periodic_halo.comp", preDefines);
+    ShaderDefines postDefines = base;
+    postDefines.push_back({"LBM_PERIODIC_HALO_POST", "1"});
+    load(set.periodicHaloPost, "lbm_periodic_halo.comp", postDefines);
+  }
   if(config.computeSolidForce) load(set.reduce, "lbm_reduce.comp", base);
   if(collidersEnabled_) {
-    // 全領域版は LBM_BENCH_COLLIDER_AABB を外してコンパイルする
-    // (AABB 版は箱 dispatch 前提のため、フォールバック時に使えない)
-    ShaderDefines colliderDefines;
-    for(const auto& d : base)
-      if(d.first != "LBM_BENCH_COLLIDER_AABB") colliderDefines.push_back(d);
-    load(set.collider, "lbm_collider.comp", colliderDefines);
-    if(hasBenchDefine("LBM_BENCH_COLLIDER_AABB"))
-      load(set.colliderAABB, "lbm_collider.comp", base);
+    // 既定は物体 AABB だけ dispatch する版 (Phase 1 実測で速度が戻り、
+    // 結果は全領域版と一致)。全領域版はフォールバック用に併せて持つ
+    // (AABB 版は箱 dispatch 前提のため、フォールバック時に使えない)。
+    load(set.collider, "lbm_collider.comp", base);
+    ShaderDefines aabbDefines = base;
+    aabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
+    load(set.colliderAABB, "lbm_collider.comp", aabbDefines);
   }
 }
 
@@ -393,6 +400,8 @@ void LBMEngine::cleanup() {
     kv.second.macro.cleanup();
     kv.second.init.cleanup();
     kv.second.halo.cleanup();
+    kv.second.periodicHaloPre.cleanup();
+    kv.second.periodicHaloPost.cleanup();
     kv.second.reduce.cleanup();
     kv.second.collider.cleanup();
     for(int i = 0; i < 5; ++i) kv.second.emit[i].cleanup();
@@ -571,11 +580,14 @@ void LBMEngine::uploadFlagsAndInitial() {
                   (iy + static_cast<size_t>(tile.internal[1]) * iz);
           flags[internalIdx] = flag;
         }
-    // 内部セル印 (0x80): 全近傍がドメイン内の流体セルである担当セルに付け、
+    // 内部セル印 (0x80): 全近傍が流体セルである担当セルに付け、
     // lbm_step.comp の fast path (近傍 flag 読み・wrap 省略) を有効化する。
     // 近傍がタイル外でもドメイン内なら halo の flag で判定でき、AB の
-    // halo ステージング書き込み先とも一致する。AA + decomposition は
-    // 禁止されているため、AA の近傍参照が halo を指すことはない。
+    // halo ステージング書き込み先とも一致する。周期境界の外の近傍は
+    // 巻き戻し先が流体なら fast に入れる (halo 層への読み書きは
+    // lbm_periodic_halo.comp のコピー pass が反対側とつなぐ。AB の
+    // decomposition 時は halo exchange が担う)。非周期面・固体・Zou-He
+    // ghost が近傍にあるセルは従来どおり slow path。
     for(int lz = 0; lz < tile.size[2]; ++lz)
       for(int ly = 0; ly < tile.size[1]; ++ly)
         for(int lx = 0; lx < tile.size[0]; ++lx) {
@@ -590,11 +602,11 @@ void LBMEngine::uploadFlagsAndInitial() {
             const int ng[3] = {tile.origin[0] + local[0] + e[0],
                                tile.origin[1] + local[1] + e[1],
                                tile.origin[2] + local[2] + e[2]};
-            if(ng[0] < 0 || ng[0] >= dims[0] || ng[1] < 0 || ng[1] >= dims[1] ||
-               ng[2] < 0 || ng[2] >= dims[2]) {
-              fast = false;
-              break;
+            for(int axis = 0; axis < 3; ++axis) {
+              if(ng[axis] >= 0 && ng[axis] < dims[axis]) continue;
+              if(!periodicFastAxis(axis)) fast = false;
             }
+            if(!fast) break;
             const size_t nidx =
                 static_cast<size_t>(lx + e[0] + hv[0]) +
                 static_cast<size_t>(tile.internal[0]) *
@@ -830,6 +842,55 @@ void LBMEngine::recordHaloExchange(VkCommandBuffer cmd) {
               dispatch(cmd, pipelines().halo, pc, slabCells);
             }
       }
+}
+
+bool LBMEngine::periodicFastAxis(int axis) const {
+  // 周期端セルを fast path に入れてよい軸か。低側・高側の端層が重なる
+  // 極小ドメインでは巻き戻しが一意でないため従来動作 (slow path) にする。
+  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  if(axis >= info.dim || !config.periodic[axis]) return false;
+  if(hasBenchDefine("LBM_BENCH_NO_PERIODIC_FAST")) return false;
+  const int dims[3] = {config.nx, config.ny, config.nz};
+  return dims[axis] > 2 * info.maxSpeed;
+}
+
+void LBMEngine::recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre) {
+  if(decomposed_ || tiles_.size() != 1) return; // decomposition は halo exchange が担う
+  if(hasBenchDefine("LBM_BENCH_NO_FASTPATH")) return; // 全セル slow は直接書く
+  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const int ms = info.maxSpeed;
+  const int dims[3] = {config.nx, config.ny, config.nz};
+  bool any = false;
+  for(int axis = 0; axis < info.dim; ++axis) any = any || periodicFastAxis(axis);
+  if(!any) return;
+  const Tile& tile = tiles_[0];
+  const bool aa = (config.streaming == lbm::Streaming::AA);
+  for(int axis = 0; axis < info.dim; ++axis) {
+    if(!periodicFastAxis(axis)) continue;
+    for(int side = 0; side < 2; ++side) {
+      int slabOrigin[3] = {0, 0, 0};
+      int slabSize[3] = {dims[0], dims[1], dims[2]};
+      slabSize[axis] = ms;
+      slabOrigin[axis] = (side == 0) ? 0 : dims[axis] - ms;
+      const uint32_t count = static_cast<uint32_t>(slabSize[0]) *
+                             static_cast<uint32_t>(slabSize[1]) *
+                             static_cast<uint32_t>(slabSize[2]);
+      LBMSimPC pc = buildPC(tile, count, parity);
+      // AB の post コピーは step が書いた側 (swap 前の distIdxB) を読む
+      pc.distIdxA = aa ? tile.distIdx[0] : tile.distIdx[1 - cur_];
+      pc.nx = static_cast<uint32_t>(slabSize[0]);
+      pc.ny = static_cast<uint32_t>(slabSize[1]);
+      pc.nz = static_cast<uint32_t>(slabSize[2]);
+      pc.faceParam[0] = static_cast<float>(slabOrigin[0]);
+      pc.faceParam[1] = static_cast<float>(slabOrigin[1]);
+      pc.faceParam[2] = static_cast<float>(slabOrigin[2]);
+      pc.faceParam[4] = static_cast<float>(axis);
+      pc.faceParam[5] = static_cast<float>(side);
+      dispatch(cmd, pre ? pipelines().periodicHaloPre : pipelines().periodicHaloPost,
+               pc, count);
+    }
+  }
+  computeBarrier(cmd);
 }
 
 // ── 単位 ────────────────────────────────────────────────────────────────────
@@ -1114,14 +1175,20 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
   validateUnits();
   const uint32_t cellsPerWord = fp16Native_ ? 2u : 4u;
 
-  // Phase 1 追加切り分け (LBM_BENCH_COLLIDER_AABB): flags 再構築 pass を
-  // 物体 AABB (今ステップ分と前ステップ分の和集合 + 余白) だけ dispatch
-  // する試作。和集合の外では flags・壁速度とも前ステップの値が全領域
-  // 再構築の結果と一致する (余白は fast 判定の近傍距離 + セル中心の
-  // 離散化分)。平面・メッシュ SDF・周期境界を跨ぐ物体・domain
-  // decomposition 時は全領域 dispatch に戻る (結果はどちらも同じ)。
-  bool useAABB = hasBenchDefine("LBM_BENCH_COLLIDER_AABB") && !decomposed_ &&
-                 !pendingColliders_.empty();
+  // flags 再構築 pass は物体 AABB (今ステップ分と前ステップ分の和集合 +
+  // 余白) だけ dispatch するのが既定 (Phase 1 実測で Collider 低下が
+  // 解消し、結果は全領域版と一致)。和集合の外では flags・壁速度とも
+  // 前ステップの値が全領域再構築の結果と一致する (余白は fast 判定の
+  // 近傍距離 + セル中心の離散化分)。平面・メッシュ SDF・周期境界を
+  // 跨ぐ物体・domain decomposition 時は全領域 dispatch に戻る
+  // (結果はどちらも同じ)。LBM_BENCH_COLLIDER_FULL で全領域に固定できる。
+  // 静的固体の壁速度 (solidVelocity) は全領域版だけが範囲外まで書くので、
+  // 非 0 のときは全領域 dispatch にする
+  const bool movingStaticSolid = config.solidVelocity[0] != 0.0 ||
+                                 config.solidVelocity[1] != 0.0 ||
+                                 config.solidVelocity[2] != 0.0;
+  bool useAABB = !hasBenchDefine("LBM_BENCH_COLLIDER_FULL") && !decomposed_ &&
+                 !movingStaticSolid && !pendingColliders_.empty();
   std::array<int, 3> boxLo{0, 0, 0}, boxHi{0, 0, 0}; // 全体セル座標 [lo, hi)
   if(useAABB) {
     glm::vec3 mn(1e30f), mx(-1e30f);
@@ -1228,6 +1295,9 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     const uint32_t parity = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
     if(collidersEnabled_ && !benchSkipColliderPass) recordColliders(cmd, parity);
     if(!benchSkipEmitterPass) recordEmitters(cmd, parity);
+    // AA 奇相は周期端の fast セルが halo 層の opp スロットを読むため、
+    // step 直前に反対側端セルからコピーしておく (AB / AA 偶相は不要)
+    if(aa && parity == 1u) recordPeriodicHalo(cmd, parity, true);
     for(const Tile& tile : tiles_) {
       uint32_t count;
       if(config.brickSize > 0) {
@@ -1251,6 +1321,9 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       }
     }
     computeBarrier(cmd);
+    // 周期端の fast セルが halo 層へ書いた人口を受け側端セルへ戻す
+    // (AB は毎ステップ、AA は奇相のみ。偶相は自セル書きで完結する)
+    if(!aa || parity == 1u) recordPeriodicHalo(cmd, parity, false);
     if(!aa) cur_ = 1 - cur_;
     ++step_;
     if(hasZouHe_) {

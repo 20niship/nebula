@@ -26,7 +26,9 @@
 //               fast) / FLAGS_CONST_SLOW_KEPT (flags 定数だが slow path
 //               保持) / SPLIT_PIPELINE (fast/slow を別 dispatch。エンジン
 //               が SPLIT_FAST / SPLIT_SLOW を付けた 2 カーネルを生成) /
-//               COLLIDER_AABB (Collider pass を物体 AABB だけ dispatch)
+//               COLLIDER_FULL (Collider pass を全領域 dispatch に戻す。
+//               既定は物体 AABB だけ dispatch) / NO_PERIODIC_FAST
+//               (周期端セルを fast path に入れない従来動作)
 //   Collider  : LBM_COLLIDERS (lbm_step.comp がセルごとの壁速度を読む。
 //               flags 再構築は lbm_collider.comp、Emitter 注入は
 //               lbm_emit.comp + LBM_EMIT_SHAPE。どちらも未使用時は
@@ -108,10 +110,12 @@ layout(push_constant) uniform PC {
 #define LBM_GHOST_WALL 3u
 #define LBM_GHOST_ZOUHE_VEL 4u
 #define LBM_GHOST_ZOUHE_DEN 5u
-// flags 上位ビット: 全近傍がドメイン内の流体セルである「内部セル」印。
-// ホストが flags 構築時に付ける。lbm_step.comp はこの印があるセルで
-// 近傍 flag 読み・周期 wrap・座標変換を省略し、添字オフセットだけで
-// streaming する (FluidX3D の neighbors() 方式に相当する考え方)。
+// flags 上位ビット: 全近傍が流体セルである「内部セル」印 (周期境界の
+// 外の近傍は巻き戻し先で判定する)。ホストが flags 構築時に付け、
+// Collider 有効時は lbm_collider.comp が付け直す。lbm_step.comp は
+// この印があるセルで近傍 flag 読み・周期 wrap・座標変換を省略し、
+// 添字オフセットだけで streaming する。周期端セルの halo 層への
+// 読み書きは lbm_periodic_halo.comp が反対側端セルとつなぐ。
 // セル種別の判定は下位 7bit で行う (lbmFlag がマスクする)。
 #define LBM_FLAG_FAST 0x80u
 

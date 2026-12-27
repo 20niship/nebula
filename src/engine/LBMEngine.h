@@ -71,10 +71,12 @@ public:
   //   LBM_BENCH_SPLIT_PIPELINE: fast/slow を別 pipeline・別 dispatch に
   //     分ける試作 (結果は base と一致する。全領域を 2 回 dispatch し、
   //     各カーネルは担当外セルを flags 読み後に return する)
-  //   LBM_BENCH_COLLIDER_AABB: Collider flags 再構築 pass を物体 AABB
-  //     (前ステップ分との和集合 + 余白) だけ dispatch する試作
-  //     (結果は base と一致する。平面・メッシュ SDF・周期境界を跨ぐ
-  //     物体・domain decomposition 時は全領域 dispatch に戻る)
+  //   LBM_BENCH_COLLIDER_FULL: Collider flags 再構築 pass を全領域
+  //     dispatch に戻す (既定は物体 AABB だけ dispatch。結果は一致する。
+  //     平面・メッシュ SDF・周期境界を跨ぐ物体・domain decomposition
+  //     時は既定でも全領域 dispatch に戻る)
+  //   LBM_BENCH_NO_PERIODIC_FAST: 周期境界の端セルを fast path に
+  //     入れない従来動作に戻す (Phase 1 修正の効果切り分け用)
   std::vector<std::string> benchDefines;
   bool benchSkipColliderPass = false;
   bool benchSkipEmitterPass  = false;
@@ -232,9 +234,11 @@ private:
     ComputePipeline macro;
     ComputePipeline init;
     ComputePipeline halo;
+    ComputePipeline periodicHaloPre;  // 周期端 fast path 用 (AA 奇相の前)
+    ComputePipeline periodicHaloPost; // 周期端 fast path 用 (step の後)
     ComputePipeline reduce;
     ComputePipeline collider;   // LBM_COLLIDERS variant のみ
-    ComputePipeline colliderAABB; // LBM_BENCH_COLLIDER_AABB 時のみ
+    ComputePipeline colliderAABB; // 物体 AABB dispatch 版 (既定)
     ComputePipeline emit[5];    // EmitterShape ごと (遅延生成)
     bool emitLoaded[5] = {};
   };
@@ -270,8 +274,8 @@ private:
   std::vector<std::shared_ptr<Emitter>> emitters_;
   std::vector<int> emitterStepsDone_;
   std::vector<ColliderPrimitive> pendingColliders_;
-  // 直前に recordColliders() したコライダー集合 (LBM_BENCH_COLLIDER_AABB の
-  // 前ステップ分 AABB 和集合用。既定動作では使わない)
+  // 直前に recordColliders() したコライダー集合 (Collider AABB dispatch の
+  // 前ステップ分との和集合用)
   std::vector<ColliderPrimitive> prevRecordedColliders_;
   bool collidersEnabled_ = false; // 一度でも setColliders() された (空でも flags 復元のため pass を回す)
   bool collidersDirty_   = false; // pendingColliders_ のアップロード待ち
@@ -298,6 +302,10 @@ private:
                       uint32_t groups);
   void computeBarrier(VkCommandBuffer cmd);
   void recordHaloExchange(VkCommandBuffer cmd);
+  // 周期境界の端セルを fast path で処理するための halo コピー
+  // (単一タイルのみ。decomposition 時は halo exchange が担う)
+  bool periodicFastAxis(int axis) const;
+  void recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre);
   void uploadFlagsAndInitial();
   uint32_t addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes);
   void ensureMacroBuffer();

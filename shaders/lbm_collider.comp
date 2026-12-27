@@ -84,14 +84,14 @@ void main() {
     const uint cellsPerWord = 4u;
 #endif
     // 担当セル添字の列挙。通常は格納ワード単位 (競合回避)、
-    // LBM_BENCH_COLLIDER_AABB 時は物体 AABB 箱の中だけを dispatch する
+    // LBM_COLLIDER_AABB (既定) は物体 AABB 箱の中だけを dispatch する
     // (faceParam[1].yzw = 箱最小内部座標、[2].x = x 方向スレッド数、
     // [2].yz = 箱 y/z サイズ (ホスト側 float 配列では [5..10])。FP16 native は x 2 セル/スレッドで
     // ワードを丸ごと書き、それ以外は 1 セル/スレッドで atomic バイト更新)。
     uint idxs[4];
     uint cellCount;
     uint wordIdx = gid;
-#ifdef LBM_BENCH_COLLIDER_AABB
+#ifdef LBM_COLLIDER_AABB
     {
         uint countX = uint(pc.faceParam[2].x);
         uint sizeY = uint(pc.faceParam[2].y);
@@ -171,22 +171,46 @@ void main() {
                         lbmSetPop(cell, i, lbmEquilibrium(i, 1.0, prevWallVel));
                 }
                 if (owned) {
-                    // 内部セル印: 全近傍がドメイン内の流体セルか
+                    // 内部セル印: 全近傍が流体セルか。周期境界の外の近傍は
+                    // 巻き戻し先が流体なら fast に入れる (halo コピー pass が
+                    // 反対側とつなぐ)。非周期面・固体・ghost が近傍にある
+                    // セルは slow path のまま。
                     bool fast = true;
                     for (int i = 0; i < LBM_Q && fast; ++i) {
                         ivec3 ng = global + LBM_E[i];
-                        if (any(lessThan(ng, ivec3(0))) ||
-                            any(greaterThanEqual(ng, globalN))) {
+                        for (int a = 0; a < 3; ++a) {
+                            int c = (a == 0) ? ng.x : (a == 1) ? ng.y : ng.z;
+                            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+                            if (c >= 0 && c < n) continue;
+#ifdef LBM_BENCH_NO_PERIODIC_FAST
                             fast = false;
-                            break;
+#else
+                            if ((pc.modeFlags & (1u << (8u + uint(a)))) == 0u ||
+                                n <= 2 * LBM_MAX_SPEED)
+                                fast = false;
+#endif
                         }
+                        if (!fast) break;
                         uint nIdx = lbmInternalIndex(cell + LBM_E[i]);
                         if ((lbmFlagFrom(pc.macroIdx, nIdx) & 0x7fu) != LBM_FLUID) {
                             fast = false;
                             break;
                         }
                         if (sdf <= maxNeighborDist) {
-                            vec3 np = origin + (vec3(ng) + 0.5) * cellSize;
+                            // 周期軸は巻き戻し先で評価する (decomposition 時も
+                            // lbmWrapGlobal は巻き戻さないため手で巻く)
+                            ivec3 wrapped = ng;
+                            for (int a = 0; a < 3; ++a) {
+                                if ((pc.modeFlags & (1u << (8u + uint(a)))) == 0u) continue;
+                                int c = (a == 0) ? wrapped.x : (a == 1) ? wrapped.y : wrapped.z;
+                                int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+                                if (c < 0) c += n;
+                                else if (c >= n) c -= n;
+                                if (a == 0) wrapped.x = c;
+                                else if (a == 1) wrapped.y = c;
+                                else wrapped.z = c;
+                            }
+                            vec3 np = origin + (vec3(wrapped) + 0.5) * cellSize;
                             vec3 dummy;
                             if (evalColliders(np, dummy) < 0.0) fast = false;
                         }
@@ -200,7 +224,7 @@ void main() {
     }
 #if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
     buffers[pc.flagsIdx].data[wordIdx] = uint16_t(packed & 0xffffu);
-#elif defined(LBM_BENCH_COLLIDER_AABB)
+#elif defined(LBM_COLLIDER_AABB)
     // 1 セル/スレッド: 自分のバイトだけ atomic で差し替える (他バイトの
     // And/Or と干渉しない)
     uint shift = (idxs[0] & 3u) * 8u;

@@ -131,7 +131,10 @@ dispatch は形状 AABB と担当領域の交差箱だけ (`lbm_emit.comp`、
 反発・摩擦係数は no-slip bounce-back では使わない)。
 
 毎ステップ `lbm_collider.comp` が、静的 flags (固体マスク・非活性・ghost)
-を土台に SDF で固体フラグ (内部セル印 0x80 を含む) を GPU で作り直し、
+を土台に SDF で固体フラグ (内部セル印 0x80 を含む) を GPU で作り直し
+(dispatch は物体 AABB (前ステップ分との和集合 + 余白) だけが既定。
+平面・メッシュ SDF・周期境界を跨ぐ物体・domain decomposition 時は
+全領域 dispatch に戻る。結果はどちらも同じ)、
 セルごとの壁速度 (格子単位) を書き、固体から流体に戻ったセルは直前の
 壁速度の平衡分布 (rho=1) で埋め直す。CPU は毎ステップ flags を作らない
 (プリミティブ配列のアップロードのみ)。`lbm_step.comp` は
@@ -225,11 +228,18 @@ CPU 実行同士では FluidX3D (pocl) が本実装 (lavapipe) の約 1.3〜2.1 
 
 この知見で本実装に入れた高速化 (原理的に実 GPU でも効くもの):
 
-- 内部セル fast path: 全近傍がドメイン内の流体セルであるセルに
+- 内部セル fast path: 全近傍が流体セルであるセルに
   flags 上位ビット (0x80) をホストで付け、`lbm_step.comp` では
   方向ごとの近傍 flag 読み・周期 wrap・座標→添字変換を省略して
-  内部添字への定数オフセットだけで streaming する
-  (FluidX3D の neighbors() 方式に相当)。境界・固体近傍セルは従来経路。
+  内部添字への定数オフセットだけで streaming する。
+  周期境界の端セルも、巻き戻し先が流体なら fast path に入る
+  (Phase 1 修正。halo 層への読み書きは `lbm_periodic_halo.comp` の
+  面スラブコピー pass が反対側端セルとつなぐ。AB は step 後、
+  AA は奇相の前後にコピーする。追加メモリは既存 halo 層の再利用で
+  0 B/cell、コピー流量は表面セル分のみ)。非周期の壁・固体・
+  Zou-He ghost が近傍にあるセルは従来どおり slow path で、
+  この修正は効かない (壁面だけの cavity 等では端セルは slow のまま)。
+  周期軸の寸法が最大速度の 2 倍以下の極小ドメインも従来動作。
 - 人口配列を `float[39]` 固定から `float[LBM_Q]` にし、レジスタ圧を削減。
 - 周期 wrap の剰余演算を条件付き加減算に置換。
 - 体積力がゼロのとき Guo ソース項の計算を省略 (一様分岐)。

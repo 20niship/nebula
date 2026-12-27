@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <utility>
 #include <glm/glm.hpp>
 #include <string>
 #include <vector>
@@ -772,5 +775,151 @@ TEST_CASE("Pyro GPU - MacCormack stays bounded when a blast hits a collider") {
   CHECK(maxSpeed < 36.0f); // 入力した初速の 2 倍を超えない
 
   engine.cleanup();
+  ctx.cleanup();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 決定性: 同じシナリオを 2 回実行して場がビット一致すること
+// explosion_mg_upres 型 (radEscape: post が近傍密度を読む) と
+// fire_mixing 型 (mixing 燃焼: combustion が近傍燃料を読む) は、近傍読みが
+// in-place 書き込みと競合して実行ごとに結果が変わっていた (examples/pyro_bench の
+// 同名シナリオを scale 0.5 で再現)。近傍はパス前スナップショットから読むよう直した。
+// ═══════════════════════════════════════════════════════════════════════════
+namespace {
+
+struct DeterminismScenario {
+  const char* name;
+  glm::vec3 domain;
+  glm::uvec3 grid;
+  float dt;
+  bool macCormack;
+  float burnRate, mixing, vorticityEps;
+  bool radEscape, obstacle, wind;
+  int emitters;
+};
+
+uint64_t fnv1aBytes(const void* data, size_t bytes) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  uint64_t h    = 1469598103934665603ull;
+  for(size_t i = 0; i < bytes; i++) {
+    h ^= p[i];
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+// シナリオを 7 step 実行し、全場の生データとチェックサムを返す
+std::vector<std::pair<std::string, std::vector<float>>> runDeterminismScenario(HeadlessCtx& ctx, const DeterminismScenario& sc) {
+  const float cell = sc.domain.x / float(sc.grid.x);
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(sc.grid) * cell * (1.0f - 1e-6f);
+  engine.cellSize   = cell;
+  PyroConfig& c     = engine.config;
+  c.scalars = c.vorticity = c.combustion = c.expansion = c.multigrid = true;
+  c.macCormack  = sc.macCormack;
+  c.upres       = 2;
+  c.burnRate    = sc.burnRate;
+  c.mixing      = sc.mixing;
+  c.vorticityEps = sc.vorticityEps;
+  c.radEscape   = sc.radEscape;
+  c.radOpacity  = sc.radEscape ? 14.0f : 0.0f;
+  c.radLength   = 0.35f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+
+  auto turb       = std::make_shared<SmokeTurbulenceForce>();
+  turb->strength = 8.0f, turb->scale = 0.8f, turb->evolve = 1.0f;
+  engine.addForce(turb);
+  if(sc.wind) {
+    auto wind       = std::make_shared<WindDragForce>();
+    wind->velocity  = {0.5f, 0.0f, 0.0f}, wind->rate = 0.5f;
+    engine.addForce(wind);
+  }
+  const glm::uvec3 n = engine.gridRes();
+  if(sc.obstacle) {
+    std::vector<float> sdf(size_t(n.x) * n.y * n.z, 1e6f);
+    const glm::vec3 c0 = glm::vec3(n) * cell * glm::vec3(0.5f, 0.5f, 0.25f);
+    const float r      = float(n.x) * cell * 0.16f;
+    const glm::vec3 bc = glm::vec3(n) * cell * glm::vec3(0.72f, 0.3f, 0.18f);
+    const glm::vec3 bh = glm::vec3(n) * cell * glm::vec3(0.10f, 0.18f, 0.18f);
+    for(uint32_t z = 0; z < n.z; z++)
+      for(uint32_t y = 0; y < n.y; y++)
+        for(uint32_t x = 0; x < n.x; x++) {
+          const glm::vec3 p = (glm::vec3(x, y, z) + 0.5f) * cell;
+          float d           = glm::length(p - c0) - r;
+          const glm::vec3 q = glm::abs(p - bc) - bh;
+          d                 = std::min(d, glm::length(glm::max(q, glm::vec3(0.0f))) + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f));
+          sdf[x + size_t(n.x) * (y + size_t(n.y) * z)] = d;
+        }
+    engine.setColliderSDF(sdf);
+  }
+  for(int i = 0; i < sc.emitters; i++) {
+    auto e              = std::make_shared<SphereEmitter>();
+    e->step_count       = 0;
+    e->center           = sc.domain * glm::vec3(0.35f + 0.15f * float(i), 0.5f, 0.12f + 0.05f * float(i));
+    e->radius           = sc.domain.x * (0.05f + 0.02f * float(i));
+    e->inflowVelocity   = {0.0f, 0.0f, 4.0f};
+    e->radialSpeed      = 2.0f;
+    e->velRate          = 6.0f;
+    e->densityRate      = 1.2f;
+    e->fuelRate         = 1.5f;
+    e->temperature      = 1200.0f;
+    e->noise            = 0.35f;
+    e->breakup          = 0.7f;
+    e->noiseScale       = 0.5f;
+    e->seed             = float(11 + i);
+    e->expansion        = 0.4f;
+    engine.addEmitter(e);
+  }
+  for(int i = 0; i < 7; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, sc.dt);
+    ctx.submitCmd(cmd);
+  }
+
+  const size_t NC  = engine.totalCells();
+  const size_t NRB = size_t(2) * ((n.x + 1) / 2) * n.y * n.z;
+  const size_t NH  = NC * 8;
+  std::vector<std::pair<std::string, std::vector<float>>> fields;
+  auto read = [&](const char* name, VkBuffer buf, size_t floats) {
+    std::vector<float> v(floats);
+    ctx.readBuffer(buf, 0, v.data(), floats * sizeof(float));
+    fields.emplace_back(name, std::move(v));
+  };
+  read("vel", engine.getVelocityBuffer(), NC * 4);
+  read("pres", engine.getPressureBuffer(), NRB);
+  read("div", engine.getDivergenceBuffer(), NRB);
+  read("dens", engine.getDensityBuffer(), NC);
+  read("temp", engine.getTemperatureBuffer(), NC);
+  read("fuel", engine.getFuelBuffer(), NC);
+  read("flame", engine.getFlameBuffer(), NC);
+  read("outDens", engine.getOutputDensityBuffer(), NH);
+  read("outTemp", engine.getOutputTemperatureBuffer(), NH);
+  read("outFlame", engine.getOutputFlameBuffer(), NH);
+  engine.cleanup();
+  return fields;
+}
+
+} // namespace
+
+TEST_CASE("Pyro GPU - determinism: explosion (radEscape) and fire (mixing) scenarios are bit-identical across two runs") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const DeterminismScenario scenarios[] = {
+      {"explosion_mg_upres", {12, 12, 16}, {64, 64, 80}, 1.0f / 90.0f, true, 3.5f, 0.0f, 10.0f, true, false, false, 3},
+      {"fire_mixing", {18, 12, 9}, {96, 64, 48}, 1.0f / 60.0f, false, 2.0f, 0.95f, 20.0f, false, true, true, 4},
+  };
+  for(const auto& sc : scenarios) {
+    const auto run1 = runDeterminismScenario(ctx, sc);
+    const auto run2 = runDeterminismScenario(ctx, sc);
+    REQUIRE(run1.size() == run2.size());
+    for(size_t i = 0; i < run1.size(); i++) {
+      const uint64_t h1 = fnv1aBytes(run1[i].second.data(), run1[i].second.size() * sizeof(float));
+      const uint64_t h2 = fnv1aBytes(run2[i].second.data(), run2[i].second.size() * sizeof(float));
+      INFO(std::string(sc.name) << " field " << run1[i].first);
+      CHECK(h1 == h2);
+      CHECK(run1[i].second.size() == run2[i].second.size());
+      CHECK(std::memcmp(run1[i].second.data(), run2[i].second.data(), run1[i].second.size() * sizeof(float)) == 0);
+    }
+  }
   ctx.cleanup();
 }

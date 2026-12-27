@@ -61,6 +61,7 @@ struct CombustPC {
   uint32_t densIdx, tempIdx, fuelIdx, flameIdx, expIdx, cells;
   float dt, burnRate, ignitionK, heatK, maxTempK, sootYield, expansion, flameGain, flameDecay, mixing;
   glm::uvec4 res;
+  uint32_t fuelPrevIdx, pad0, pad1, pad2; // mixing の近傍読み用スナップショット (mixing=0 では未使用)
 };
 struct AdvectPC {
   uint32_t velA, velB, velC, densA, densB, densC, tempA, tempB, tempC, fuelA, fuelB, fuelC, cells;
@@ -69,7 +70,7 @@ struct AdvectPC {
   glm::uvec4 res;
 };
 struct PostPC {
-  uint32_t velIdx, densIdx, tempIdx, fuelIdx, pad0, sdfIdx, cells;
+  uint32_t velIdx, densIdx, tempIdx, fuelIdx, densPrevIdx, sdfIdx, cells; // densPrevIdx: radEscape の近傍読み用スナップショット
   float dt;
   glm::uvec4 res;
   glm::vec4 cool, diss, sponge, rad;
@@ -106,6 +107,22 @@ void PyroEngine::computeBarrier(VkCommandBuffer cmd) {
   b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
   b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+
+void PyroEngine::copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName) {
+  auto barrier = [&](VkPipelineStageFlags srcStage, VkAccessFlags srcAccess, VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) {
+    VkMemoryBarrier b{};
+    b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask = srcAccess;
+    b.dstAccessMask = dstAccess;
+    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &b, 0, nullptr, 0, nullptr);
+  };
+  // 直前の compute の書き込みを転送読みに、転送書き込みを次の compute 読みに見えるようにする
+  barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  VkBufferCopy region{};
+  region.size = VkDeviceSize(totalCells()) * sizeof(float);
+  vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(srcName), attrBuf_.getBuffer(dstName), 1, &region);
+  barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
 
 // ── パイプラインと dispatch ────────────────────────────────────────────────
@@ -480,8 +497,14 @@ void PyroEngine::post(VkCommandBuffer cmd, const PyroSimPC& pc) {
   }
   if(d.empty()) return;
   if(hasCollider_) d.push_back({"COLLIDER", "1"});
+  // RAD_ESCAPE は近傍の密度を読むが、このパス自体が密度を in-place で書くため、
+  // そのままでは他スレッドの書き込み前/後のどちらを読むかで結果が実行ごとに変わる。
+  // パス前の密度を反対側バッファ (次の移流で上書きされる) へコピーし、近傍はそちらから読む。
+  const bool radEscape = locked_.scalars && c.cooling && c.coolingRate > 0.0f && c.radEscape;
+  if(radEscape) copySnapshot(cmd, densityName_[cur_], densityName_[1 - cur_]);
   PostPC p{};
   p.velIdx = pc.velIdxA, p.densIdx = pc.densityIdxA, p.tempIdx = pc.temperatureIdxA, p.fuelIdx = pc.fuelIdxA;
+  p.densPrevIdx = pc.densityIdxB;
   p.sdfIdx = colliderSDFIdx_, p.cells = pc.cells, p.dt = pc.dt;
   p.res    = glm::uvec4(pc.gridRes, 0u);
   p.cool   = glm::vec4(c.ambientK, c.coolingRate, c.coolingSoot, c.tempDiss);
@@ -662,7 +685,11 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
 
   // ② 燃焼
   if(config.combustion && config.burnRate > 0.0f) {
-    CombustPC p{pc.densityIdxA, pc.temperatureIdxA, pc.fuelIdxA, flameIdx_, expIdx_, pc.cells, dt, config.burnRate, config.ignitionK, config.heatK, config.maxTempK, config.sootYield, config.expansionRate, config.flameGain, config.flameDecay, config.mixing, glm::uvec4(pc.gridRes, 0u)};
+    // mixing は ±2 近傍の燃料を読むが、このパス自体が燃料を in-place で書くため、
+    // そのままでは他スレッドの書き込み前/後のどちらを読むかで結果が実行ごとに変わる。
+    // パス前の燃料を反対側バッファ (この後の移流で上書きされる) へコピーし、近傍はそちらから読む。
+    if(config.mixing > 0.0f) copySnapshot(cmd, fuelName_[cur_], fuelName_[1 - cur_]);
+    CombustPC p{pc.densityIdxA, pc.temperatureIdxA, pc.fuelIdxA, flameIdx_, expIdx_, pc.cells, dt, config.burnRate, config.ignitionK, config.heatK, config.maxTempK, config.sootYield, config.expansionRate, config.flameGain, config.flameDecay, config.mixing, glm::uvec4(pc.gridRes, 0u), pc.fuelIdxB, 0u, 0u, 0u};
     const ShaderDefines d = with(with({}, "COMBUST_MIXING", config.mixing > 0.0f), "EXPANSION", locked_.expansion);
     dispatch(cmd, pipeline("pyro_combustion.comp", d), &p, sizeof(p), {nGroups(), 1u, 1u}, "combustion");
   }

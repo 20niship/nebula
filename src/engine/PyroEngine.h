@@ -167,6 +167,10 @@ private:
   ComputePipeline* lastPipeline_ = nullptr;
   bool descBound_                = false;
   void computeBarrier(VkCommandBuffer cmd);
+  // 近傍セルを読む in-place パス (combustion の mixing / post の radEscape) 用に、
+  // 現在の場を反対側バッファ (次の移流で上書きされる側) へコピーしてスナップショットを作る。
+  // 同一 dispatch 内で他スレッドが書いた近傍値を読む競合 (実行ごとに結果が変わる) を避けるため。
+  void copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName);
 
   // ステージングバッファ経由の GPU→CPU 同期読み戻し (dumpFrame 専用)
   void readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const;

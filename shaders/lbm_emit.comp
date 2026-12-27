@@ -1,0 +1,85 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm_common.glsl"
+
+// Emitter 1 個の速度注入 (PyroEngine の pyro_emit.comp に対応)。
+// 形状内の流体セルの速度を inflowVelocity + radialSpeed (放射方向) へ
+// velRate [1/s] で寄せる: u' = mix(u, target, 1 - exp(-velRate * w * dt))。
+// w は正規化距離 dn のフォールオフ (Pyro と同じ 1 - smoothstep(0.7, 1.15, dn))。
+// 人口は非平衡部を保ったまま平衡部だけ差し替える:
+//   f_i' = f_i + f_i^eq(rho, u') - f_i^eq(rho, u)
+// 密度は変えない (densityRate 等のスカラー注入は LBM では未対応で、
+// ホストが理由付きエラーにする)。
+// #define: LBM_EMIT_SHAPE (EmitterShape: 0 AABB, 1 SPHERE, 2 ELLIPSE=楕円柱,
+//          3 RING, 4 ELLIPSOID) + 通常の LBM variant define 群。
+// dispatch は形状 AABB と担当領域の交差箱だけ (pc.faceParam[4].xyz = 箱の
+// 担当領域内原点、faceParam[5].xyz = 箱の寸法、pc.totalCells = 箱セル数)。
+// pc.faceParam[0] = (中心 [m], cellSize [m])、faceParam[1] = (寸法 [m], dt [s])、
+// faceParam[2] = (目標速度 [格子単位], 放射速度 [格子単位])、
+// faceParam[3] = (原点 [m], velRate [1/s])。pc.parity はこのステップの相。
+#ifndef LBM_EMIT_SHAPE
+#define LBM_EMIT_SHAPE 1
+#endif
+layout(local_size_x = 256) in;
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    ivec3 boxLo = ivec3(pc.faceParam[4].xyz);
+    ivec3 boxSize = ivec3(pc.faceParam[5].xyz);
+    uint x = gid % uint(boxSize.x);
+    uint t = gid / uint(boxSize.x);
+    ivec3 cell = boxLo + ivec3(int(x), int(t % uint(boxSize.y)), int(t / uint(boxSize.y)));
+    if (!lbmCellInDomain(cell)) return;
+    if (lbmFlag(lbmInternalIndex(cell)) != LBM_FLUID) return;
+
+    float cellSize = pc.faceParam[0].w;
+    vec3 origin = pc.faceParam[3].xyz;
+    vec3 p = origin + (vec3(lbmGlobalCoord(cell)) + 0.5) * cellSize;
+    vec3 d = p - pc.faceParam[0].xyz;
+    vec3 sz = max(pc.faceParam[1].xyz, vec3(1e-4));
+
+    // 正規化距離 dn (1 が表面)。Pyro の pyro_emit.comp と同じ定義。
+#if LBM_EMIT_SHAPE == 0
+    float dn = max(max(abs(d.x) / sz.x, abs(d.y) / sz.y), abs(d.z) / sz.z);
+#elif LBM_EMIT_SHAPE == 1
+    float dn = length(d) / sz.x;
+#elif LBM_EMIT_SHAPE == 2
+    float dn = max(length(d.xy / sz.xy), abs(d.z) / sz.z);
+#elif LBM_EMIT_SHAPE == 3
+    float dn = length(vec2((length(d.xy) - sz.x) / sz.y, d.z / sz.z));
+#else
+    float dn = length(d / sz);
+#endif
+    float w = 1.0 - smoothstep(0.7, 1.15, dn);
+    if (w <= 0.0) return;
+
+#if LBM_EMIT_SHAPE == 3
+    vec3 dir = vec3(d.x, d.y, 0.0); // Ring は水平外向き (Pyro と同じ)
+#else
+    vec3 dir = d;
+#endif
+    float len = length(dir);
+    dir = len > 1e-4 ? dir / len : vec3(0.0, 0.0, 1.0);
+    vec3 target = pc.faceParam[2].xyz + dir * pc.faceParam[2].w;
+    float velRate = pc.faceParam[3].w;
+    float dt = pc.faceParam[1].w;
+    float a = 1.0 - exp(-velRate * w * dt);
+
+    float f[LBM_Q];
+    float rho = 0.0;
+    vec3 m = vec3(0.0);
+    for (int i = 0; i < LBM_Q; ++i) {
+        f[i] = lbmGetPop(cell, i);
+        rho += f[i];
+        m += vec3(LBM_E[i]) * f[i];
+    }
+    if (rho <= 0.0) return;
+    vec3 force = vec3(pc.forceX, pc.forceY, pc.forceZ);
+    vec3 u = (m + 0.5 * force) / rho;
+    vec3 uNew = mix(u, target, a);
+    for (int i = 0; i < LBM_Q; ++i) {
+        float df = lbmEquilibrium(i, rho, uNew) - lbmEquilibrium(i, rho, u);
+        lbmSetPop(cell, i, f[i] + df);
+    }
+}

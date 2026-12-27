@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-// LBM (格子ボルツマン法) 専用 Push Constants (244 bytes)。
+// LBM (格子ボルツマン法) 専用 Push Constants (252 bytes)。
 // shaders/lbm_common.glsl の PC ブロックと手作業で同一レイアウトに保つこと。
 // ComputePipeline の push constant range は sizeof(SimPC)=252 bytes 共通
 // (src/core/ComputePipeline.h の static_assert 参照)。
@@ -69,5 +69,19 @@ struct LBMSimPC {
   uint32_t globalNx;  // 232 全体ドメイン寸法 (macro/力の全体添字用)
   uint32_t globalNy;  // 236
   uint32_t globalNz;  // 240
+
+  // 244..251 Collider 用 (未使用時は 0)。lbm_collider.comp では
+  // macroIdx = 静的 flags (baseFlags) バッファ、brickSize = コライダー数、
+  // faceParam[0] = (原点 [m], cellSize [m])、faceParam[1].x = dt/cellSize
+  // (物理速度 [m/s] → 格子速度の換算係数) として使う。
+  // lbm_step.comp (LBM_COLLIDERS) は wallVelIdx のセルごとの壁速度
+  // (格子単位、内部セル数×vec3) を反射補正に使う。
+  // lbm_emit.comp では faceParam[0] = (中心 [m], cellSize)、
+  // faceParam[1] = (寸法 [m], dt [s])、faceParam[2] = (目標速度 [格子],
+  // 放射速度 [格子])、faceParam[3] = (原点 [m], velRate [1/s])、
+  // faceParam[4].xyz = dispatch 箱の担当領域内原点、
+  // faceParam[5].xyz = 箱の寸法として使う。
+  uint32_t wallVelIdx;  // 244 セルごとの壁速度 (格子単位 vec3×内部セル数)
+  uint32_t colliderIdx; // 248 ColliderPrimitive 配列 (最大 64 個)
 };
-static_assert(sizeof(LBMSimPC) == 244, "LBMSimPC layout must match shaders/lbm_common.glsl");
+static_assert(sizeof(LBMSimPC) == 252, "LBMSimPC layout must match shaders/lbm_common.glsl");

@@ -19,6 +19,10 @@
 //   LES       : LBM_LES (Smagorinsky)
 //   sparse    : LBM_SPARSE (brick リスト dispatch)
 //   固体力    : LBM_SOLID_FORCE (運動量交換をセルごとにスクラッチへ書く)
+//   Collider  : LBM_COLLIDERS (lbm_step.comp がセルごとの壁速度を読む。
+//               flags 再構築は lbm_collider.comp、Emitter 注入は
+//               lbm_emit.comp + LBM_EMIT_SHAPE。どちらも未使用時は
+//               dispatch 自体が無く、step の結果・速度は変わらない)
 //
 // 分布関数は 1 本の SSBO に SoA 配置 (方向ごとに連続)。巨視量 (rho, u) は
 // 常駐させず、出力時に lbm_macroscopic.comp で再計算する。これにより
@@ -39,7 +43,7 @@ layout(set = 0, binding = 0) buffer StorageBuffers { uint16_t data[]; } buffers[
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 #endif
 
-// LBMSimPC (244 bytes、src/core/LBMSimPC.h と同一レイアウト)
+// LBMSimPC (252 bytes、src/core/LBMSimPC.h と同一レイアウト)
 layout(push_constant) uniform PC {
     uint distIdxA;    // 0
     uint distIdxB;    // 4
@@ -79,6 +83,8 @@ layout(push_constant) uniform PC {
     uint globalNx;    // 232
     uint globalNy;    // 236
     uint globalNz;    // 240
+    uint wallVelIdx;  // 244 セルごとの壁速度 (Collider 用、格子単位 vec3)
+    uint colliderIdx; // 248 ColliderPrimitive 配列 (Collider 用)
 } pc;
 
 // セル種別 (lbm::CellFlag と一致)
@@ -165,6 +171,20 @@ uint lbmFlagFrom(uint bufIdx, uint internalIdx) {
 }
 uint lbmFlag(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx) & 0x7fu; }
 uint lbmFlagRaw(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx); }
+
+// セルごとの壁速度 (格子単位)。lbm_collider.comp が内部セルごとに書く。
+vec3 lbmWallVel(uint internalIdx) {
+    uint base = internalIdx * 3u;
+    return vec3(lbmBufReadF32(pc.wallVelIdx, base + 0u),
+                lbmBufReadF32(pc.wallVelIdx, base + 1u),
+                lbmBufReadF32(pc.wallVelIdx, base + 2u));
+}
+void lbmWriteWallVel(uint internalIdx, vec3 v) {
+    uint base = internalIdx * 3u;
+    lbmBufWriteF32(pc.wallVelIdx, base + 0u, v.x);
+    lbmBufWriteF32(pc.wallVelIdx, base + 1u, v.y);
+    lbmBufWriteF32(pc.wallVelIdx, base + 2u, v.z);
+}
 
 // 分布関数の読み書き。FP16 は偏差形 f_i - w_i で格納する。
 float lbmReadDistCells(uint bufIdx, int dir, uint internalIdx, uint internalCells) {

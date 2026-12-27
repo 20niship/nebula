@@ -4,12 +4,16 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+#include <glm/glm.hpp>
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
+#include "../core/Collider.h"
+#include "../core/Emitter.h"
 #include "../core/LBMLattice.h"
 #include "../core/LBMSimPC.h"
 #include "ComputePipeline.h"
@@ -40,10 +44,37 @@
 //
 // Force システムは使わない: LBM の体積力は分布関数の衝突項 (Guo forcing) に
 // 入るためシェーダー注入方式と合わない。体積力は config.bodyForce で与える。
+//
+// 単位: 内部計算は格子単位 (dx = dt = 1)。cellSize [m]・dt [s]・origin [m]
+// を与えると、Emitter / Collider は他のエンジンと同じく m と s で指定でき、
+// 格子単位への変換はエンジン内で行う。セル (x,y,z) の中心は
+// origin + (x+0.5, y+0.5, z+0.5) * cellSize [m] (右手系 Z-up)。
+// 速度換算は u_lattice = u_phys [m/s] * dt / cellSize、粘性は
+// nu_lattice = nu_phys [m^2/s] * dt / cellSize^2。
+// config 側の量 (tau、faces の速度、bodyForce、solidVelocity、初期速度) は
+// 従来どおり格子単位。物理量から決めたい場合は変換ヘルパーを使うこと。
 class LBMEngine : public EngineBase {
 public:
   // 設定は init() 前に直接書き換える (PyroEngine 流)。
   lbm::Config config;
+
+  float cellSize = 1.0f;       // セルサイズ [m]
+  float dt       = 1.0f;       // 1 ステップの物理時間 [s]
+  glm::vec3 origin{0.0f};      // ドメイン最小角の世界座標 [m]
+
+  // ── 単位変換ヘルパー ────────────────────────────────────────────────────
+  glm::vec3 cellCenterWorld(glm::ivec3 cell) const {
+    return origin + (glm::vec3(cell) + 0.5f) * cellSize;
+  }
+  glm::vec3 latticeVelocity(glm::vec3 velocityPhys) const { // [m/s] → 格子単位
+    return velocityPhys * (dt / cellSize);
+  }
+  glm::vec3 physicalVelocity(glm::vec3 velocityLattice) const { // 格子単位 → [m/s]
+    return velocityLattice * (cellSize / dt);
+  }
+  // 物理粘性 [m^2/s] から tau を決めて config.tau に入れる
+  void setViscosityPhysical(double nuPhys);
+  double viscosityPhysical() const; // 現在の tau に対応する物理粘性 [m^2/s]
 
   // fp16NativeSupported: デバイスで storageBuffer16BitAccess を有効化できたか
   // (HeadlessCtx::supportsFp16Native / VulkanContext::supportsFp16Native)。
@@ -72,7 +103,39 @@ public:
   void initializeField(
       const std::function<void(int, int, int, double& rho, std::array<double, 3>& u)>& fn);
 
-  // nSteps 分をコマンドバッファに記録する (submit は呼び出し側)
+  // ── Emitter (PyroEngine と同じ書き方) ───────────────────────────────────
+  // 形状 (AABB/SPHERE/ELLIPSE/RING/ELLIPSOID) 内の流体セルの速度を
+  // inflowVelocity [m/s] + radialSpeed [m/s] (放射方向、Ring は水平外向き)
+  // へ velRate [1/s] で寄せる (lbm_emit.comp、非平衡部は保存)。
+  // center / extent は m、center_vel [m/s] で中心が移動し、step_count は
+  // Pyro と同じ意味 (-1: 最初の 1 ステップのみ、0: 無限、>0: 指定回数)。
+  // densityRate / temperature / fuelRate / expansion (スカラー注入・発散源)
+  // と noise / breakup / setValue は LBM では未対応で、指定されると
+  // 理由付きで std::runtime_error を投げる (addEmitter 時と step 記録時)。
+  void addEmitter(std::shared_ptr<Emitter> emitter);
+  void clearEmitters();
+
+  // ── Collider (ParticleGridEngine と同じ書き方) ──────────────────────────
+  // 平面・球・箱・円柱・カプセル・メッシュ SDF の移動・回転に対応する。
+  // 位置・姿勢は setColliders() で与え (エンジンは自動積分しない。動かす
+  // 場合は毎ステップ呼び直す)、線速度・角速度は壁速度 v + omega x r として
+  // bounce-back 補正に効く。flags (内部セル印 0x80 を含む) は
+  // lbm_collider.comp が GPU で毎ステップ作り直し、固体から流体に戻った
+  // セルは直前の壁速度の平衡分布 (rho=1) で埋め直す。
+  // AA/AB・FP32/FP16・sparse・domain decomposition の全組み合わせで動く。
+  // 反発・摩擦係数は bounce-back (no-slip) では使わない。最大 64 個。
+  // 空の ColliderSet を渡すと静的 flags へ戻す (clearColliders() と同じ)。
+  void setColliders(const ColliderSet& cols);
+  void clearColliders();
+  // メッシュ SDF を bindless バッファへアップロードし、その index を返す
+  // (ParticleGridEngine::uploadColliderMeshSDF と同じ。init() 後に呼ぶ)。
+  // 返り値を ColliderSet::addMeshSDF の sdfBufIdx に渡す。
+  uint32_t uploadColliderMeshSDF(const LocalMeshSDF& grid);
+
+  // nSteps 分をコマンドバッファに記録する (submit は呼び出し側)。
+  // Emitter / Collider の pass はステップごとに記録される。Collider の
+  // 位置・姿勢は記録した全ステップで同じ (動かす場合はステップごとに
+  // setColliders() し直して step() を分けて記録すること)。
   void step(VkCommandBuffer cmd, int nSteps = 1);
   uint64_t stepCount() const { return step_; }
   size_t cells() const {
@@ -95,8 +158,11 @@ public:
   // 直近ステップの固体力 (config.computeSolidForce 有効時のみ)。
   // step() のコマンドバッファを submit して完了を待った後に呼ぶこと。
   std::array<double, 3> solidForce();
-  // .vti 出力 (密度・速度・渦度・固体マスク。可視化は PyVista)
-  void writeVTI(const std::string& path, double spacing = 1.0);
+  // .vti 出力 (密度・速度・渦度・固体マスク。可視化は PyVista)。
+  // spacing <= 0 なら cellSize [m] を使い、速度は物理速度 [m/s] で書き出す
+  // (原点はセル中心位置に合わせる)。spacing を明示した場合はその格子間隔で、
+  // 速度換算も spacing / dt に従う。
+  void writeVTI(const std::string& path, double spacing = 0.0);
 
   lbm::MemoryReport memoryReport() const;
   // sparse brick の (総数, 活性数)。brickSize=0 のときは (0,0)
@@ -130,6 +196,12 @@ private:
     std::string flagsName;
     size_t distBytes  = 0; // 1 バッファ分
     size_t flagsBytes = 0;
+    // Collider 用 (setColliders() で有効化されたときだけ確保する)
+    uint32_t baseFlagsIdx = 0; // 静的 flags の写し (再構築の土台)
+    uint32_t wallVelIdx   = 0; // セルごとの壁速度 (格子単位 vec3×内部セル数)
+    std::string baseFlagsName;
+    std::string wallVelName;
+    size_t wallVelBytes = 0;
   };
   struct PipelineSet {
     ComputePipeline step;
@@ -138,6 +210,9 @@ private:
     ComputePipeline init;
     ComputePipeline halo;
     ComputePipeline reduce;
+    ComputePipeline collider;   // LBM_COLLIDERS variant のみ
+    ComputePipeline emit[5];    // EmitterShape ごと (遅延生成)
+    bool emitLoaded[5] = {};
   };
 
   std::map<std::string, PipelineSet> pipelineCache_; // define 集合 → variant
@@ -167,9 +242,28 @@ private:
   int totalBricks_ = 0;
   std::vector<std::array<int, 3>> activeBricks_;
 
+  // Emitter / Collider
+  std::vector<std::shared_ptr<Emitter>> emitters_;
+  std::vector<int> emitterStepsDone_;
+  std::vector<ColliderPrimitive> pendingColliders_;
+  bool collidersEnabled_ = false; // 一度でも setColliders() された (空でも flags 復元のため pass を回す)
+  bool collidersDirty_   = false; // pendingColliders_ のアップロード待ち
+  bool hasColliderBuffers_ = false;
+  uint32_t colliderIdx_    = 0;
+  size_t colliderBytes_    = 0;
+  uint32_t nextMeshSDFId_  = 0;
+  size_t meshSDFBytes_     = 0;
+
   PipelineSet& pipelines();
   ShaderDefines baseDefines() const;
   void createPipelines();
+  void validateUnits() const;
+  void validateEmitter(const Emitter& e) const;
+  void ensureColliderBuffers(); // init 後でも呼べる (baseFlags は現 flags の写し)
+  void checkBufferBudget(size_t extraBuffers) const;
+  ComputePipeline& emitPipeline(EmitterShape shape);
+  void recordColliders(VkCommandBuffer cmd, uint32_t parity);
+  void recordEmitters(VkCommandBuffer cmd, uint32_t parity);
   LBMSimPC buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const;
   void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc, uint32_t count);
   void dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc,

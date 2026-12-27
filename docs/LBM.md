@@ -12,11 +12,11 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 | 部品 | 場所 | 役割 |
 |---|---|---|
 | 格子表・設定 enum | `src/core/LBMLattice.{h,cpp}` | 速度ベクトル・重み・cs^2・制約メタデータ。物理演算は持たない |
-| push constants | `src/core/LBMSimPC.h` | 244 bytes (共通範囲 `sizeof(SimPC)`=252 以内) |
+| push constants | `src/core/LBMSimPC.h` | 252 bytes (共通範囲 `sizeof(SimPC)`=252) |
 | GPU エンジン | `src/engine/LBMEngine.{h,cpp}` | `EngineBase` 直系。設定は Pyro 流に `config` へ直接書く |
 | VTK/CSV 出力 | `src/engine/LBMOutput.{h,cpp}` | `.vti` (appended binary) + 統計 CSV |
-| シェーダー | `shaders/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction |
-| examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
+| シェーダー | `shaders/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 |
+| examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
 | テスト | `tests/test_lbm.cpp` (`vulkan_tests` 内、doctest) | 解析解・文献値・自己一致 |
 | ベンチ/検証 | `benchmarks/lbm_bench.cpp` / `lbm_validate.cpp` | Vulkan MLUPS CSV / 検証レポート Markdown |
 | 可視化 | `tools/lbm_view.py` | PyVista で `.vti` を描画 |
@@ -85,6 +85,68 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
 - 固体力: 運動量交換による drag/lift をセルごとにスクラッチへ書き、
   GPU reduction (`lbm_reduce.comp`) で partial まで集計する
   (最終合計のみホスト。固体マスクへの反射のみで、壁面力は含まない)。
+
+## 単位 (m / s)・Emitter・Collider
+
+内部計算は格子単位 (dx = dt = 1) のままで、`LBMEngine::cellSize` [m]・
+`dt` [s]・`origin` [m] (ドメイン最小角、右手系 Z-up) を与えると、Emitter /
+Collider は他のエンジンと同じく m と s で指定できる。セル (x,y,z) の中心は
+`origin + (x+0.5, y+0.5, z+0.5) * cellSize`。変換はエンジン内 (ホストの
+push constants 構築と GPU pass) で行う:
+
+- 速度: `u_lattice = u_phys [m/s] * dt / cellSize`
+  (`latticeVelocity()` / `physicalVelocity()`)
+- 粘性: `nu_lattice = nu_phys [m^2/s] * dt / cellSize^2`
+  (`setViscosityPhysical()` で tau へ換算、`viscosityPhysical()` で逆換算)
+- `config` 側の量 (tau、面速度、bodyForce、solidVelocity、初期速度) は
+  従来どおり格子単位。`writeVTI()` は速度を物理速度 [m/s]、格子間隔を
+  cellSize [m] で書き出す (spacing 明示時はその値 / dt で換算)。
+
+### Emitter (PyroEngine と同じ書き方)
+
+`addEmitter()` / `clearEmitters()`。全形状 (AABB / SPHERE / ELLIPSE /
+RING / ELLIPSOID) に対応し、形状内の流体セルの速度を
+`inflowVelocity + radialSpeed` (放射方向、Ring は水平外向き) へ
+`velRate` [1/s] で寄せる (`u' = mix(u, target, 1 - exp(-velRate*w*dt))`、
+w は Pyro と同じ正規化距離フォールオフ)。人口は非平衡部を保って平衡部だけ
+差し替えるため密度は変わらない。`center_vel` [m/s] で中心が移動し
+(注入は移動前の中心、Pyro と同じ)、`step_count` の意味も Pyro と同じ
+(-1: 最初の 1 ステップのみ、0: 無限、>0: 指定回数。1 LBM ステップ = 1 回)。
+dispatch は形状 AABB と担当領域の交差箱だけ (`lbm_emit.comp`、
+形状は `LBM_EMIT_SHAPE` define 切替)。
+
+`densityRate` / `temperature` / `fuelRate` / `expansion` は LBM (等温単相、
+スカラー場・発散源なし) では未対応で、指定されると理由付きエラーになる。
+`noise` / `breakup` / `setValue` も同様に未対応 (形状は解析的)。
+
+### Collider (ParticleGridEngine と同じ書き方)
+
+`setColliders(const ColliderSet&)`。平面・球・箱・円柱・カプセル・
+メッシュ SDF の移動・回転に対応する (最大 64 個)。位置・姿勢は
+`setColliders()` で与え、エンジンは自動積分しない (動かす場合はステップ
+ごとに呼び直す。`step(cmd, nSteps)` の記録中は同じ姿勢)。
+線速度・角速度は壁速度 `v + omega x r` として bounce-back 補正に効く
+(平面・球・カプセルは角速度フィールドを持たないため線速度のみ。
+反発・摩擦係数は no-slip bounce-back では使わない)。
+
+毎ステップ `lbm_collider.comp` が、静的 flags (固体マスク・非活性・ghost)
+を土台に SDF で固体フラグ (内部セル印 0x80 を含む) を GPU で作り直し、
+セルごとの壁速度 (格子単位) を書き、固体から流体に戻ったセルは直前の
+壁速度の平衡分布 (rho=1) で埋め直す。CPU は毎ステップ flags を作らない
+(プリミティブ配列のアップロードのみ)。`lbm_step.comp` は
+`LBM_COLLIDERS` define 有効時のみセルごとの壁速度を読む。AA / AB・
+FP32 / FP16 (native / packed)・sparse・domain decomposition の全組み合わせ
+で動く (sparse の brick リストは静的マスク基準のまま。Collider は固体を
+増やすだけなので活性 brick の判定は変わらない)。空の `ColliderSet` /
+`clearColliders()` で静的 flags へ戻る。メッシュ SDF は
+`uploadColliderMeshSDF()` (init 後) でアップロードして index を
+`ColliderSet::addMeshSDF()` へ渡す。
+
+追加メモリは Collider 有効時のみタイルごとに baseFlags (flags と同量) +
+壁速度 12 B/内部セル + プリミティブ配列で、`memoryReport()` の auxiliary
+に別掲する。Emitter / Collider を使わない場合は pass 自体が無く、
+step カーネルも define 無しでコンパイルされるため結果・速度は変わらない。
+
 
 ## メモリ量 (bytes/cell)
 
@@ -198,6 +260,34 @@ engine.step(cmd, 1000);                           // submit は呼び出し側
 engine.writeVTI("out.vti");                       // density/velocity/vorticity/speed/solid_mask
 ```
 
+物理単位 + Emitter / Collider (他のエンジンと同じ書き方):
+
+```cpp
+engine.cellSize = 0.05f;                          // [m]
+engine.dt       = 0.005f;                         // [s]
+engine.origin   = {0.0f, 0.0f, 0.0f};             // ドメイン最小角 [m]
+engine.setViscosityPhysical(0.05);                // nu [m^2/s] から tau を決める
+auto emitter = std::make_shared<SphereEmitter>(); // 流入
+emitter->center = {0.7f, 1.2f, 1.2f};             // [m]
+emitter->radius = 0.8f;
+emitter->inflowVelocity = {0.5f, 0.0f, 0.0f};     // [m/s]
+emitter->velRate = 20.0f;                         // [1/s]
+emitter->step_count = 0;                          // 無限
+engine.addEmitter(emitter);
+engine.init(/* ... */);
+for (int step = 0; step < steps; ++step) {
+  ColliderSet cols;                               // 移動・回転する物体
+  cols.addSphere(centerAt(step), 0.4f, 0.3f, 0.0f, velocityAt(step));
+  cols.addBox(boxCenter, {0.5f, 0.15f, 0.7f}, 0.3f, 0.0f, {0, 0, 0},
+              glm::angleAxis(omega * step * engine.dt, glm::vec3(0, 0, 1)),
+              {0, 0, omega});                     // yaw 回転 + 角速度
+  engine.setColliders(cols);
+  VkCommandBuffer cmd = /* begin */;
+  engine.step(cmd, 1);
+  /* submit */
+}
+```
+
 examples (格子は `--lattice` で切替):
 
 ```sh
@@ -205,6 +295,7 @@ examples (格子は `--lattice` で切替):
 ./build/lbm_cavity2d --lattice d2q13 --collision regularized --storage fp16
 ./build/lbm_cylinder2d --steps 20000 --out cylinder2d
 ./build/lbm_cavity3d --n 64 --lattice d3q15 --storage fp16 --out cavity3d
+./build/lbm_moving_body --steps 2000 --out moving_body  # 移動球 + 回転箱 + Emitter (m/s 指定)
 uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
 ```
 
@@ -214,8 +305,11 @@ uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
   質量保存・Taylor-Green スモーク、Poiseuille/Couette 解析解、Taylor-Green
   減衰 2D/3D、cavity vs Ghia et al. 1982、AA vs AB、sparse vs dense、
   domain decomposition vs 単一、FP16 (native/packed) vs FP32、Zou-He +
-  固体力、高 Re 安定性 (LES 有無)、不正組み合わせの棄却、bytes/cell。
-- `lbm_validate --out docs/lbm_validation.md`: 検証数値レポート生成。
+  固体力、高 Re 安定性 (LES 有無)、不正組み合わせの棄却、bytes/cell、
+  移動する球 Collider (AA/AB・FP16/FP32・sparse・decomposition)、
+  回転する箱 Collider、Collider プリミティブ全種 + メッシュ SDF、
+  Emitter 流入 (全形状・center_vel・step_count・放射速度)、単位変換。
+- `lbm_validate --out lbm_validation.md`: 検証数値レポート生成。
 - `lbm_bench --out lbm_benchmark.csv [--quick]`: 代表格子
   (D2Q9/D3Q15/D3Q19/D3Q27) × AA/AB × FP32/FP16 の Vulkan MLUPS 計測
   (中央値) と全格子 bytes/cell 表。lavapipe の数値は実 GPU 性能ではない。
@@ -229,3 +323,7 @@ uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
   (Bouzidi 等)、immersed boundary、checkpoint 保存/再開は未実装。
 - 多速度格子の Zou-He、多速度格子の壁位置精度、D3Q33 重みの文献標準化は未対応。
 - 統合調査レポート (高速化・大規模化手法のサーベイ) は素材ノート段階で未統合。
+- Emitter のスカラー注入 (density/temperature/fuel/expansion) と
+  noise/breakup/setValue、Collider の反発・摩擦・自動積分 (位置・姿勢の
+  時間発展) は未対応。Collider の壁はセル中心 SDF 判定の階段近似で、
+  曲面補間 bounce-back ではない。

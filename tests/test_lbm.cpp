@@ -2,6 +2,8 @@
 // 物理演算は全て LBMEngine の Vulkan compute で実行し、解析解・文献値・
 // 自己一致 (AA vs AB、分解 vs 単一、sparse vs dense、FP16 vs FP32) で検証する。
 // CPU solver との一致テストは持たない (CPU solver 自体が無い)。
+#include "core/Collider.h"
+#include "core/Emitter.h"
 #include "core/LBMLattice.h"
 #include "engine/LBMEngine.h"
 #include "helpers/HeadlessCtx.h"
@@ -14,6 +16,7 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+#include <glm/gtc/quaternion.hpp>
 
 static const std::string SHADERS = SHADER_DIR;
 static constexpr double PI = 3.14159265358979323846;
@@ -530,4 +533,297 @@ TEST_CASE("LBM high-Re stability with LES") {
   const lbm::Stats withoutLes = runCavity(false);
   // LES 無しでは発散するか、少なくとも物理的でない速度に達する
   CHECK((!withoutLes.finite || withoutLes.maxSpeed > 0.5));
+}
+
+
+TEST_CASE("LBM units, emitter/collider validation errors") {
+  LBMEngine engine;
+  engine.cellSize = 0.1f;
+  engine.dt       = 0.02f;
+  engine.origin   = {1.0f, 2.0f, 3.0f};
+  // u_lattice = u_phys * dt / cellSize = 0.5 * 0.2
+  CHECK(engine.latticeVelocity({0.5f, 0.0f, 0.0f}).x == doctest::Approx(0.1f));
+  CHECK(engine.physicalVelocity({0.1f, 0.0f, 0.0f}).x == doctest::Approx(0.5f));
+  const glm::vec3 c = engine.cellCenterWorld({0, 0, 0});
+  CHECK(c.x == doctest::Approx(1.05f));
+  CHECK(c.z == doctest::Approx(3.05f));
+  engine.config.lattice = lbm::Lattice::D3Q19;
+  engine.setViscosityPhysical(1.0e-3); // nu_lat = 1e-3*0.02/0.01 = 0.002
+  CHECK(engine.viscosity() == doctest::Approx(0.002));
+  CHECK(engine.viscosityPhysical() == doctest::Approx(1.0e-3));
+
+  auto sphere = std::make_shared<SphereEmitter>();
+  sphere->center = {0.0f, 0.0f, 0.0f};
+  sphere->radius = 0.5f;
+  sphere->inflowVelocity = {0.2f, 0.0f, 0.0f};
+  sphere->velRate = 10.0f;
+  engine.addEmitter(sphere);
+  engine.clearEmitters();
+
+  auto bad = std::make_shared<SphereEmitter>(*sphere);
+  bad->densityRate = 1.0f;
+  CHECK_THROWS(engine.addEmitter(bad));
+  bad = std::make_shared<SphereEmitter>(*sphere);
+  bad->temperature = 100.0f;
+  CHECK_THROWS(engine.addEmitter(bad));
+  bad = std::make_shared<SphereEmitter>(*sphere);
+  bad->fuelRate = 1.0f;
+  CHECK_THROWS(engine.addEmitter(bad));
+  bad = std::make_shared<SphereEmitter>(*sphere);
+  bad->expansion = 1.0f;
+  CHECK_THROWS(engine.addEmitter(bad));
+
+  ColliderSet many;
+  for(int i = 0; i < 65; ++i) many.addSphere({0, 0, 0}, 0.1f);
+  CHECK_THROWS(engine.setColliders(many));
+
+  LBMEngine badUnits;
+  badUnits.cellSize = 0.0f;
+  CHECK_THROWS(badUnits.addEmitter(sphere));
+}
+
+TEST_CASE("LBM moving sphere collider (AA/AB, FP16/FP32, sparse, decomposition)") {
+  Harness h;
+  struct Combo {
+    lbm::Streaming streaming;
+    lbm::Storage storage;
+    bool fp16Native;
+    int brick;
+    std::array<int, 3> tiles;
+  };
+  const Combo combos[] = {
+      {lbm::Streaming::AA, lbm::Storage::FP32, true, 0, {1, 1, 1}},
+      {lbm::Streaming::AB, lbm::Storage::FP16, false, 0, {2, 1, 1}}, // packed + 分解
+      {lbm::Streaming::AA, lbm::Storage::FP16, true, 6, {1, 1, 1}},  // native + sparse
+  };
+  for(const Combo& combo : combos) {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 36, 24, 24);
+    cfg.streaming = combo.streaming;
+    cfg.storage   = combo.storage;
+    cfg.brickSize = combo.brick;
+    cfg.tiles     = combo.tiles;
+    LBMEngine engine;
+    engine.config   = cfg;
+    engine.cellSize = 0.1f; // ドメイン 3.6 x 2.4 x 2.4 m
+    engine.dt       = 0.1f;  // 速度換算係数 dt/cellSize = 1
+    engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
+    h.initEngine(engine, combo.fp16Native);
+    // 球 (半径 0.5 m) が +x へ 0.02 m/s で移動。100 step で 0.2 m = 2 セル
+    const glm::vec3 start{1.25f, 1.25f, 1.25f};
+    const glm::vec3 vel{0.02f, 0.0f, 0.0f};
+    for(int chunk = 0; chunk < 10; ++chunk) {
+      ColliderSet cols;
+      cols.addSphere(start + vel * (engine.dt * 10.0f * chunk), 0.5f, 0.3f, 0.0f, vel);
+      engine.setColliders(cols);
+      h.run(engine, 10);
+    }
+    std::vector<float> rho, vel3;
+    engine.computeMacroscopicAndReadback(rho, vel3);
+    auto idx = [](int x, int y, int z) { return x + 36 * (y + 24 * z); };
+    const lbm::Stats s = engine.computeStats();
+    CHECK(s.finite);
+    CHECK(s.maxSpeed < 0.3);
+    // 球中心 (x=14 セル付近) は固体: 速度 0
+    CHECK(std::abs(vel3[idx(14, 12, 12) * 3 + 0]) < 1e-6);
+    CHECK(rho[idx(14, 12, 12)] == 0.0f);
+    // 最初は球内 (中心 x=12 セル、半径 5 セル) で移動後に流体へ戻ったセル:
+    // 平衡分布で埋め直されているので密度は 1 付近
+    CHECK(rho[idx(8, 12, 12)] > 0.8f);
+    CHECK(rho[idx(8, 12, 12)] < 1.2f);
+    // 上流の流体は流れ続けている
+    CHECK(vel3[idx(2, 12, 12) * 3 + 0] > 0.01f);
+    // Collider を外すと静的 flags へ戻り、球内だった場所にも流れが入る
+    engine.clearColliders();
+    h.run(engine, 30);
+    engine.computeMacroscopicAndReadback(rho, vel3);
+    CHECK(rho[idx(14, 12, 12)] > 0.8f);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  }
+}
+
+TEST_CASE("LBM collider primitive types and mesh SDF") {
+  Harness h;
+  lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 24, 24);
+  LBMEngine engine;
+  engine.config   = cfg;
+  engine.cellSize = 0.1f;
+  engine.dt       = 0.1f;
+  engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
+  h.initEngine(engine);
+  // メッシュ SDF: 一辺 0.8 m の箱をローカル SDF に焼く (ホストで解析的に作る)
+  LocalMeshSDF grid;
+  grid.res      = 16;
+  grid.cellSize = 0.1f;
+  grid.localMin = {-0.8f, -0.8f, -0.8f};
+  grid.data.resize(16 * 16 * 16);
+  for(int z = 0; z < 16; ++z)
+    for(int y = 0; y < 16; ++y)
+      for(int x = 0; x < 16; ++x) {
+        const glm::vec3 p = grid.localMin + glm::vec3(x, y, z) * grid.cellSize;
+        const glm::vec3 d = glm::abs(p) - glm::vec3(0.4f);
+        grid.data[x + 16 * (y + 16 * z)] =
+            glm::length(glm::max(d, glm::vec3(0.0f))) +
+            std::min(std::max(d.x, std::max(d.y, d.z)), 0.0f);
+      }
+  const uint32_t sdfIdx = engine.uploadColliderMeshSDF(grid);
+  ColliderSet cols;
+  cols.addPlane({0.5f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});        // x < 0.5 m が固体
+  cols.addCylinder({1.6f, 0.6f, 1.2f}, 0.3f, 0.5f);               // 鉛直円柱
+  cols.addCapsule({2.6f, 1.8f, 0.4f}, {0.0f, 0.0f, 1.6f}, 0.25f); // 鉛直カプセル
+  cols.addMeshSDF(sdfIdx, grid, {1.6f, 1.8f, 1.2f}, glm::quat(1, 0, 0, 0));
+  engine.setColliders(cols);
+  h.run(engine, 50);
+  std::vector<float> rho, vel;
+  engine.computeMacroscopicAndReadback(rho, vel);
+  auto idx = [](int x, int y, int z) { return x + 32 * (y + 24 * z); };
+  CHECK(engine.computeStats().finite);
+  CHECK(rho[idx(2, 12, 12)] == 0.0f);   // 平面の内側
+  CHECK(rho[idx(16, 6, 12)] == 0.0f);   // 円柱中心
+  CHECK(rho[idx(26, 18, 12)] == 0.0f);  // カプセル中心
+  CHECK(rho[idx(16, 18, 12)] == 0.0f);  // メッシュ箱中心
+  CHECK(rho[idx(16, 12, 12)] > 0.8f);   // 流体
+  engine.cleanup();
+}
+
+TEST_CASE("LBM rotating box collider drags fluid") {
+  Harness h;
+  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 48, 1);
+  LBMEngine engine;
+  engine.config   = cfg;
+  engine.cellSize = 0.1f;  // 4.8 x 4.8 m
+  engine.dt       = 0.02f; // 速度換算係数 0.2
+  engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+  h.initEngine(engine);
+  const glm::vec3 center{2.4f, 2.4f, 0.05f};
+  const float omega = 1.0f; // rad/s (z 軸まわり yaw)
+  for(int chunk = 0; chunk < 20; ++chunk) {
+    const float t     = engine.dt * 10.0f * chunk;
+    const glm::quat q = glm::angleAxis(omega * t, glm::vec3(0, 0, 1));
+    ColliderSet cols;
+    cols.addBox(center, {0.8f, 0.25f, 0.5f}, 0.3f, 0.0f, {0, 0, 0}, q, {0, 0, omega});
+    engine.setColliders(cols);
+    h.run(engine, 10);
+  }
+  std::vector<float> rho, vel;
+  engine.computeMacroscopicAndReadback(rho, vel);
+  const lbm::Stats s = engine.computeStats();
+  CHECK(s.finite);
+  CHECK(s.maxSpeed < 0.5);
+  CHECK(rho[24 + 48 * 24] == 0.0f); // 箱中心は固体
+  // 角運動量 (中心まわり) が回転方向 (+) に生じている
+  double angMom = 0.0;
+  for(int y = 0; y < 48; ++y)
+    for(int x = 0; x < 48; ++x) {
+      const size_t i = x + 48 * y;
+      const double rx = (x + 0.5) * 0.1 - 2.4, ry = (y + 0.5) * 0.1 - 2.4;
+      angMom += rho[i] * (rx * vel[i * 3 + 1] - ry * vel[i * 3 + 0]);
+    }
+  CHECK(angMom > 0.01);
+  engine.cleanup();
+}
+
+TEST_CASE("LBM emitter inflow (all shapes, center_vel, step_count, radial)") {
+  Harness h;
+  // 全形状スモーク (3D): 目標速度 0.2 m/s、換算係数 0.5 で格子速度 0.1
+  for(int shape = 0; shape < 5; ++shape) {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 24, 24, 24);
+    LBMEngine engine;
+    engine.config   = cfg;
+    engine.cellSize = 0.1f;
+    engine.dt       = 0.05f;
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    std::shared_ptr<Emitter> e;
+    switch(static_cast<EmitterShape>(shape)) {
+      case EmitterShape::AABB: {
+        auto a = std::make_shared<AABBEmitter>();
+        a->size = {1.0f, 1.0f, 1.0f};
+        e = a;
+        break;
+      }
+      case EmitterShape::SPHERE: {
+        auto a = std::make_shared<SphereEmitter>();
+        a->radius = 0.5f;
+        e = a;
+        break;
+      }
+      case EmitterShape::ELLIPSE: {
+        auto a = std::make_shared<EllipseEmitter>();
+        a->semiA = 0.6f; a->semiB = 0.4f; a->halfHeightZ = 0.3f;
+        e = a;
+        break;
+      }
+      case EmitterShape::RING: {
+        auto a = std::make_shared<RingEmitter>();
+        a->radius = 0.6f; a->tubeRadius = 0.25f; a->halfHeight = 0.25f;
+        e = a;
+        break;
+      }
+      case EmitterShape::ELLIPSOID: {
+        auto a = std::make_shared<EllipsoidEmitter>();
+        a->radii = {0.6f, 0.4f, 0.3f};
+        e = a;
+        break;
+      }
+    }
+    e->center         = {1.2f, 1.2f, 1.2f};
+    e->inflowVelocity = {0.2f, 0.0f, 0.0f};
+    e->velRate        = 100.0f;
+    e->step_count     = 0;
+    engine.addEmitter(e);
+    h.initEngine(engine);
+    h.run(engine, 5);
+    const lbm::Stats s = engine.computeStats();
+    CAPTURE(shape);
+    CHECK(s.finite);
+    CHECK(s.maxSpeed > 0.03);
+    engine.cleanup();
+  }
+
+  // center_vel / step_count / 放射速度 (2D)
+  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 32, 1);
+  LBMEngine engine;
+  engine.config   = cfg;
+  engine.cellSize = 0.1f;
+  engine.dt       = 0.05f;
+  engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+  auto e = std::make_shared<SphereEmitter>();
+  e->center         = {1.0f, 1.6f, 0.05f};
+  e->radius         = 0.4f;
+  e->inflowVelocity = {0.2f, 0.0f, 0.0f};
+  e->velRate        = 200.0f;
+  e->center_vel     = {0.5f, 0.0f, 0.0f};
+  e->step_count     = 3;
+  engine.addEmitter(e);
+  h.initEngine(engine);
+  h.run(engine, 3);
+  // 中心は 3 step 分移動している (注入は移動前の中心、Pyro と同じ)
+  CHECK(e->center.x == doctest::Approx(1.0f + 3 * 0.5f * 0.05f));
+  std::vector<float> rho, vel;
+  engine.computeMacroscopicAndReadback(rho, vel);
+  // 初期中心セル (10,16) の速度が目標格子速度 0.1 へ寄っている
+  CHECK(vel[(10 + 48 * 16) * 3 + 0] > 0.05f);
+  h.run(engine, 50); // step_count 超過後は注入しない
+  CHECK(engine.computeStats().finite);
+  engine.cleanup();
+
+  // 放射速度のみ: 中心の左右で外向き速度になる
+  LBMEngine engine2;
+  engine2.config   = cfg;
+  engine2.cellSize = 0.1f;
+  engine2.dt       = 0.05f;
+  engine2.initializeUniform(1.0, {0.0, 0.0, 0.0});
+  auto r = std::make_shared<SphereEmitter>();
+  r->center      = {2.4f, 1.6f, 0.05f};
+  r->radius      = 0.6f;
+  r->radialSpeed = 0.2f;
+  r->velRate     = 200.0f;
+  r->step_count  = 0;
+  engine2.addEmitter(r);
+  h.initEngine(engine2);
+  h.run(engine2, 3);
+  engine2.computeMacroscopicAndReadback(rho, vel);
+  CHECK(vel[(27 + 48 * 16) * 3 + 0] > 0.02f);  // 中心 +x 側は +x 向き
+  CHECK(vel[(21 + 48 * 16) * 3 + 0] < -0.02f); // 中心 -x 側は -x 向き
+  engine2.cleanup();
 }

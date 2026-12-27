@@ -146,8 +146,9 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   if(cfg.brickSize > 0) buffers += 1;
   if(cfg.computeSolidForce) buffers += 2;
   if(buffers > MAX_BINDLESS_BUFFERS)
-    fail("bindless buffer count would exceed MAX_BINDLESS_BUFFERS (32); "
-         "reduce tiles or disable auxiliary features");
+    fail("bindless buffer count would exceed MAX_BINDLESS_BUFFERS (" +
+         std::to_string(MAX_BINDLESS_BUFFERS) +
+         "); reduce tiles or disable auxiliary features");
 }
 
 ShaderDefines LBMEngine::baseDefines() const {
@@ -182,6 +183,7 @@ void LBMEngine::createPipelines() {
   ShaderDefines stepDefines = base;
   if(config.brickSize > 0) stepDefines.push_back({"LBM_SPARSE", "1"});
   if(config.computeSolidForce) stepDefines.push_back({"LBM_SOLID_FORCE", "1"});
+  if(collidersEnabled_) stepDefines.push_back({"LBM_COLLIDERS", "1"});
 
   std::string key;
   for(const auto& d : stepDefines) key += d.first + "=" + d.second + ";";
@@ -197,6 +199,7 @@ void LBMEngine::createPipelines() {
   load(set.init, "lbm_init.comp", base);
   if(decomposed_) load(set.halo, "lbm_halo.comp", base);
   if(config.computeSolidForce) load(set.reduce, "lbm_reduce.comp", base);
+  if(collidersEnabled_) load(set.collider, "lbm_collider.comp", base);
 }
 
 uint32_t LBMEngine::addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes) {
@@ -211,6 +214,8 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
                      bool fp16NativeSupported) {
   normalizeConfig(config);
   validateConfig(config);
+  validateUnits();
+  for(const auto& e : emitters_) validateEmitter(*e);
   const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
   shaderDir_  = shaderDir;
   fp16Native_ = fp16NativeSupported && config.storage == lbm::Storage::FP16;
@@ -293,6 +298,7 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
     hasForcePartials_ = true;
   }
 
+  if(collidersEnabled_) ensureColliderBuffers();
   createPipelines();
   descriptorSetLayout = attrBuf_.descriptorSetLayout;
   descriptorSet       = attrBuf_.descriptorSet;
@@ -308,6 +314,8 @@ void LBMEngine::cleanup() {
     kv.second.init.cleanup();
     kv.second.halo.cleanup();
     kv.second.reduce.cleanup();
+    kv.second.collider.cleanup();
+    for(int i = 0; i < 5; ++i) kv.second.emit[i].cleanup();
   }
   pipelineCache_.clear();
   variantKey_.clear();
@@ -320,6 +328,13 @@ void LBMEngine::cleanup() {
   forceScratchBytes_ = forcePartialsBytes_ = 0;
   totalBricks_ = 0;
   activeBricks_.clear();
+  hasColliderBuffers_ = false;
+  colliderIdx_        = 0;
+  colliderBytes_      = 0;
+  nextMeshSDFId_      = 0;
+  meshSDFBytes_       = 0;
+  collidersDirty_     = collidersEnabled_;
+  emitterStepsDone_.assign(emitters_.size(), 0);
   descriptorSetLayout = VK_NULL_HANDLE;
   descriptorSet       = VK_NULL_HANDLE;
 }
@@ -512,7 +527,10 @@ void LBMEngine::uploadFlagsAndInitial() {
           if(fast) flags[idx] |= 0x80;
         }
     attrBuf_.upload(tile.flagsName, flags.data(), flags.size(), cmdPool_, queue_);
+    if(hasColliderBuffers_)
+      attrBuf_.upload(tile.baseFlagsName, flags.data(), flags.size(), cmdPool_, queue_);
   }
+  emitterStepsDone_.assign(emitters_.size(), 0);
 
   // sparse brick 活性リスト
   activeBricks_.clear();
@@ -568,6 +586,9 @@ void LBMEngine::uploadFlagsAndInitial() {
       vkCmdFillBuffer(cmd, attrBuf_.getBuffer("lbmForceScratch"), 0, VK_WHOLE_SIZE, 0);
       vkCmdFillBuffer(cmd, attrBuf_.getBuffer("lbmForcePartials"), 0, VK_WHOLE_SIZE, 0);
     }
+    if(hasColliderBuffers_)
+      for(const Tile& tile : tiles_)
+        vkCmdFillBuffer(cmd, attrBuf_.getBuffer(tile.wallVelName), 0, VK_WHOLE_SIZE, 0);
   });
 }
 
@@ -617,6 +638,8 @@ LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint32_t pari
   pc.globalNx  = static_cast<uint32_t>(config.nx);
   pc.globalNy  = static_cast<uint32_t>(config.ny);
   pc.globalNz  = static_cast<uint32_t>(config.nz);
+  pc.wallVelIdx  = tile.wallVelIdx;
+  pc.colliderIdx = colliderIdx_;
   return pc;
 }
 
@@ -723,8 +746,307 @@ void LBMEngine::recordHaloExchange(VkCommandBuffer cmd) {
       }
 }
 
+// ── 単位 ────────────────────────────────────────────────────────────────────
+
+void LBMEngine::validateUnits() const {
+  if(!std::isfinite(cellSize) || cellSize <= 0.0f)
+    throw std::runtime_error("LBMEngine: cellSize must be finite and > 0 [m]");
+  if(!std::isfinite(dt) || dt <= 0.0f)
+    throw std::runtime_error("LBMEngine: dt must be finite and > 0 [s]");
+  if(!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z))
+    throw std::runtime_error("LBMEngine: origin must be finite [m]");
+}
+
+void LBMEngine::setViscosityPhysical(double nuPhys) {
+  validateUnits();
+  if(!isFiniteVal(nuPhys) || nuPhys <= 0.0)
+    throw std::runtime_error("LBMEngine::setViscosityPhysical: nu must be finite and > 0 [m^2/s]");
+  const double nuLattice = nuPhys * dt / (static_cast<double>(cellSize) * cellSize);
+  config.tau = 0.5 + nuLattice / lbm::latticeInfo(config.lattice).cs2;
+}
+
+double LBMEngine::viscosityPhysical() const {
+  validateUnits();
+  return viscosity() * static_cast<double>(cellSize) * cellSize / dt;
+}
+
+// ── Emitter ─────────────────────────────────────────────────────────────────
+
+void LBMEngine::validateEmitter(const Emitter& e) const {
+  auto fail = [](const std::string& msg) {
+    throw std::runtime_error("LBMEngine: " + msg);
+  };
+  if(e.densityRate != 0.0f)
+    fail("emitter densityRate is not supported (LBM is isothermal single-phase; "
+         "density is solved, not injected). Use inflowVelocity/velRate for velocity inflow");
+  if(e.temperature != 0.0f)
+    fail("emitter temperature is not supported (LBM has no temperature field)");
+  if(e.fuelRate != 0.0f)
+    fail("emitter fuelRate is not supported (LBM has no fuel field)");
+  if(e.expansion != 0.0f)
+    fail("emitter expansion is not supported (LBM has no divergence source; "
+         "use inflowVelocity/radialSpeed for outflow)");
+  if(e.noise != 0.0f || e.breakup != 0.0f)
+    fail("emitter noise/breakup is not supported in LBM (shape is analytic)");
+  if(e.setValue)
+    fail("emitter setValue is not supported in LBM (velocity is blended by velRate)");
+  if(!std::isfinite(e.velRate) || e.velRate < 0.0f)
+    fail("emitter velRate must be finite and >= 0 [1/s]");
+  if(!std::isfinite(e.radialSpeed))
+    fail("emitter radialSpeed must be finite [m/s]");
+  const glm::vec3 extent = e.extent();
+  if(!std::isfinite(e.center.x) || !std::isfinite(e.center.y) || !std::isfinite(e.center.z) ||
+     !std::isfinite(e.center_vel.x) || !std::isfinite(e.center_vel.y) ||
+     !std::isfinite(e.center_vel.z) || !std::isfinite(e.inflowVelocity.x) ||
+     !std::isfinite(e.inflowVelocity.y) || !std::isfinite(e.inflowVelocity.z) ||
+     !std::isfinite(extent.x) || !std::isfinite(extent.y) || !std::isfinite(extent.z))
+    fail("emitter center/center_vel/inflowVelocity/extent must be finite");
+  if(extent.x < 0.0f || extent.y < 0.0f || extent.z < 0.0f)
+    fail("emitter extent must be >= 0 [m]");
+}
+
+void LBMEngine::addEmitter(std::shared_ptr<Emitter> emitter) {
+  if(!emitter) throw std::runtime_error("LBMEngine::addEmitter: null emitter");
+  validateUnits();
+  validateEmitter(*emitter);
+  emitters_.push_back(std::move(emitter));
+  emitterStepsDone_.push_back(0);
+}
+
+void LBMEngine::clearEmitters() {
+  emitters_.clear();
+  emitterStepsDone_.clear();
+}
+
+ComputePipeline& LBMEngine::emitPipeline(EmitterShape shape) {
+  PipelineSet& set = pipelines();
+  const int idx    = static_cast<int>(shape);
+  if(!set.emitLoaded[idx]) {
+    ShaderDefines defines = baseDefines();
+    defines.push_back({"LBM_EMIT_SHAPE", std::to_string(idx)});
+    set.emit[idx].init(device_, attrBuf_.descriptorSetLayout,
+                       shaderDir_ + "/lbm_emit.comp.spv", defines);
+    set.emitLoaded[idx] = true;
+  }
+  return set.emit[idx];
+}
+
+void LBMEngine::recordEmitters(VkCommandBuffer cmd, uint32_t parity) {
+  if(emitters_.empty()) return;
+  validateUnits();
+  const float velScale = dt / cellSize;
+  bool dispatched      = false;
+  for(size_t si = 0; si < emitters_.size(); ++si) {
+    Emitter& e = *emitters_[si];
+    int& done  = emitterStepsDone_[si];
+    // PyroEngine と同じ step_count の意味 (-1: 最初の1回、0: 無限、>0: 指定回数)
+    if(e.step_count == -1 ? done != 0 : e.step_count > 0 && done >= e.step_count) continue;
+    validateEmitter(e);
+    ++done;
+    const glm::vec3 center = e.center;
+    e.center += e.center_vel * dt; // Pyro と同じく今ステップは移動前の中心で注入
+    if(e.velRate <= 0.0f) continue;
+
+    const glm::vec3 extent = e.extent();
+    glm::vec3 half = (e.shape() == EmitterShape::RING)
+                         ? glm::vec3(extent.x + extent.y, extent.x + extent.y, extent.z)
+                         : extent;
+    half *= 1.15f; // フォールオフ (dn <= 1.15) の分
+    const int dims[3] = {config.nx, config.ny, config.nz};
+    int boxLo[3], boxHi[3]; // 全体セル座標 [lo, hi)
+    for(int axis = 0; axis < 3; ++axis) {
+      const float lo = (center[axis] - half[axis] - origin[axis]) / cellSize;
+      const float hi = (center[axis] + half[axis] - origin[axis]) / cellSize;
+      boxLo[axis] = std::max(0, static_cast<int>(std::floor(lo)) - 1);
+      boxHi[axis] = std::min(dims[axis], static_cast<int>(std::ceil(hi)) + 1);
+    }
+    for(const Tile& tile : tiles_) {
+      int lo[3], hi[3];
+      bool empty = false;
+      for(int axis = 0; axis < 3; ++axis) {
+        lo[axis] = std::max(boxLo[axis], tile.origin[axis]);
+        hi[axis] = std::min(boxHi[axis], tile.origin[axis] + tile.size[axis]);
+        if(hi[axis] <= lo[axis]) empty = true;
+      }
+      if(empty) continue;
+      const uint32_t boxCells = static_cast<uint32_t>(hi[0] - lo[0]) *
+                                static_cast<uint32_t>(hi[1] - lo[1]) *
+                                static_cast<uint32_t>(hi[2] - lo[2]);
+      LBMSimPC pc = buildPC(tile, boxCells, parity);
+      pc.faceParam[0] = center.x;
+      pc.faceParam[1] = center.y;
+      pc.faceParam[2] = center.z;
+      pc.faceParam[3] = cellSize;
+      pc.faceParam[4] = extent.x;
+      pc.faceParam[5] = extent.y;
+      pc.faceParam[6] = extent.z;
+      pc.faceParam[7] = dt;
+      const glm::vec3 inflowLat = e.inflowVelocity * velScale;
+      pc.faceParam[8]  = inflowLat.x;
+      pc.faceParam[9]  = inflowLat.y;
+      pc.faceParam[10] = inflowLat.z;
+      pc.faceParam[11] = e.radialSpeed * velScale;
+      pc.faceParam[12] = origin.x;
+      pc.faceParam[13] = origin.y;
+      pc.faceParam[14] = origin.z;
+      pc.faceParam[15] = e.velRate;
+      pc.faceParam[16] = static_cast<float>(lo[0] - tile.origin[0]);
+      pc.faceParam[17] = static_cast<float>(lo[1] - tile.origin[1]);
+      pc.faceParam[18] = static_cast<float>(lo[2] - tile.origin[2]);
+      pc.faceParam[20] = static_cast<float>(hi[0] - lo[0]);
+      pc.faceParam[21] = static_cast<float>(hi[1] - lo[1]);
+      pc.faceParam[22] = static_cast<float>(hi[2] - lo[2]);
+      dispatch(cmd, emitPipeline(e.shape()), pc, boxCells);
+      dispatched = true;
+    }
+  }
+  if(dispatched) computeBarrier(cmd);
+}
+
+// ── Collider ────────────────────────────────────────────────────────────────
+
+void LBMEngine::checkBufferBudget(size_t extraBuffers) const {
+  const size_t nTiles = tiles_.empty()
+                            ? static_cast<size_t>(config.tiles[0]) * config.tiles[1] *
+                                  config.tiles[2]
+                            : tiles_.size();
+  const size_t perTile = (config.streaming == lbm::Streaming::AB) ? 3 : 2;
+  size_t buffers       = nTiles * perTile + 2; // + macro / init-field の遅延確保分
+  if(config.brickSize > 0) buffers += 1;
+  if(config.computeSolidForce) buffers += 2;
+  if(collidersEnabled_ || hasColliderBuffers_) buffers += 2 * nTiles + 1;
+  buffers += nextMeshSDFId_;
+  buffers += extraBuffers;
+  if(buffers > MAX_BINDLESS_BUFFERS)
+    throw std::runtime_error(
+        "LBMEngine: bindless buffer count would exceed MAX_BINDLESS_BUFFERS (" +
+        std::to_string(MAX_BINDLESS_BUFFERS) +
+        "); reduce tiles or disable auxiliary features (colliders use 2 buffers "
+        "per tile plus 1 primitive array)");
+}
+
+void LBMEngine::ensureColliderBuffers() {
+  if(hasColliderBuffers_) return;
+  checkBufferBudget(0);
+  const bool copyFromCurrentFlags = initialized_;
+  for(size_t ti = 0; ti < tiles_.size(); ++ti) {
+    Tile& tile          = tiles_[ti];
+    const std::string suffix = "_t" + std::to_string(ti);
+    tile.baseFlagsName  = "lbmBaseFlags" + suffix;
+    size_t actual       = 0;
+    tile.baseFlagsIdx   = addAuxBuffer(tile.baseFlagsName, tile.flagsBytes, actual);
+    tile.wallVelName    = "lbmWallVel" + suffix;
+    tile.wallVelIdx     = addAuxBuffer(tile.wallVelName, tile.internalCells * 12,
+                                       tile.wallVelBytes);
+  }
+  colliderIdx_ = addAuxBuffer("lbmColliders", 64 * sizeof(ColliderPrimitive),
+                              colliderBytes_);
+  hasColliderBuffers_ = true;
+  if(copyFromCurrentFlags) {
+    // init 後に初めて有効化された場合: 現在の flags は静的分だけなので、
+    // そのまま baseFlags の土台にできる (GPU コピー)。
+    runSync([&](VkCommandBuffer cmd) {
+      for(const Tile& tile : tiles_) {
+        VkBufferCopy region{0, 0, tile.flagsBytes};
+        vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(tile.flagsName),
+                        attrBuf_.getBuffer(tile.baseFlagsName), 1, &region);
+        vkCmdFillBuffer(cmd, attrBuf_.getBuffer(tile.wallVelName), 0, VK_WHOLE_SIZE, 0);
+      }
+    });
+  }
+}
+
+void LBMEngine::setColliders(const ColliderSet& cols) {
+  validateUnits();
+  if(cols.count() > 64)
+    throw std::runtime_error("LBMEngine::setColliders: at most 64 colliders are "
+                             "supported (got " +
+                             std::to_string(cols.count()) + ")");
+  for(const ColliderPrimitive& c : cols.data()) {
+    if(c.type > static_cast<uint32_t>(ColliderType::CYLINDER))
+      throw std::runtime_error("LBMEngine::setColliders: unknown collider type " +
+                               std::to_string(c.type));
+    const float fields[] = {c.px, c.py, c.pz, c.nx, c.ny, c.nz, c.radius,
+                            c.vx, c.vy, c.vz, c.restitution, c.friction,
+                            c.qx, c.qy, c.qz, c.qw, c.wx, c.wy, c.wz};
+    for(float v : fields)
+      if(!std::isfinite(v))
+        throw std::runtime_error("LBMEngine::setColliders: collider fields must be finite");
+    const auto type = static_cast<ColliderType>(c.type);
+    if((type == ColliderType::SPHERE || type == ColliderType::CAPSULE ||
+        type == ColliderType::CYLINDER) &&
+       c.radius < 0.0f)
+      throw std::runtime_error("LBMEngine::setColliders: collider radius must be >= 0 [m]");
+    if(type == ColliderType::BOX && (c.nx <= 0.0f || c.ny <= 0.0f || c.nz <= 0.0f))
+      throw std::runtime_error("LBMEngine::setColliders: box half extents must be > 0 [m]");
+    if(type == ColliderType::CYLINDER && c.nz < 0.0f)
+      throw std::runtime_error("LBMEngine::setColliders: cylinder half height must be >= 0 [m]");
+    if(type == ColliderType::PLANE && c.nx * c.nx + c.ny * c.ny + c.nz * c.nz <= 0.0f)
+      throw std::runtime_error("LBMEngine::setColliders: plane normal must be nonzero");
+    if(type == ColliderType::MESH_SDF && c.radius <= 0.0f)
+      throw std::runtime_error("LBMEngine::setColliders: mesh SDF cellSize must be > 0 [m] "
+                               "(upload the SDF with uploadColliderMeshSDF first)");
+  }
+  if(cols.empty() && !collidersEnabled_) {
+    pendingColliders_.clear();
+    return;
+  }
+  const bool firstEnable = !collidersEnabled_;
+  collidersEnabled_      = true;
+  pendingColliders_      = cols.data();
+  collidersDirty_        = true;
+  if(initialized_) {
+    ensureColliderBuffers();
+    if(firstEnable) createPipelines(); // LBM_COLLIDERS variant へ切り替える
+  } else {
+    checkBufferBudget(0);
+  }
+}
+
+void LBMEngine::clearColliders() { setColliders(ColliderSet{}); }
+
+uint32_t LBMEngine::uploadColliderMeshSDF(const LocalMeshSDF& grid) {
+  if(!initialized_)
+    throw std::runtime_error("LBMEngine::uploadColliderMeshSDF: call after init()");
+  if(grid.res == 0 || grid.data.size() != static_cast<size_t>(grid.res) * grid.res * grid.res)
+    throw std::runtime_error("LBMEngine::uploadColliderMeshSDF: data size must equal res^3");
+  if(!std::isfinite(grid.cellSize) || grid.cellSize <= 0.0f)
+    throw std::runtime_error("LBMEngine::uploadColliderMeshSDF: cellSize must be > 0 [m]");
+  checkBufferBudget(1);
+  const std::string name = "lbmMeshSDF_" + std::to_string(nextMeshSDFId_++);
+  size_t actual          = 0;
+  const uint32_t idx     = addAuxBuffer(name, grid.data.size() * sizeof(float), actual);
+  meshSDFBytes_ += actual;
+  attrBuf_.upload(name, grid.data.data(), grid.data.size() * sizeof(float), cmdPool_, queue_);
+  return idx;
+}
+
+void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
+  validateUnits();
+  const uint32_t cellsPerWord = fp16Native_ ? 2u : 4u;
+  for(const Tile& tile : tiles_) {
+    const uint32_t words =
+        static_cast<uint32_t>((tile.internalCells + cellsPerWord - 1) / cellsPerWord);
+    LBMSimPC pc   = buildPC(tile, words, parity);
+    pc.macroIdx   = tile.baseFlagsIdx;
+    pc.brickSize  = static_cast<uint32_t>(pendingColliders_.size()); // コライダー数
+    pc.faceParam[0] = origin.x;
+    pc.faceParam[1] = origin.y;
+    pc.faceParam[2] = origin.z;
+    pc.faceParam[3] = cellSize;
+    pc.faceParam[4] = dt / cellSize;
+    dispatch(cmd, pipelines().collider, pc, words);
+  }
+  computeBarrier(cmd);
+}
+
 void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
   if(!initialized_) throw std::runtime_error("LBMEngine::step: not initialized");
+  if(collidersEnabled_ && collidersDirty_ && !pendingColliders_.empty()) {
+    recordUpload(cmd, "lbmColliders", pendingColliders_.data(),
+                 sizeof(ColliderPrimitive) * pendingColliders_.size());
+    collidersDirty_ = false;
+  }
   const bool aa = (config.streaming == lbm::Streaming::AA);
   const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
   for(int s = 0; s < nSteps; ++s) {
@@ -739,6 +1061,8 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
                            nullptr);
     }
     const uint32_t parity = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
+    if(collidersEnabled_) recordColliders(cmd, parity);
+    recordEmitters(cmd, parity);
     for(const Tile& tile : tiles_) {
       uint32_t count;
       if(config.brickSize > 0) {
@@ -940,6 +1264,7 @@ lbm::Stats LBMEngine::computeStats() {
   size_t fluidCells = 0;
   for(size_t i = 0; i < cells(); ++i) {
     if(solidMask_[i] || inactiveMask_[i]) continue;
+    if(collidersEnabled_ && rho[i] == 0.0f) continue; // Collider 固体セル
     ++fluidCells;
     const double r  = rho[i];
     const double ux = vel[i * 3 + 0], uy = vel[i * 3 + 1], uz = vel[i * 3 + 2];
@@ -973,12 +1298,17 @@ std::array<double, 3> LBMEngine::solidForce() {
 }
 
 void LBMEngine::writeVTI(const std::string& path, double spacing) {
+  validateUnits();
   lbm::VtiField field;
   field.nx      = config.nx;
   field.ny      = config.ny;
   field.nz      = config.nz;
-  field.spacing = spacing;
+  field.spacing = spacing > 0.0 ? spacing : cellSize;
+  field.origin  = {origin.x + 0.5 * field.spacing, origin.y + 0.5 * field.spacing,
+                   origin.z + 0.5 * field.spacing};
   computeMacroscopicAndReadback(field.density, field.velocity);
+  const double velScale = field.spacing / dt; // 格子速度 → [m/s]
+  for(float& v : field.velocity) v = static_cast<float>(v * velScale);
   field.solidMask = solidMask_;
   lbm::writeVTI(path, field);
 }
@@ -998,7 +1328,10 @@ lbm::MemoryReport LBMEngine::memoryReport() const {
     r.flagBytes += tile.flagsBytes;
   }
   r.auxiliaryBytes = macroBytes_ + initFieldBytes_ + brickListBytes_ +
-                     forceScratchBytes_ + forcePartialsBytes_;
+                     forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
+                     meshSDFBytes_;
+  if(hasColliderBuffers_)
+    for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;
   r.bytesPerCell = lbm::theoreticalBytesPerCell(config.lattice, config.streaming,
                                                 config.storage);

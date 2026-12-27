@@ -77,8 +77,15 @@ void main() {
 #endif
         } else {
             // 壁速度: ドメイン外 (非周期面) ならその面の速度 (角では x→y→z 優先)、
-            // それ以外 (固体・非活性) は一様な固体速度。
+            // それ以外 (固体・非活性) は一様な固体速度。Collider 有効時は
+            // ドメイン内の固体セルについて lbm_collider.comp が書いた
+            // セルごとの壁速度 v + omega x r (格子単位) を使う。
             vec3 uw = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+#ifdef LBM_COLLIDERS
+            if (tf == LBM_SOLID && all(greaterThanEqual(targetRaw, ivec3(0))) &&
+                all(lessThan(targetRaw, globalN)))
+                uw = lbmWallVel(ti);
+#endif
             for (int axis = 0; axis < LBM_DIM; ++axis) {
                 if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue;
                 int coord = (axis == 0) ? targetRaw.x : (axis == 1) ? targetRaw.y : targetRaw.z;

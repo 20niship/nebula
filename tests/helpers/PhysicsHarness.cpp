@@ -76,6 +76,7 @@ void PhysicsHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::
   posIdx_     = attrBuf_.addAttribute("P", sizeof(glm::vec4), cfg.N);
   velIdx_     = attrBuf_.addAttribute("v", sizeof(glm::vec4), cfg.N);
   predPIdx_   = attrBuf_.addAttribute("predP", sizeof(glm::vec4), cfg.N);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnap", sizeof(glm::vec4), cfg.N);
   invMIdx_    = attrBuf_.addAttribute("invMass", sizeof(glm::vec4), cfg.N);
   typeFIdx_   = attrBuf_.addAttribute("typeFlag", sizeof(uint32_t), cfg.N);
   cellCntIdx_ = attrBuf_.addAttribute("cellCnt", sizeof(uint32_t), nCells_);
@@ -156,6 +157,7 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   pc.posIdx            = posIdx_;
   pc.velIdx            = velIdx_;
   pc.predPIdx          = predPIdx_;
+  pc.predPNeighborIdx      = predPNeighborIdx_;
   pc.invMassIdx        = invMIdx_;
   pc.typeFlagIdx       = typeFIdx_;
   pc.cellCountIdx      = cellCntIdx_;
@@ -237,6 +239,19 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
     computeBarrier(cmd);
     kSort_.dispatch(cmd, ds, pc, N);
     computeBarrier(cmd);
+    // 近傍読み用 Jacobi スナップショット (predP -> predPSnap)
+    {
+      VkMemoryBarrier b{};
+      b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+      VkBufferCopy region{0, 0, VkDeviceSize(N) * sizeof(glm::vec4)};
+      vkCmdCopyBuffer(cmd, attrBuf_.getBuffer("predP"), attrBuf_.getBuffer("predPSnap"), 1, &region);
+      b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
     kSolveDen_.dispatch(cmd, ds, pc, N);
     computeBarrier(cmd);
 

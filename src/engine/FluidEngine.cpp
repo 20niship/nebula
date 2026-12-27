@@ -64,6 +64,7 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   pc_.omegaIdx      = attrBuf_.addAttribute("omega", vec4ElemSizeVel, totalCap);
   pc_.nbrListIdx    = attrBuf_.addAttribute("nbrList", sizeof(uint32_t) * cfg_.maxNeighbors, totalCap); // issue #87 perf実験
   pc_.predPSortedIdx     = attrBuf_.addAttribute("predPSorted", vec4ElemSize, totalCap); // issue #87 perf実験
+  pc_.predPNeighborIdx  = attrBuf_.addAttribute("predPSortedOut", vec4ElemSize, totalCap); // delta_p 近傍読み競合対策のダブルバッファ反対側
   pc_.densitySortedIdx   = attrBuf_.addAttribute("densitySorted", sizeof(float), totalCap);
   pc_.lambdaPbfSortedIdx = attrBuf_.addAttribute("lambdaPbfSorted", sizeof(float), totalCap);
   pc_.invSortedIdxIdx    = attrBuf_.addAttribute("invSortedIdx", sizeof(uint32_t), totalCap);
@@ -367,6 +368,7 @@ void FluidEngine::growFluidCapacity(uint32_t minRequired) {
   attrBuf_.resizeAttribute("emitterIdx", newTotal, cmdPool_, queue_);
   attrBuf_.resizeAttribute("nbrList", newTotal, cmdPool_, queue_);
   attrBuf_.resizeAttribute("predPSorted", newTotal, cmdPool_, queue_);
+  attrBuf_.resizeAttribute("predPSortedOut", newTotal, cmdPool_, queue_);
   attrBuf_.resizeAttribute("densitySorted", newTotal, cmdPool_, queue_);
   attrBuf_.resizeAttribute("lambdaPbfSorted", newTotal, cmdPool_, queue_);
   attrBuf_.resizeAttribute("invSortedIdx", newTotal, cmdPool_, queue_);
@@ -646,6 +648,11 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
         kPbfDeltaP_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY); stamp(cmd, "PbfDeltaP");
       }
       computeBarrier(cmd);
+      // delta_p は近傍を predPSortedIdx から読み、自分の補正後位置を predPNeighborIdx へ
+      // 書く (in-place 書きだと近傍スレッドの書き込み前/後で結果が実行ごとに変わる)。
+      // 次反復の density が補正後位置を読めるよう読み/書きを入れ替える。hash_sort が
+      // 両バッファへ初期値を書くため、substep 開始時点でどちらが読み側でもよい。
+      std::swap(pc.predPSortedIdx, pc.predPNeighborIdx);
     }
 
     // ⑤+⑥ SDF 再適用 + 速度更新 (1 dispatch; 境界固定のため nFluid_ のみ)

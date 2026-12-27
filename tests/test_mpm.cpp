@@ -1358,6 +1358,61 @@ TEST_CASE("MPM SurfaceTension - 水の立方体の角は表面張力で中心へ
   ctx.cleanup();
 }
 
+// 表面張力の占有率ステンシルは界面節点の ±2 セルを読む。アクティブ領域 (粒子が触れる節点の AABB) の
+// 外側はゼロクリアされないので、領域が縮んだ履歴があると古い gridMass / PHASE_VOL が残る。
+// 領域外は今サブステップでは粒子が触れていない = 質量 0 なので、全セル処理とビット一致しなければならない
+TEST_CASE("MPM SurfaceTension - アクティブ領域の外の古い格子質量を読まない (全セル処理とビット一致)") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const float h = 0.1f, sp = 0.05f;
+  // 大きな塊を 1 ステップ回して格子に質量を残し、粒子を入れ替えて小さい塊にする (領域が縮む履歴)
+  auto scene = [&](bool activeBox, uint32_t solidMask) {
+    MPMEngine e;
+    e.domainSize     = {1.6f, 1.6f, 1.6f};
+    e.cellSize       = h;
+    e.maxParticles   = 4000;
+    e.activeGridBox  = activeBox;
+    e.solidMask      = solidMask; // 二相では占有率に PHASE_VOL を読む (そちらも領域外は古い値が残る)
+    e.surfaceTension = 200.0f;
+    e.setFixedPointScale(1e6f);
+    e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+    MaterialParams water = presetWater(1000.0f, 2e4f);
+    water.hardening      = 1.0f;
+    e.setMaterials({water, presetSand(1e4f, 0.3f, 1500.0f)});
+    e.numSubsteps = 1;
+    std::vector<glm::vec4> pos, vel;
+    addBlock(pos, vel, glm::vec3(0.8f), 12, sp, sp, 0);
+    e.appendParticles(pos, vel);
+    run(e, ctx, 1, 2e-3f);
+    e.resetParticles();
+    pos.clear();
+    vel.clear();
+    addBlock(pos, vel, glm::vec3(0.8f), 8, sp, sp, 0);
+    e.appendParticles(pos, vel);
+    std::vector<glm::vec4> out = run(e, ctx, 10, 2e-3f);
+    out.resize(pos.size() * 2);
+    ctx.readBuffer(e.getVelocityBuffer(), 0, out.data() + pos.size(), pos.size() * sizeof(glm::vec4));
+    e.cleanup();
+    return out;
+  };
+  for(uint32_t solidMask : {0u, 1u << 1}) {
+    const auto active = scene(true, solidMask);
+    const auto full   = scene(false, solidMask);
+    const auto repeat = scene(true, solidMask); // 履歴・バッファ確保の順序に依らず同じ結果になる
+    REQUIRE(active.size() == full.size());
+    size_t diff = 0;
+    float maxDiff = 0.0f;
+    for(size_t i = 0; i < active.size(); ++i) {
+      if(std::memcmp(&active[i], &full[i], sizeof(glm::vec4)) != 0) ++diff;
+      for(int k = 0; k < 4; ++k) maxDiff = std::max(maxDiff, std::abs(active[i][k] - full[i][k]));
+    }
+    std::printf("surface tension active-box vs full-grid (solidMask=%u): diff %zu/%zu max %.6g\n", solidMask, diff, active.size(), double(maxDiff));
+    CHECK(diff == 0);
+    CHECK(std::memcmp(active.data(), repeat.data(), active.size() * sizeof(glm::vec4)) == 0);
+  }
+  ctx.cleanup();
+}
+
 // ── シェーダの機能フラグ (MPMFeatures.h): 自動判定・上書き・結果の同一性 ──────────────
 namespace {
 struct FeatScene {

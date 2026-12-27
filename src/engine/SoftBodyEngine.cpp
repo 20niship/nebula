@@ -85,6 +85,7 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
     pc.posIdx         = posIdx;
     pc.velIdx         = velIdx;
     pc.predPIdx       = predPIdx_;
+    pc.predPNeighborIdx   = predPNeighborIdx_;
     pc.invMassIdx     = invMassIdx_;
     pc.typeFlagIdx    = typeFlagIdx_;
     pc.particleCount  = totalCount_;
@@ -171,6 +172,7 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
     pc.foamPosIdx = tileBoxIdx_;
     kTileBounds_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (totalCount_ + 63) / 64);
     computeBarrier(cmd);
+    snapshotPredP(cmd, totalCount_); // 近傍読み用 Jacobi スナップショット
     kParticleCollision_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (totalCount_ + 63) / 64); // local_size_x = 64
     computeBarrier(cmd);
 
@@ -329,6 +331,7 @@ void SoftBodyEngine::initGPUBuffers(VkCommandPool cmdPool, VkQueue queue) {
   posIdx       = attrBuf_.addAttribute("P", sizeof(glm::vec4), N);
   velIdx       = attrBuf_.addAttribute("v", sizeof(glm::vec4), N);
   predPIdx_    = attrBuf_.addAttribute("predP", sizeof(glm::vec4), N);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnap", sizeof(glm::vec4), N);
   invMassIdx_  = attrBuf_.addAttribute("invMass", sizeof(glm::vec4), N);
   typeFlagIdx_ = attrBuf_.addAttribute("typeFlag", sizeof(uint32_t), N);
 

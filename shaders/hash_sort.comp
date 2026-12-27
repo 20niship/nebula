@@ -29,6 +29,10 @@ void main() {
     // pcに設定しない(=0)ため、このガード無しではbindlessインデックス0の別バッファを破壊する。
     writeUint(pc.invSortedIdxIdx, i, slot);
     writeVec4(pc.predPSortedIdx, slot, vec4(predP.xyz, float(fi)));
+    // pbf_delta_p は近傍読み (predPSortedIdx) と書き込み (predPNeighborIdx) を分けた
+    // ダブルバッファで反復ごとに反転する。delta_p が書かない境界等のスロットも反転後の
+    // 読み側で有効であるよう、両バッファへ同じ初期値を書いておく。
+    writeVec4(pc.predPNeighborIdx, slot, vec4(predP.xyz, float(fi)));
     // 運動学的境界(fi==3)はsdf_collision_velocityがnFluid_のみdispatchのためposSorted/velSortedを書かない。
     // substep内では境界のpos/velは不変なのでここで埋めておく(未初期化読みを防ぐ)。
     if (fi == 3u) {

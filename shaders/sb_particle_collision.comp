@@ -8,6 +8,9 @@
 // 衝突半径より大きいタイルは丸ごと飛ばす (飛ばすタイルの中のペアは距離が半径以上なので従来も何もしない
 // = 結果は同じ。粒子はボディ単位で並ぶので多くのタイルが飛ぶ)。
 // j の順序・各ペアの演算は従来と同じ。
+// タイルの j 位置は dispatch 前にコピーされた predPSnap から読む (predP を直接読むと
+// 他ワークグループの in-place 書きと競合し、結果が実行順序に依存する)。自分の位置は
+// 自スレッドしか書かない predP から読む。
 #define TS 64u
 layout(local_size_x = 64) in;
 
@@ -39,7 +42,7 @@ void main() {
 
         uint jl = base + lid;
         vec4 tj = vec4(0.0);
-        if (jl < pc.particleCount) tj = vec4(readVec4(pc.predPIdx, jl).xyz, readVec4(pc.invMassIdx, jl).x);
+        if (jl < pc.particleCount) tj = vec4(readVec4(pc.predPNeighborIdx, jl).xyz, readVec4(pc.invMassIdx, jl).x);
         tilePj[lid] = tj;
         barrier();
         if (isActive) {

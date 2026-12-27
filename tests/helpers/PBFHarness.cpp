@@ -26,6 +26,22 @@ void PBFHarness::fillBarrier(VkCommandBuffer cmd, VkBuffer buf) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr);
 }
 
+void PBFHarness::copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName, VkDeviceSize bytes) {
+  auto barrier = [&](VkPipelineStageFlags srcStage, VkAccessFlags srcAccess, VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) {
+    VkMemoryBarrier b{};
+    b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask = srcAccess;
+    b.dstAccessMask = dstAccess;
+    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &b, 0, nullptr, 0, nullptr);
+  };
+  // 直前の compute の書き込みを転送読みに、転送書き込みを次の compute 読みに見えるようにする
+  barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  VkBufferCopy region{};
+  region.size = bytes;
+  vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(srcName), attrBuf_.getBuffer(dstName), 1, &region);
+  barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+}
+
 void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::string& shaderDir, const std::vector<glm::vec4>& initPos, const std::vector<glm::vec4>& initInvMass, const std::vector<glm::vec4>& boundaryPos) {
   ctx_               = &ctx;
   cfg_               = cfg;
@@ -45,8 +61,10 @@ void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::stri
   cellCntIdx_ = attrBuf_.addAttribute("cellCnt", sizeof(uint32_t), nCells_);
   cellOffIdx_ = attrBuf_.addAttribute("cellOff", sizeof(uint32_t), nCells_ + nGroups);
   sortedIdx_  = attrBuf_.addAttribute("sorted", sizeof(uint32_t), totalN);
-  densityIdx_ = attrBuf_.addAttribute("density", sizeof(float), totalN);
-  lambdaIdx_  = attrBuf_.addAttribute("lambdaPbf", sizeof(float), totalN);
+  densityIdx_   = attrBuf_.addAttribute("density", sizeof(float), totalN);
+  lambdaIdx_    = attrBuf_.addAttribute("lambdaPbf", sizeof(float), totalN);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnapshot", sizeof(glm::vec4), totalN);
+  velSnapIdx_   = attrBuf_.addAttribute("velSnapshot", sizeof(glm::vec4), totalN);
 
   auto pool  = ctx.commandPool;
   auto queue = ctx.computeQueue;
@@ -153,6 +171,8 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   pc.forceCount        = (uint32_t)forces_.size();
   pc.densityIdx        = densityIdx_;
   pc.lambdaPbfIdx      = lambdaIdx_;
+  pc.predPSortedIdx    = predPNeighborIdx_; // フォールバック: delta_p の近傍読み用 predP スナップショット
+  pc.velSortedIdx      = velSnapIdx_;   // フォールバック: viscosity の近傍読み用 vel スナップショット
   pc.boundaryStart     = cfg_.N;
   pc.cfmEpsilon        = cfg_.cfmEpsilon;
   pc.surfaceTension    = cfg_.surfaceTension;
@@ -204,6 +224,9 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   for(int iter = 0; iter < cfg_.pbfIterations; ++iter) {
     kPbfDensity_.dispatch(cmd, ds, pc, totalN);
     computeBarrier(cmd);
+    // delta_p は近傍の predP を読みながら自分の predP を in-place で書くため、
+    // パス前の predP をスナップショットへコピーし、近傍はそちらから読ませる
+    copySnapshot(cmd, "predP", "predPSnapshot", sizeof(glm::vec4) * totalN);
     kPbfDeltaP_.dispatch(cmd, ds, pc, totalN);
     computeBarrier(cmd);
   }
@@ -212,7 +235,8 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   kSdfVel_.dispatch(cmd, ds, pc, totalN);
   computeBarrier(cmd);
 
-  // 7. XSPH viscosity
+  // 7. XSPH viscosity (近傍 vel 読みが in-place 書きと競合しないようパス前スナップショットを取る)
+  copySnapshot(cmd, "v", "velSnapshot", sizeof(glm::vec4) * totalN);
   kPbfViscosity_.dispatch(cmd, ds, pc, totalN);
   computeBarrier(cmd);
 }

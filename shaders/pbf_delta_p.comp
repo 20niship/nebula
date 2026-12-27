@@ -78,6 +78,7 @@ void main() {
     // nbrList には(元indexではなく)sorted位置kを格納しているのでソート済みコピーを直接読む。
     // nbrListに入る候補は既にpbf_density側で流体・境界・粉体のみに絞り込み済みなので
     // ここでの型フィルタは不要 (typeFlagはpredPSorted.wに値として格納)。
+    // 読み側 predPSortedIdx はこのパスでは書かれない (書き込みは predPNeighborIdx)。
     uint nbrBase = idx * MAX_NBR;
 
     for (uint kk = 0u; kk < nbrN; ++kk) {
@@ -88,7 +89,10 @@ void main() {
         vec3 pj = pjv.xyz;
 #else
     // NBR_SORTED_BUFFERS未定義の呼び出し元(FluidEngine以外)向けフォールバック: nbrList/ソート済み
-    // コピーは書かれていないため、pbf_density同様に自前で27セル探索する。
+    // コピーは書かれていないため、pbf_density同様に自前で27セル探索する。近傍の位置は
+    // predP を直接読まず、呼び出し元がパス前に predPSortedIdx へ取った predP の
+    // スナップショットから読む (このパス自体が predP を in-place で書くため、直接読むと
+    // 近傍スレッドの書き込み前/後どちらを読むかで結果が実行ごとに変わる)。
     ivec3 gi = ivec3(clamp((pi - pc.worldMin) / pc.cellSize,
                            vec3(0.0), vec3(pc.gridRes) - vec3(1.0)));
     uint mx[3], my[3], mz[3];
@@ -111,7 +115,7 @@ void main() {
         uint fj = readUint(pc.typeFlagIdx, j);
         if (fj != 1u && fj != 3u && fj != 5u) continue; // 流体・境界・粉体
 
-        vec3 pj = readVec4(pc.predPIdx, j).xyz;
+        vec3 pj = readVec4(pc.predPSortedIdx, j).xyz; // パス前スナップショット (上記コメント参照)
 #endif
         vec3 r  = pi - pj;
         float r2 = dot(r, r);
@@ -168,7 +172,10 @@ void main() {
     vec4 newP = vec4(pi + deltaP, pi4.w);
     writeVec4(pc.predPIdx, idx, newP);
 #ifdef NBR_SORTED_BUFFERS
-    // 次iterationのdensityが読む。predPSorted.wはtypeFlag格納用(HALF_VEC4でも壊れない値として)なのでpi4.wでなくfiを詰める
-    writeVec4(pc.predPSortedIdx, kSelf, vec4(pi + deltaP, float(fi)));
+    // 次iterationのdensityが読む。近傍は predPSortedIdx から読んでいるため、書き込みは
+    // ダブルバッファの反対側 (predPNeighborIdx) へ行い、反復ごとに呼び出し元が入れ替える
+    // (同じバッファへ in-place で書くと近傍スレッドの書き込み前/後で結果が変わる)。
+    // .wはtypeFlag格納用(HALF_VEC4でも壊れない値として)なのでpi4.wでなくfiを詰める
+    writeVec4(pc.predPNeighborIdx, kSelf, vec4(pi + deltaP, float(fi)));
 #endif
 }

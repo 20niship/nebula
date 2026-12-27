@@ -2,7 +2,9 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "common.glsl"
 
-// Jacobi粒子間衝突: 各粒子が近傍27セルを探索し、重なりがあれば predP を押し出す
+// Jacobi粒子間衝突: 各粒子が近傍27セルを探索し、重なりがあれば predP を押し出す。
+// 近傍位置は dispatch 前にコピーされた predPSnap から読む (predP を直接読むと他スレッドの
+// in-place 書きと競合し、結果が実行順序に依存する)。自分の位置は自スレッドしか書かない predP から読む。
 // hash_sort後 cellOffset[cid] = original_start + cellCount[cid] なので
 // start = cellOffset[cid] - cellCount[cid] で開始インデックスを復元
 
@@ -58,7 +60,7 @@ void main() {
                             : r * 2.0;         // 砂-砂 / 砂-布
             float colDiam2 = colDiam * colDiam;
 
-            vec3 pj = readVec4(pc.predPIdx, j).xyz;
+            vec3 pj = readVec4(pc.predPNeighborIdx, j).xyz;
             vec3 d  = pi - pj;
             float d2 = dot(d, d);
 

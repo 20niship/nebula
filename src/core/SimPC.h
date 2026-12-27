@@ -61,7 +61,14 @@ struct SimPC {
   float linearDamping;    // 速度減衰係数 [1/s] (v *= exp(-d*dt); 0=減衰なし)
   uint32_t omegaIdx;      // 渦度 ω バッファ (vec4 × N) のバインドレス index
 
-  float reservedF0;         // 未使用 (レイアウト維持。煙の上昇は affectMask を絞った GravityForce で加える)
+  uint32_t predPNeighborIdx; // vec4 × N。近傍読みと自粒子書きを分離するための第2の predP 系バッファ。
+                              // 近傍を読みながら同じバッファを in-place で書くと、近傍スレッドの
+                              // 書き込み前/後どちらを読むかで結果が実行ごとに変わるため分離する。
+                              // FluidEngine: predPSorted のダブルバッファ反対側 (pbf_delta_p の書き込み先。
+                              //   読み側 predPSortedIdx と反復ごとに入れ替え、hash_sort が両方へ書く)。
+                              // Cloth/SoftBody: solve_density / sb_particle_collision 用 predP スナップショット
+                              //   (呼び出し側が dispatch 前に predP をコピーし、近傍はコピーから読む)。
+                              // 両用途はエンジンが排他なので同じ枠を共有する。旧 reservedF0 の枠を転用 (サイズ不変)。
   float smokeDamping;       // 煙の速度減衰係数 [1/s] (typeFlag==4 に適用)
   uint32_t pinnedTargetIdx; // アニメーションピン目標位置バッファ (vec4 × N; ClothSceneEngine 専用)
 
@@ -92,14 +99,18 @@ struct SimPC {
   uint32_t nbrListIdx; // uint × N × MAX_NBR。pbf_densityが27セル探索中に書き、pbf_deltaPが読む
 
   // ── 粒子バッファの物理ソート済みコピー (pbf_density/pbf_delta_p 専用; issue #87 perf実験。近傍gatherをkで直接コアレス読みするため) ──
-  uint32_t predPSortedIdx;     // vec4 × N。typeFlagはビット格納した.wに同居 (専用バッファ節約)
+  uint32_t predPSortedIdx;     // vec4 × N。typeFlagはビット格納した.wに同居 (専用バッファ節約)。
+                               // NBR_SORTED_BUFFERS なしのフォールバック経路 (PBFHarness 等) では
+                               // ソート済みコピーではなく、pbf_delta_p のパス前に取った predP の
+                               // スナップショット (近傍読み専用) を割り当てる。
   uint32_t densitySortedIdx;   // float × N (pbf_densityが毎iteration更新)
   uint32_t lambdaPbfSortedIdx; // float × N (pbf_densityが毎iteration更新)
   uint32_t invSortedIdxIdx;    // uint × N。元idx→ソート後位置k(下位24bit)+nbrCount(上位8bit)。hash_sortが書きpbf_densityが更新
 
   // ── 最終pos/velのソート済みコピー (pbf_viscosity 専用; issue #87 perf実験 続き。他シェーダーは宣言のみで不使用) ──
   uint32_t posSortedIdx; // vec4 × N。typeFlagはビット格納した.wに同居。sdf_collision_velocityが書く
-  uint32_t velSortedIdx; // vec4 × N。sdf_collision_velocityが書く
+  uint32_t velSortedIdx; // vec4 × N。sdf_collision_velocityが書く。フォールバック経路では
+                         // pbf_viscosity のパス前に取った vel のスナップショット (近傍読み専用) を割り当てる
 };
 
 static_assert(sizeof(SimPC) == 252, "SimPC must be 252 bytes");

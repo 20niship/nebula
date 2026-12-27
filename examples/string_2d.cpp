@@ -225,6 +225,7 @@ private:
   AttributeBuffer attrBuf_;
 
   uint32_t predPIdx_        = 0;
+  uint32_t predPNeighborIdx_    = 0;
   uint32_t invMassIdx_      = 0;
   uint32_t typeFlagIdx_     = 0;
   uint32_t cellCountIdx_    = 0;
@@ -245,11 +246,12 @@ private:
   void uploadForces();
 
   ComputePipeline kPredict_, kSdfCollision_;
-  ComputePipeline kHashCount_, kHashScanLocal_, kHashScanGlobal_, kHashSort_;
+  ComputePipeline kHashCount_, kHashScanLocal_, kHashScanGlobal_, kHashAddBase_, kHashSort_;
   ComputePipeline kSolveDensity_, kSolveStretch_;
   ComputePipeline kSdfVelocity_; // issue #66: 末尾のSDF境界再衝突+速度更新を統合(sdf_collision_velocity.comp)
 
   void computeBarrier(VkCommandBuffer cmd);
+  void snapshotPredP(VkCommandBuffer cmd); // predP -> predPSnap (solve_density 近傍読み用)
 };
 
 void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir) {
@@ -264,6 +266,7 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   posIdx      = attrBuf_.addAttribute("P", sizeof(glm::vec4), STR_N);
   velIdx      = attrBuf_.addAttribute("v", sizeof(glm::vec4), STR_N);
   predPIdx_   = attrBuf_.addAttribute("predP", sizeof(glm::vec4), STR_N);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnap", sizeof(glm::vec4), STR_N);
   invMassIdx_ = attrBuf_.addAttribute("invMass", sizeof(glm::vec4), STR_N);
   // typeFlag: uint32 per 粒子 (readUint(typeFlagIdx, i) = data[i] が正しく動く)
   typeFlagIdx_     = attrBuf_.addAttribute("typeFlag", sizeof(uint32_t), STR_N);
@@ -340,6 +343,7 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   load(kSdfCollision_, "sdf_collision.comp");
   load(kHashScanLocal_, "hash_scan_local.comp");
   load(kHashScanGlobal_, "hash_scan_global.comp");
+  load(kHashAddBase_, "hash_add_base.comp");
   load(kSolveStretch_, "solve_stretch.comp");
   load(kSdfVelocity_, "sdf_collision_velocity.comp"); // issue #66: 末尾のkSdfCollision_+kUpdateVelocity_統合
 
@@ -373,6 +377,19 @@ void String2DSim::computeBarrier(VkCommandBuffer cmd) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
+void String2DSim::snapshotPredP(VkCommandBuffer cmd) {
+  VkMemoryBarrier b{};
+  b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+  b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+  VkBufferCopy region{0, 0, VkDeviceSize(STR_N) * sizeof(glm::vec4)};
+  vkCmdCopyBuffer(cmd, attrBuf_.getBuffer("predP"), attrBuf_.getBuffer("predPSnap"), 1, &region);
+  b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+
 void String2DSim::uploadForces() {
   std::vector<ForceGPU> packed;
   packed.reserve(forces_.size());
@@ -395,6 +412,7 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
     pc.posIdx            = posIdx;
     pc.velIdx            = velIdx;
     pc.predPIdx          = predPIdx_;
+    pc.predPNeighborIdx      = predPNeighborIdx_;
     pc.invMassIdx        = invMassIdx_;
     pc.typeFlagIdx       = typeFlagIdx_;
     pc.cellCountIdx      = cellCountIdx_;
@@ -493,12 +511,19 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
       vkCmdDispatch(cmd, 1, 1, 1);
       computeBarrier(cmd);
 
+      // グループ別 exclusive prefix を各セルへ加算する。これが無いと cellOffset が
+      // グループ内オフセットのままになり、sortedIdx スロットがセルグループ間で衝突する。
+      kHashAddBase_.dispatch(cmd, ds, pc, STR_CELLS);
+      computeBarrier(cmd);
+
       kHashSort_.dispatch(cmd, ds, pc, STR_N);
       computeBarrier(cmd);
 
-      // Jacobi solve x2
+      // Jacobi solve x2 (近傍は predPSnap から読む)
+      snapshotPredP(cmd);
       kSolveDensity_.dispatch(cmd, ds, pc, STR_N);
       computeBarrier(cmd);
+      snapshotPredP(cmd);
       kSolveDensity_.dispatch(cmd, ds, pc, STR_N);
       computeBarrier(cmd);
 
@@ -516,6 +541,7 @@ void String2DSim::cleanup() {
   kHashCount_.cleanup();
   kHashScanLocal_.cleanup();
   kHashScanGlobal_.cleanup();
+  kHashAddBase_.cleanup();
   kHashSort_.cleanup();
   kSolveDensity_.cleanup();
   kSolveStretch_.cleanup();

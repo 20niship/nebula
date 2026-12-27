@@ -122,7 +122,15 @@ void main() {
     if(pc.phaseIdx != 0u) cbuf = phaseWord(PHASE_VOL), mref = 1000.0 * h * h * h; // 二相では体積分率 (密度の違う液体の境目に偽の界面を作らない)
 #endif
     ivec3 Nn   = ivec3(pc.gridRes);
-#define STC(q) ((all(greaterThanEqual((q), ivec3(0))) && all(lessThan((q), Nn))) ? clamp(decodeFixed(readUint(cbuf, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
+    // アクティブ領域の外はゼロクリアされず古い値 (または未初期化の値) が残るが、今サブステップでは
+    // 粒子が触れていないので質量は 0。ステンシル (±2 セル) が領域外へ出る分は 0 とみなす
+    // (mpm_common.glsl の GRID_NODE_ACTIVE と同じ判定。箱の範囲は 1 回だけ読んで既存の境界判定に畳む)
+    ivec3 stLo = ivec3(0), stHi = Nn;
+    if(pc.boxIdx != 0u) {
+      stLo = ivec3(int(readUint(pc.boxIdx, 8u)), int(readUint(pc.boxIdx, 9u)), int(readUint(pc.boxIdx, 10u)));
+      stHi = stLo + ivec3(int(readUint(pc.boxIdx, 11u)), int(readUint(pc.boxIdx, 12u)), int(readUint(pc.boxIdx, 13u)));
+    }
+#define STC(q) ((all(greaterThanEqual((q), stLo)) && all(lessThan((q), stHi))) ? clamp(decodeFixed(readUint(cbuf, mortonEncodeI(q))) / mref, 0.0, 1.0) : 0.0)
 #define STG(q) (vec3(STC((q) + ivec3(1, 0, 0)) - STC((q) - ivec3(1, 0, 0)), STC((q) + ivec3(0, 1, 0)) - STC((q) - ivec3(0, 1, 0)), STC((q) + ivec3(0, 0, 1)) - STC((q) - ivec3(0, 0, 1))) * (0.5 / h))
 #define STN(q) (STG(q) / max(length(STG(q)), 0.05 / h))
     vec3 g0 = STG(ijk);

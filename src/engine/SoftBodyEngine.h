@@ -106,6 +106,7 @@ private:
 
   // AttributeBuffer バインドレスインデックス
   uint32_t predPIdx_      = 0;
+  uint32_t predPNeighborIdx_  = 0;
   uint32_t invMassIdx_    = 0;
   uint32_t typeFlagIdx_   = 0;
   uint32_t edgeDataIdx_   = 0;

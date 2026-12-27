@@ -96,7 +96,10 @@ void main() {
 
             float hr2 = h2 - r2;
             float w   = poly6_coeff * hr2 * hr2 * hr2;
-            vec3 vj   = readVec4Vel(pc.velIdx, j).xyz;
+            // 近傍の速度は vel を直接読まず、呼び出し元がパス前に velSortedIdx へ取った
+            // vel のスナップショットから読む (このパス自体が vel を in-place で書くため、
+            // 直接読むと近傍スレッドの書き込み前/後どちらを読むかで結果が実行ごとに変わる)
+            vec3 vj   = readVec4Vel(pc.velSortedIdx, j).xyz;
             vel_corr += (vj - vi) * w;
         }
     }

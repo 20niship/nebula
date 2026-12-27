@@ -101,6 +101,7 @@ void ClothSceneEngine::initBuffers(VkCommandPool cmdPool, VkQueue queue) {
   posIdx                  = attrBuf_.addAttribute("P", sizeof(glm::vec4), N);
   velIdx                  = attrBuf_.addAttribute("v", sizeof(glm::vec4), N);
   predPIdx_               = attrBuf_.addAttribute("predP", sizeof(glm::vec4), N);
+  predPNeighborIdx_           = attrBuf_.addAttribute("predPSnap", sizeof(glm::vec4), N);
   invMassIdx_             = attrBuf_.addAttribute("invMass", sizeof(glm::vec4), N);
   typeFlagIdx_            = attrBuf_.addAttribute("typeFlag", sizeof(uint32_t), N);
   cellCountIdx_           = attrBuf_.addAttribute("cellCount", sizeof(uint32_t), totalCells());
@@ -258,6 +259,7 @@ void ClothSceneEngine::step(VkCommandBuffer cmd, float dt) {
     pc.posIdx            = posIdx;
     pc.velIdx            = velIdx;
     pc.predPIdx          = predPIdx_;
+    pc.predPNeighborIdx      = predPNeighborIdx_;
     pc.invMassIdx        = invMassIdx_;
     pc.typeFlagIdx       = typeFlagIdx_;
     pc.cellCountIdx      = cellCountIdx_;
@@ -340,6 +342,7 @@ void ClothSceneEngine::step(VkCommandBuffer cmd, float dt) {
       computeBarrier(cmd);
 
       for(int i = 0; i < 2; ++i) {
+        snapshotPredP(cmd, totalCount_); // 近傍読み用 Jacobi スナップショット
         kSolveDensity_.dispatch(cmd, ds, pc, totalCount_);
         computeBarrier(cmd);
       }

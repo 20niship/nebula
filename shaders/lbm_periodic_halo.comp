@@ -36,7 +36,7 @@ void main() {
     ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
     uint destIdx = lbmInternalIndex(cell);
     uint destFlag = lbmFlagRaw(destIdx);
-    if ((destFlag & 0x7fu) != LBM_FLUID) return;
+    if ((destFlag & LBM_FLAG_TYPE_MASK) != LBM_FLUID) return;
 #ifdef LBM_PERIODIC_HALO_PRE
     if ((destFlag & LBM_FLAG_FAST) == 0u) return; // slow 側は wrap して直接読む
 #endif
@@ -65,7 +65,7 @@ void main() {
         }
         uint srcIdx = lbmInternalIndex(src);
         uint srcFlag = lbmFlagRaw(srcIdx);
-        if ((srcFlag & 0x7fu) != LBM_FLUID) continue;
+        if ((srcFlag & LBM_FLAG_TYPE_MASK) != LBM_FLUID) continue;
 #ifdef LBM_PERIODIC_HALO_PRE
         lbmCopyDistRaw(pc.distIdxA, LBM_OPP[i], srcIdx, lbmInternalIndex(srcRaw));
 #else

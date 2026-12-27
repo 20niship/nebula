@@ -309,3 +309,143 @@ FP32 1984 / FP16S 3557】、目標 80%【理論】）:
 修正後の期待値【推定】: 端セルの slow 実行が主因なら base は
 no_flags（2077 / 4081 / 2068 / 4114）近くまで上がり、4 構成とも
 FluidX3D 比 100% 前後になる。実 GPU 再測で確認すること。
+
+## 9. 壁・固体ケースと対策 variant `wall_lean`（Phase 2 並行作業 B）
+
+Phase 1 修正で周期端セルは fast path に入ったが、壁・固体・Zou-He
+ghost に接する流体セルは slow path のままである。本節はその
+ベンチケース・slow 比率【理論】・対策試作と、実 GPU 再測の
+判定表である。lavapipe 数値では採否を決めない。
+
+### 9.1 ケースと slow 比率【理論: 幾何カウント】
+
+全ケース D3Q19 BGK、tau=0.8、n³（既定 256³、円柱・球半径 n/8）。
+slow セル = fast 印なし流体セル、slow 比率 = slow / 全流体セル。
+CSV の `slow_ratio` はホストが flags 構築と同じ判定で数えた正確な
+幾何カウント、`slow_ratio_theoretical` は閉形式/近似式の値である。
+`mixed_subgroup32_ratio_theoretical` は dispatch 線形順（x 最速）の
+32 lane 連続グループのうち fast 流体と slow 流体の両方を含む割合
+（NVIDIA warp=32 前提。AMD wave64 では値が変わる）。
+
+256³ での値【理論】:
+
+| ケース | 境界・固体 | slow 比率 | うち壁面のみ | 混合 subgroup 比率 |
+|---|---|---:|---:|---:|
+| `periodic_box` | 全周期・空箱 | 0% | — | 0% |
+| `cavity_still` | 全壁・静止 | 2.33% | 100% | 24.6% |
+| `cavity_lid` | 全壁・蓋 (+z 面) 移動壁 0.05 | 2.33% | 100% | 24.6% |
+| `channel` | x 周期 + y/z 壁 + 体積力 | 1.56% | 100% | 0% |
+| `cylinder_periodic` | 円柱 (軸 z) + 全周期 + 体積力 | 0.42% | 0% | 5.7% |
+| `cylinder_zouhe` | 円柱 + x Zou-He 入口/出口 + y 壁 + z 周期 | 2.05% | 79.7% | 30.5% |
+| `sphere_periodic` | 球 + 全周期 + 体積力 | 0.10% | 0% | 1.2% |
+
+閉形式: cavity `1-(1-2/n)³`、channel `1-(1-2/n)²`。
+円柱・球は固体隣接帯を半径 r..r+1.2 の円環/球殻とみなす近似で、
+正確な値は CSV の幾何カウント側を見る。
+
+読み【推定】: slow 比率そのものより混合 subgroup 比率が効く。
+Phase 1 の周期空箱では slow 2.3%・混合約 26% で base が
+`no_flags` の約 1/1.9 だった。同じモデル
+`T/T_fast ≒ 1 + m·k`（m=混合比率、k=混合グループで slow path が
+追加する fast グループ何個分の時間か）では k≒3.5【推定: Phase 1
+実測からの逆算】。このモデルでは cavity / cylinder_zouhe
+（m≈0.25〜0.30）は周期空箱修正前と同程度の低下が残り、
+channel（m=0、slow 行は全 lane slow のグループだけ）と
+sphere（m≈0.01）は低下が小さいはずである。実測でこの順序に
+なるか自体が判定材料になる（§9.4）。
+
+### 9.2 variant（壁・固体ケース）
+
+| variant | 内容 | 意図 |
+|---|---|---|
+| `base` | 既定（wg256） | 基準 |
+| `wall_lean` | 対策試作（下記 §9.3）。結果は base と一致する想定 | 対策効果 |
+| `wall_lean_wg64` | wall_lean + wg64 | wg との相互作用 |
+| `flags_read_all_fast` | flags は読むが全セル fast（物理は誤り） | slow 実行を消した場合の上限 |
+| `wg32` / `wg64` / `wg256` | workgroup 変更（wg256 は base と同一、再現性確認） | 占有率・混合粒度 |
+| `split_slow_pipeline` | fast/slow 別 dispatch（結果一致） | 分離で回復するか再確認 |
+
+主ケース（cavity_lid / channel / cylinder_zouhe / cylinder_periodic）
+は上記全て、副ケース（cavity_still は cavity_lid と slow 比率同一、
+sphere_periodic は固体のみ）は base / wall_lean /
+flags_read_all_fast / wg64 に絞る。`--variants` で明示指定すれば
+適用制限を外して任意 variant（例 `no_fastpath`）も測れる。
+MLUPS は公称セル数基準（固体セル含む）。流体セル基準は CSV の
+`mlups_fluid_median` を見る。
+
+### 9.3 対策試作 `wall_lean`（`LBM_BENCH_WALL_LEAN`、既定 off）
+
+slow path のセルあたりコスト数え上げ（D3Q19、コード上）:
+方向ごとに読み側で周期 wrap（軸ごとの分岐）+ 座標→内部添字変換
+（乗算含む）+ `internalCells` 再計算 + 人口読み、書き側で wrap +
+添字変換 + 近傍 flag のバイト抽出読み（19 回の散らばった読み）+
+流体/壁分岐 + 壁面軸ループ（反射時）+ 人口書き。fast path は
+方向ごとに定数オフセット + 人口読み書きのみ。
+
+対策は streaming 方式を変えず、結果が base と一致する形で
+slow path 自体を軽くする:
+
+1. 近傍添字を `ii + 定数オフセット + 周期巻き戻し補正` で求める。
+   補正は軸ごとの閾値比較だけ（decomposition 時は補正なしで
+   halo セルを指し、通常経路と同じ添字）。`icells`/stride は
+   1 回だけ計算する。
+2. 「壁面のみ slow」印（flags の空きビット 0x40。非流体近傍が
+   非周期面の外だけの流体セルに、この define 時のみホストが付ける）
+   のセルでは近傍 flag を 19 回読まず、反射方向・壁速度の面を
+   位置の閾値比較で決める。角（2 軸以上外）は通常経路で halo
+   flag が Solid になるため反射し固体力にも数える、という
+   既存セマンティクスを再現する。Zou-He ghost へは push する。
+3. 固体・非活性に接するセルは近傍 flag を読むが、添字・wrap・
+   面判定は (1) の軽量形にする。Collider のセルごと壁速度
+   （`LBM_COLLIDERS`）と静的固体速度（`config.solidVelocity`）の
+   優先順位は通常経路どおり。Collider pass は印を付け直さない
+   ため再構築範囲内では印が消えて (3) に戻る（範囲外では近傍が
+   変わらないので印は有効）。範囲外静的固体の壁速度が非 0 の
+   とき全領域フォールバックする既存動作は変えていない。
+
+追加メモリ 0 B/cell（flags の空きビットのみ）。型判定マスクは
+下位 7bit から 6bit（`LBM_FLAG_TYPE_MASK`）へ変更したが、印を
+付けない既定構成では flags の値も結果も従来どおり。
+周期軸寸法が格子最大速度未満の極小ドメインでは巻き戻し補正が
+1 回の加減で済まないため init で理由付きエラーにする。
+
+期待効果【推定】: 壁面のみセルでは方向あたり flag 読み 19 回と
+wrap/添字変換の大半が消え、slow path の命令数は通常経路の
+概ね 1/2〜1/3 になる見込み（人口読み書き 38 回と衝突演算は
+不変）。§9.1 のモデルで k が 3.5→1.2〜1.8 になれば、混合比率
+0.25 の cavity で base 比 1.3〜1.5 倍、混合比率の小さい
+channel / sphere ではほぼ不変、が予測である。固体隣接セル
+（cylinder / sphere）は flag 読みが残るため改善幅は小さい。
+これは命令数からの推定であり、実 GPU 計測で置き換えること。
+
+一致テスト: `LBM wall lean slow path matches base`（cavity 移動壁・
+channel・Zou-He 円柱+移動固体速度・球・cavity+移動球 Collider、
+AA/AB × FP32/FP16、固体力含む、場は FP32 1e-6 / FP16 1e-4、固体力は和の集積を考慮し FP16 5e-3 判定）。
+
+### 9.4 実 GPU 再測手順（1 コマンド）と判定表
+
+```sh
+python scripts/lbm_phase1_bench.py --wall        # 代表 variant 一式
+python scripts/lbm_phase1_bench.py --wall-full   # 適用 variant 全て (wg32/256・split 含む)
+python scripts/lbm_phase1_bench.py --cases cavity_lid,channel --variants base,wall_lean,wg64
+```
+
+既定 256³、steps=30、reps=5 中央値。結果 CSV と要約表
+（同一ケース base 比、slow% 付き）をそのまま共有してほしい。
+他 GPU 負荷のない状態で、可能なら 2 回実行して中央値の再現性を
+確認すること（wg256 と base の差が再現性の目安になる）。
+
+| 観測 | 解釈 | 採否・次の手 |
+|---|---|---|
+| cavity / cylinder_zouhe の base が periodic_box base より 30% 以上遅く、channel / sphere はほぼ同等 | 混合 subgroup モデルが正しい。壁面 slow 実行が主因 | wall_lean の効果を見る（次行） |
+| 全ケース base が periodic_box とほぼ同等 | 壁・固体 slow は実用上問題ない（Phase 1 の低下は周期端特有だった） | wall_lean は既定化しない。variant として残す |
+| wall_lean が cavity / cylinder_zouhe で base 比 +15% 以上、他ケース・periodic_box で低下 2% 以内 | 対策が効く | 既定化候補。define 名を正式名へ改め、印付けを常時化して再検証 |
+| wall_lean が +5% 未満しか効かないが flags_read_all_fast は大幅に速い | slow path 命令数ではなく分岐発散/メモリ待ちが主因 | 境界セルの別 dispatch + コンパクション（slow セルだけ集める）を次候補にする |
+| flags_read_all_fast も base とほぼ同じ | slow 実行は主因でない（壁ケースの低下要因は別） | 帯域・halo コピー・Zou-He pass 等を切り分ける |
+| wg64 / wg32 が wall_lean より効く、または wall_lean_wg64 が最速 | 占有率が支配的 | wg 既定変更の判定（§8）と合わせて決める |
+| split_slow_pipeline が wall ケースで base より速い | 分離が壁ケースでは有効（周期空箱とは異なる） | コンパクション dispatch の設計材料にする |
+| cylinder / sphere で wall_lean が効かず cavity で効く | 固体隣接セルの flag 読みが残存コスト | 近傍反射マスクの事前計算（追加バッファ）を次候補にする |
+
+採否基準（wall_lean 既定化）: 上表 3 行目を満たし、一致テストが
+実 GPU でも FP16 1e-4 以内で通ること。満たさなければ既定 off の
+まま variant として残し、次候補（コンパクション等）に進む。

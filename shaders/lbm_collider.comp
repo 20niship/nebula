@@ -138,7 +138,7 @@ void main() {
         ivec3 internal = ivec3(int(x), int(t % pc.iy), int(t / pc.iy));
         ivec3 cell = internal - lbmHaloVec(); // 担当セル座標 (halo は負/超過)
         ivec3 global = lbmGlobalCoord(cell);
-        uint baseFlag = lbmFlagFrom(pc.macroIdx, idx) & 0x7fu;
+        uint baseFlag = lbmFlagFrom(pc.macroIdx, idx) & LBM_FLAG_TYPE_MASK;
         uint prevFlag = lbmFlag(idx);
         vec3 prevWallVel = lbmWallVel(idx);
 
@@ -192,7 +192,7 @@ void main() {
                         }
                         if (!fast) break;
                         uint nIdx = lbmInternalIndex(cell + LBM_E[i]);
-                        if ((lbmFlagFrom(pc.macroIdx, nIdx) & 0x7fu) != LBM_FLUID) {
+                        if ((lbmFlagFrom(pc.macroIdx, nIdx) & LBM_FLAG_TYPE_MASK) != LBM_FLUID) {
                             fast = false;
                             break;
                         }

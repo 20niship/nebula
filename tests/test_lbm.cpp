@@ -1060,6 +1060,125 @@ TEST_CASE("LBM periodic edge fast path matches slow path") {
   }
 }
 
+TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
+  // 壁・固体対策試作 LBM_BENCH_WALL_LEAN (slow path オフセット添字化 +
+  // 「壁面のみ slow」印 0x40 で近傍 flag 読み省略) が base と一致すること。
+  // 演算順序・書き込み先は通常 slow path と同一なのでビット一致を期待するが、
+  // 実 GPU の丸め差を考慮し FP32 1e-6 / FP16 1e-4 (既存教訓) で判定する。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Result {
+    std::vector<float> rho, vel;
+    std::array<double, 3> force{0.0, 0.0, 0.0};
+  };
+  // kind: 0=cavity 移動壁+固体力, 1=channel 周期+壁+体積力,
+  //       2=Zou-He 円柱+移動固体速度+固体力, 3=球固体+周期,
+  //       4=cavity+移動球 Collider (印が再構築範囲で消える経路)
+  auto runCase = [&](int kind, lbm::Streaming streaming, lbm::Storage storage,
+                     bool lean) {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 24, 24);
+    cfg.streaming = streaming;
+    cfg.storage = storage;
+    std::vector<uint8_t> mask(static_cast<size_t>(32) * 24 * 24, 0);
+    std::array<double, 3> initU{0.03, 0.0, 0.0};
+    if(kind == 0 || kind == 4) {
+      cfg.periodic = {false, false, false};
+      cfg.faces[5].velocity = {0.05, 0.0, 0.0}; // 蓋 (+z 面) 移動壁
+      cfg.computeSolidForce = (kind == 0);
+      initU = {0.0, 0.0, 0.0};
+    } else if(kind == 1) {
+      cfg.periodic = {true, false, false};
+      cfg.bodyForce = {1e-5, 0.0, 0.0};
+    } else if(kind == 2) {
+      cfg.periodic = {false, false, true};
+      cfg.faces[0].type = lbm::FaceBC::ZouHeVelocity;
+      cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+      cfg.faces[1].type = lbm::FaceBC::ZouHeDensity;
+      cfg.faces[1].density = 1.0;
+      cfg.solidVelocity = {0.0, 0.02, 0.0}; // 静的固体の壁速度経路
+      cfg.computeSolidForce = true;
+      initU = {0.05, 0.0, 0.0};
+      for(int z = 0; z < 24; ++z)
+        for(int y = 0; y < 24; ++y)
+          for(int x = 0; x < 32; ++x) {
+            const double dx = x + 0.5 - 12.0, dy = y + 0.5 - 12.0;
+            if(dx * dx + dy * dy < 36.0) mask[x + 32 * (y + 24 * z)] = 1;
+          }
+    } else {
+      cfg.bodyForce = {1e-5, 0.0, 0.0};
+      for(int z = 0; z < 24; ++z)
+        for(int y = 0; y < 24; ++y)
+          for(int x = 0; x < 32; ++x) {
+            const double dx = x + 0.5 - 16.0, dy = y + 0.5 - 12.0,
+                         dz = z + 0.5 - 12.0;
+            if(dx * dx + dy * dy + dz * dz < 36.0) mask[x + 32 * (y + 24 * z)] = 1;
+          }
+    }
+    LBMEngine engine;
+    engine.config = cfg;
+    if(lean) engine.benchDefines = {"LBM_BENCH_WALL_LEAN"};
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, initU);
+    h.initEngine(engine);
+    if(kind == 4) {
+      // 壁際を移動する球 Collider: AABB 再構築範囲内では壁面のみ印が
+      // 消え、範囲外の壁セルでは印が残る。どちらも base と一致すること。
+      for(int chunk = 0; chunk < 4; ++chunk) {
+        ColliderSet cols;
+        cols.addSphere({10.0f + 1.5f * chunk, 8.0f, 12.0f}, 4.0f, 0.3f, 0.0f,
+                       {0.01f, 0.0f, 0.0f});
+        engine.setColliders(cols);
+        h.run(engine, 8); // 合計 32 step (偶奇両相)
+      }
+    } else {
+      h.run(engine, 31); // 奇数 step で AA 両相を通す
+    }
+    Result res;
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    if(cfg.computeSolidForce) res.force = engine.solidForce();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return res;
+  };
+  for(int kind = 0; kind < 5; ++kind)
+    for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB})
+      // FP16 は代表ケース (cavity / Zou-He 円柱 / Collider) のみ
+      for(auto storage : (kind == 0 || kind == 2 || kind == 4
+                              ? std::vector<lbm::Storage>{lbm::Storage::FP32,
+                                                          lbm::Storage::FP16}
+                              : std::vector<lbm::Storage>{lbm::Storage::FP32})) {
+        const Result ref = runCase(kind, streaming, storage, false);
+        const Result got = runCase(kind, streaming, storage, true);
+        CAPTURE(kind);
+        CAPTURE(static_cast<int>(streaming));
+        CAPTURE(static_cast<int>(storage));
+        const double tol = storage == lbm::Storage::FP16 ? 1e-4 : 1e-6;
+        CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
+        CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
+        // 固体力は表面セル全体の和なので FP16 の丸め (1 セルあたり
+        // 1e-4 級) が集積する。場の閾値とは別に和の規模で判定する。
+        const double forceTol = storage == lbm::Storage::FP16 ? 5e-3 : 1e-6;
+        for(int a = 0; a < 3; ++a)
+          CHECK(std::abs(got.force[a] - ref.force[a]) < forceTol);
+      }
+  // 周期軸寸法 < 最大速度では lean の巻き戻し補正が成立しないため弾く
+  {
+    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q39, 2, 16, 16);
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.benchDefines = {"LBM_BENCH_WALL_LEAN"};
+    h.initCtx();
+    CHECK_THROWS(engine.init(h.ctx.device, h.ctx.allocator, h.ctx.descriptorPool,
+                             h.ctx.commandPool, h.ctx.computeQueue, SHADERS,
+                             h.ctx.supportsFp16Native));
+  }
+}
+
 TEST_CASE("LBM collider AABB dispatch keeps the static moving wall velocity") {
   // Collider から離れた静的固体も config.solidVelocity で動き続ける
   Harness h;

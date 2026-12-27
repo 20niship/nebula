@@ -77,7 +77,7 @@ void main() {
         }
         ivec3 srcLocal = srcGlobal - ivec3(pc.srcOriginX, pc.srcOriginY, pc.srcOriginZ);
         uint srcFlagIdx = internalIndexWithDims(srcLocal, srcDims);
-        if ((lbmFlagFrom(pc.auxIdx, srcFlagIdx) & 0x7fu) != LBM_FLUID) continue;
+        if ((lbmFlagFrom(pc.auxIdx, srcFlagIdx) & LBM_FLAG_TYPE_MASK) != LBM_FLUID) continue;
         float v = lbmReadDistCells(pc.distIdxB, i, srcHaloIdx, srcCells);
         lbmWriteDist(pc.distIdxA, i, dstIdx, v);
     }

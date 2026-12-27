@@ -86,6 +86,12 @@ public:
   //     時は既定でも全領域 dispatch に戻る)
   //   LBM_BENCH_NO_PERIODIC_FAST: 周期境界の端セルを fast path に
   //     入れない従来動作に戻す (Phase 1 修正の効果切り分け用)
+  //   LBM_BENCH_WALL_LEAN: 壁・固体ケース対策の試作。slow path を
+  //     オフセット添字化し、「壁面のみ slow」印 (flags 0x40、ホストが
+  //     この define 時のみ付ける) のセルでは近傍 flag 読みを省く。
+  //     結果は base と一致する想定。既定化は実 GPU 計測待ち
+  //     (docs/LBM_phase1_bench_ja.md §9)。周期軸寸法が格子最大速度
+  //     未満の場合は init で理由付きエラー
   std::vector<std::string> benchDefines;
   bool benchSkipColliderPass = false;
   bool benchSkipEmitterPass  = false;

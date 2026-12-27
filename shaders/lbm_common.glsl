@@ -28,7 +28,11 @@
 //               が SPLIT_FAST / SPLIT_SLOW を付けた 2 カーネルを生成) /
 //               COLLIDER_FULL (Collider pass を全領域 dispatch に戻す。
 //               既定は物体 AABB だけ dispatch) / NO_PERIODIC_FAST
-//               (周期端セルを fast path に入れない従来動作)
+//               (周期端セルを fast path に入れない従来動作) /
+//               WALL_LEAN (壁・固体ケース対策の試作。slow path を
+//               オフセット添字化し、「壁面のみ slow」印 0x40 のセルでは
+//               近傍 flag 読みを省く。結果は base と一致する想定で、
+//               既定化は実 GPU 計測待ち。docs/LBM_phase1_bench_ja.md §9)
 //   分割      : LBM_SPLIT_BUFFERS + LBM_CHUNK_BYTES_LOG2 (チャンクバイト数の
 //               log2、最大 30 = 1 GiB)。論理バッファが単一 SSBO 上限
 //               (config.maxBufferBytes、自動時は約 4 GiB) を超える場合だけ
@@ -126,8 +130,16 @@ layout(push_constant) uniform PC {
 // この印があるセルで近傍 flag 読み・周期 wrap・座標変換を省略し、
 // 添字オフセットだけで streaming する。周期端セルの halo 層への
 // 読み書きは lbm_periodic_halo.comp が反対側端セルとつなぐ。
-// セル種別の判定は下位 7bit で行う (lbmFlag がマスクする)。
+// セル種別の判定は下位 6bit で行う (lbmFlag がマスクする)。
+#define LBM_FLAG_TYPE_MASK 0x3fu
 #define LBM_FLAG_FAST 0x80u
+// 「壁面のみ slow」印: 流体セルで、全近傍のうち流体でないものが
+// 非周期面の外 (壁/Zou-He ghost/角) だけであるセル。固体・非活性・
+// 周期巻き戻し先の固体に接するセルには付かない。LBM_BENCH_WALL_LEAN
+// 時のみホストが付け、lbm_step.comp が近傍 flag 読みなしで反射方向を
+// 位置から決めるために使う。Collider pass は印を付け直さないため、
+// 再構築範囲内では印が消えて通常 slow path に戻る (結果は同じ)。
+#define LBM_FLAG_WALL_ONLY 0x40u
 
 uint lbmInternalCells() { return pc.ix * pc.iy * pc.iz; }
 
@@ -263,7 +275,7 @@ void lbmAtomicWriteFlagByte(uint bufIdx, uint internalIdx, uint byteVal) {
     atomicOr(buffers[buf].data[within >> 2], (byteVal & 0xffu) << shift);
 #endif
 }
-uint lbmFlag(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx) & 0x7fu; }
+uint lbmFlag(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx) & LBM_FLAG_TYPE_MASK; }
 uint lbmFlagRaw(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx); }
 
 // セルごとの壁速度 (格子単位)。lbm_collider.comp が内部セルごとに書く。

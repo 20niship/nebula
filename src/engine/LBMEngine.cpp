@@ -599,6 +599,16 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   normalizeConfig(config);
   validateConfig(config);
   validateUnits();
+  if(hasBenchDefine("LBM_BENCH_WALL_LEAN")) {
+    // lean slow path の周期巻き戻し補正は 1 回の加減前提
+    const lbm::LatticeInfo& info0 = lbm::latticeInfo(config.lattice);
+    const int dims0[3]            = {config.nx, config.ny, config.nz};
+    for(int axis = 0; axis < info0.dim; ++axis)
+      if(config.periodic[axis] && dims0[axis] < info0.maxSpeed)
+        throw std::runtime_error(
+            "LBMEngine::benchDefines: LBM_BENCH_WALL_LEAN requires periodic "
+            "axis size >= lattice max speed");
+  }
   for(const auto& e : emitters_) validateEmitter(*e);
   const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
   shaderDir_  = shaderDir;
@@ -969,13 +979,55 @@ void LBMEngine::uploadFlagsAndInitial() {
                 static_cast<size_t>(tile.internal[0]) *
                     ((ly + e[1] + hv[1]) +
                      static_cast<size_t>(tile.internal[1]) * (lz + e[2] + hv[2]));
-            if((flags[nidx] & 0x7f) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+            if((flags[nidx] & 0x3f) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
               fast = false;
               break;
             }
           }
           if(fast) flags[idx] |= 0x80;
         }
+    // 「壁面のみ slow」印 (0x40、LBM_BENCH_WALL_LEAN 時のみ): fast でない
+    // 流体セルのうち、非流体の近傍が非周期面の外だけであるものに付ける。
+    // lbm_step.comp が近傍 flag 読みなしで反射方向を決められる。固体・
+    // 非活性・周期巻き戻し先の固体に接するセルには付かない。既定構成
+    // (define なし) では印を付けず flags は従来どおり。Collider pass は
+    // 印を付け直さないため再構築範囲内では消えるが、範囲外 (物体から
+    // 余白以上離れたセル) では近傍が変わらないので印は有効なまま。
+    if(hasBenchDefine("LBM_BENCH_WALL_LEAN")) {
+      for(int lz = 0; lz < tile.size[2]; ++lz)
+        for(int ly = 0; ly < tile.size[1]; ++ly)
+          for(int lx = 0; lx < tile.size[0]; ++lx) {
+            const int local[3] = {lx, ly, lz};
+            const size_t idx   = static_cast<size_t>(lx + hv[0]) +
+                               static_cast<size_t>(tile.internal[0]) *
+                                   ((ly + hv[1]) +
+                                    static_cast<size_t>(tile.internal[1]) * (lz + hv[2]));
+            if(flags[idx] != static_cast<uint8_t>(lbm::CellFlag::Fluid)) continue;
+            bool wallOnly = true;
+            for(const auto& e : info.e) {
+              const int ng[3] = {tile.origin[0] + local[0] + e[0],
+                                 tile.origin[1] + local[1] + e[1],
+                                 tile.origin[2] + local[2] + e[2]};
+              bool outsideNonPeriodic = false;
+              for(int axis = 0; axis < 3; ++axis)
+                if((ng[axis] < 0 || ng[axis] >= dims[axis]) &&
+                   !(axis < info.dim && config.periodic[axis]))
+                  outsideNonPeriodic = true;
+              if(outsideNonPeriodic) continue; // 壁/Zou-He ghost/角: 位置で決まる
+              const size_t nidx =
+                  static_cast<size_t>(lx + e[0] + hv[0]) +
+                  static_cast<size_t>(tile.internal[0]) *
+                      ((ly + e[1] + hv[1]) +
+                       static_cast<size_t>(tile.internal[1]) * (lz + e[2] + hv[2]));
+              // ドメイン内近傍と周期巻き戻し先 (halo flag) は流体でなければならない
+              if((flags[nidx] & 0x3f) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+                wallOnly = false;
+                break;
+              }
+            }
+            if(wallOnly) flags[idx] |= 0x40;
+          }
+    }
     uploadChunked(tile.flagsChunkNames, flags.data(), flags.size());
     if(hasColliderBuffers_)
       uploadChunked(tile.baseFlagsChunkNames, flags.data(), flags.size());

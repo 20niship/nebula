@@ -22,6 +22,11 @@
 //   Phase 1 ベンチ専用 (既定 off、物理結果は正しくない):
 //               LBM_BENCH_NO_FLAGS / NO_FASTPATH / NO_COLLIDE / NO_READ /
 //               NO_WRITE / SELF_WRITE / NO_FP16_CONVERT、LBM_WORKGROUP
+//               追加切り分け: FLAGS_READ_ALL_FAST (flags は読むが全セル
+//               fast) / FLAGS_CONST_SLOW_KEPT (flags 定数だが slow path
+//               保持) / SPLIT_PIPELINE (fast/slow を別 dispatch。エンジン
+//               が SPLIT_FAST / SPLIT_SLOW を付けた 2 カーネルを生成) /
+//               COLLIDER_AABB (Collider pass を物体 AABB だけ dispatch)
 //   Collider  : LBM_COLLIDERS (lbm_step.comp がセルごとの壁速度を読む。
 //               flags 再構築は lbm_collider.comp、Emitter 注入は
 //               lbm_emit.comp + LBM_EMIT_SHAPE。どちらも未使用時は

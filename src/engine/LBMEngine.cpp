@@ -55,6 +55,47 @@ float decodeHalf(uint16_t h) {
   return sign ? -v : v;
 }
 
+// Collider プリミティブの世界座標 AABB [m]。平面 (無限) とメッシュ SDF
+// (ローカル範囲がここでは分からない) は false (全領域 dispatch に戻す)。
+bool colliderWorldAABB(const ColliderPrimitive& c, glm::vec3& mn, glm::vec3& mx) {
+  const glm::vec3 pos(c.px, c.py, c.pz);
+  switch(static_cast<ColliderType>(c.type)) {
+    case ColliderType::SPHERE:
+      mn = pos - glm::vec3(c.radius);
+      mx = pos + glm::vec3(c.radius);
+      return true;
+    case ColliderType::CAPSULE: {
+      const glm::vec3 end = pos + glm::vec3(c.nx, c.ny, c.nz);
+      mn = glm::min(pos, end) - glm::vec3(c.radius);
+      mx = glm::max(pos, end) + glm::vec3(c.radius);
+      return true;
+    }
+    case ColliderType::BOX: {
+      const glm::mat3 r = glm::mat3_cast(glm::quat(c.qw, c.qx, c.qy, c.qz));
+      const glm::vec3 half(c.nx, c.ny, c.nz);
+      glm::vec3 ext(0.0f);
+      for(int row = 0; row < 3; ++row)
+        for(int col = 0; col < 3; ++col) ext[row] += std::abs(r[col][row]) * half[col];
+      mn = pos - ext;
+      mx = pos + ext;
+      return true;
+    }
+    case ColliderType::CYLINDER: {
+      const glm::vec3 axis =
+          glm::quat(c.qw, c.qx, c.qy, c.qz) * glm::vec3(0.0f, 0.0f, 1.0f);
+      glm::vec3 ext(0.0f);
+      for(int i = 0; i < 3; ++i)
+        ext[i] = c.nz * std::abs(axis[i]) +
+                 c.radius * std::sqrt(std::max(0.0f, 1.0f - axis[i] * axis[i]));
+      mn = pos - ext;
+      mx = pos + ext;
+      return true;
+    }
+    default:
+      return false; // PLANE / MESH_SDF
+  }
+}
+
 const char* latticeDefine(lbm::Lattice lattice) {
   switch(lattice) {
     case lbm::Lattice::D2Q5: return "LBM_LATTICE_D2Q5";
@@ -186,6 +227,12 @@ ShaderDefines LBMEngine::baseDefines() const {
   return defines;
 }
 
+bool LBMEngine::hasBenchDefine(const char* name) const {
+  for(const std::string& d : benchDefines)
+    if(d == name || d.rfind(std::string(name) + "=", 0) == 0) return true;
+  return false;
+}
+
 LBMEngine::PipelineSet& LBMEngine::pipelines() { return pipelineCache_.at(variantKey_); }
 
 ComputePipeline& LBMEngine::forceTargetPipeline() { return pipelines().step; }
@@ -206,12 +253,30 @@ void LBMEngine::createPipelines() {
     k.init(device_, attrBuf_.descriptorSetLayout, shaderDir_ + "/" + file + ".spv", defines);
   };
   load(set.step, "lbm_step.comp", stepDefines);
+  if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
+    // Phase 1 追加切り分け: fast/slow を別 pipeline に分ける試作。
+    ShaderDefines fastDefines = stepDefines;
+    fastDefines.push_back({"LBM_BENCH_SPLIT_FAST", "1"});
+    load(set.stepFast, "lbm_step.comp", fastDefines);
+    ShaderDefines slowDefines = stepDefines;
+    slowDefines.push_back({"LBM_BENCH_SPLIT_SLOW", "1"});
+    load(set.stepSlow, "lbm_step.comp", slowDefines);
+  }
   if(hasZouHe_) load(set.zouHe, "lbm_zouhe.comp", base);
   load(set.macro, "lbm_macroscopic.comp", base);
   load(set.init, "lbm_init.comp", base);
   if(decomposed_) load(set.halo, "lbm_halo.comp", base);
   if(config.computeSolidForce) load(set.reduce, "lbm_reduce.comp", base);
-  if(collidersEnabled_) load(set.collider, "lbm_collider.comp", base);
+  if(collidersEnabled_) {
+    // 全領域版は LBM_BENCH_COLLIDER_AABB を外してコンパイルする
+    // (AABB 版は箱 dispatch 前提のため、フォールバック時に使えない)
+    ShaderDefines colliderDefines;
+    for(const auto& d : base)
+      if(d.first != "LBM_BENCH_COLLIDER_AABB") colliderDefines.push_back(d);
+    load(set.collider, "lbm_collider.comp", colliderDefines);
+    if(hasBenchDefine("LBM_BENCH_COLLIDER_AABB"))
+      load(set.colliderAABB, "lbm_collider.comp", base);
+  }
 }
 
 uint32_t LBMEngine::addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes) {
@@ -321,6 +386,9 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
 void LBMEngine::cleanup() {
   for(auto& kv : pipelineCache_) {
     kv.second.step.cleanup();
+    kv.second.stepFast.cleanup();
+    kv.second.stepSlow.cleanup();
+    kv.second.colliderAABB.cleanup();
     kv.second.zouHe.cleanup();
     kv.second.macro.cleanup();
     kv.second.init.cleanup();
@@ -340,6 +408,7 @@ void LBMEngine::cleanup() {
   forceScratchBytes_ = forcePartialsBytes_ = 0;
   totalBricks_ = 0;
   activeBricks_.clear();
+  prevRecordedColliders_.clear();
   hasColliderBuffers_ = false;
   colliderIdx_        = 0;
   colliderBytes_      = 0;
@@ -1044,20 +1113,96 @@ uint32_t LBMEngine::uploadColliderMeshSDF(const LocalMeshSDF& grid) {
 void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
   validateUnits();
   const uint32_t cellsPerWord = fp16Native_ ? 2u : 4u;
+
+  // Phase 1 追加切り分け (LBM_BENCH_COLLIDER_AABB): flags 再構築 pass を
+  // 物体 AABB (今ステップ分と前ステップ分の和集合 + 余白) だけ dispatch
+  // する試作。和集合の外では flags・壁速度とも前ステップの値が全領域
+  // 再構築の結果と一致する (余白は fast 判定の近傍距離 + セル中心の
+  // 離散化分)。平面・メッシュ SDF・周期境界を跨ぐ物体・domain
+  // decomposition 時は全領域 dispatch に戻る (結果はどちらも同じ)。
+  bool useAABB = hasBenchDefine("LBM_BENCH_COLLIDER_AABB") && !decomposed_ &&
+                 !pendingColliders_.empty();
+  std::array<int, 3> boxLo{0, 0, 0}, boxHi{0, 0, 0}; // 全体セル座標 [lo, hi)
+  if(useAABB) {
+    glm::vec3 mn(1e30f), mx(-1e30f);
+    for(const auto* set : {&pendingColliders_, &prevRecordedColliders_})
+      for(const ColliderPrimitive& c : *set) {
+        glm::vec3 cmn, cmx;
+        if(!colliderWorldAABB(c, cmn, cmx)) useAABB = false;
+        mn = glm::min(mn, cmn);
+        mx = glm::max(mx, cmx);
+      }
+    if(useAABB) {
+      const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+      const int margin = info.maxSpeed + 2;
+      const int globalN[3] = {config.nx, config.ny, config.nz};
+      for(int axis = 0; axis < 3; ++axis) {
+        boxLo[axis] = static_cast<int>(std::floor((mn[axis] - origin[axis]) / cellSize)) -
+                      margin;
+        boxHi[axis] = static_cast<int>(std::ceil((mx[axis] - origin[axis]) / cellSize)) +
+                      margin;
+        if(axis < info.dim && config.periodic[axis] &&
+           (boxLo[axis] < 0 || boxHi[axis] > globalN[axis]))
+          useAABB = false; // 周期境界を跨ぐ物体は全領域に戻す
+        boxLo[axis] = std::max(boxLo[axis], -info.maxSpeed);
+        boxHi[axis] = std::min(boxHi[axis], globalN[axis] + info.maxSpeed);
+      }
+      if(info.dim == 2) { boxLo[2] = 0; boxHi[2] = 1; }
+    }
+  }
+
+  // FP16 native の 2 セル詰めワード書きは内部添字の偶奇が x の偶奇と
+  // 一致する場合 (ix 偶数) だけ使える
+  if(useAABB && fp16Native_)
+    for(const Tile& tile : tiles_)
+      if(tile.internal[0] % 2 != 0) useAABB = false;
+
+  const auto hv = haloVec(lbm::latticeInfo(config.lattice));
   for(const Tile& tile : tiles_) {
-    const uint32_t words =
-        static_cast<uint32_t>((tile.internalCells + cellsPerWord - 1) / cellsPerWord);
-    LBMSimPC pc   = buildPC(tile, words, parity);
-    pc.macroIdx   = tile.baseFlagsIdx;
-    pc.brickSize  = static_cast<uint32_t>(pendingColliders_.size()); // コライダー数
+    LBMSimPC pc;
+    uint32_t count;
+    if(useAABB) {
+      // タイル内部領域 (halo 込み全体座標) との交差を内部座標へ変換する
+      std::array<int, 3> lo, hi;
+      bool empty = false;
+      for(int axis = 0; axis < 3; ++axis) {
+        lo[axis] = std::max(boxLo[axis], tile.origin[axis] - hv[axis]) -
+                   tile.origin[axis] + hv[axis];
+        hi[axis] = std::min(boxHi[axis], tile.origin[axis] + tile.size[axis] + hv[axis]) -
+                   tile.origin[axis] + hv[axis];
+        if(hi[axis] <= lo[axis]) empty = true;
+      }
+      if(empty) continue;
+      // FP16 native は 2 セル詰めワードを丸ごと書くため x 開始を偶数へ寄せる
+      if(fp16Native_) lo[0] &= ~1;
+      const uint32_t unitX = fp16Native_ ? 2u : 1u;
+      const uint32_t countX =
+          (static_cast<uint32_t>(hi[0] - lo[0]) + unitX - 1u) / unitX;
+      count = countX * static_cast<uint32_t>(hi[1] - lo[1]) *
+              static_cast<uint32_t>(hi[2] - lo[2]);
+      pc = buildPC(tile, count, parity);
+      pc.faceParam[5]  = static_cast<float>(lo[0]);
+      pc.faceParam[6]  = static_cast<float>(lo[1]);
+      pc.faceParam[7]  = static_cast<float>(lo[2]);
+      pc.faceParam[8]  = static_cast<float>(countX);
+      pc.faceParam[9]  = static_cast<float>(hi[1] - lo[1]);
+      pc.faceParam[10] = static_cast<float>(hi[2] - lo[2]);
+    }
+    if(!useAABB) {
+      count = static_cast<uint32_t>((tile.internalCells + cellsPerWord - 1) / cellsPerWord);
+      pc    = buildPC(tile, count, parity);
+    }
+    pc.macroIdx     = tile.baseFlagsIdx;
+    pc.brickSize    = static_cast<uint32_t>(pendingColliders_.size()); // コライダー数
     pc.faceParam[0] = origin.x;
     pc.faceParam[1] = origin.y;
     pc.faceParam[2] = origin.z;
     pc.faceParam[3] = cellSize;
     pc.faceParam[4] = dt / cellSize;
-    dispatch(cmd, pipelines().collider, pc, words);
+    dispatch(cmd, useAABB ? pipelines().colliderAABB : pipelines().collider, pc, count);
   }
   computeBarrier(cmd);
+  prevRecordedColliders_ = pendingColliders_;
 }
 
 void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
@@ -1096,7 +1241,14 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       LBMSimPC pc = buildPC(tile, count, parity);
       if(config.brickSize > 0) pc.auxIdx = brickListIdx_;
       if(config.computeSolidForce) pc.macroIdx = forceScratchIdx_;
-      dispatch(cmd, pipelines().step, pc, count);
+      if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
+        // fast/slow 別 dispatch (試作)。書き込み先スロットは担当セルで
+        // 一意に決まるため 2 dispatch 間に barrier は要らない。
+        dispatch(cmd, pipelines().stepFast, pc, count);
+        dispatch(cmd, pipelines().stepSlow, pc, count);
+      } else {
+        dispatch(cmd, pipelines().step, pc, count);
+      }
     }
     computeBarrier(cmd);
     if(!aa) cur_ = 1 - cur_;

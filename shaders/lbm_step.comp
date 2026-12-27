@@ -23,15 +23,35 @@ void main() {
     // Phase 1 ベンチ専用: flags 読みを省き、全セル内部流体セルとして扱う
     // (空箱・周期境界のベンチ前提。物理結果は一般には正しくない)。
     uint rawFlag = LBM_FLAG_FAST;
+#elif defined(LBM_BENCH_FLAGS_CONST_SLOW_KEPT)
+    // Phase 1 追加切り分け: flags は読まず定数 (内部流体セル) だが、
+    // slow path をコンパイル時に消さない。push constant はコンパイラに
+    // 値が分からないため、下の到達しない分岐で slow path がバイナリに
+    // 残り、レジスタ圧・占有率は base に近い状態を保つ (lesCs <= 1e30
+    // 前提。ベンチ構成では 0.1)。no_flags との差 = slow path 肥大の寄与。
+    uint rawFlag = LBM_FLAG_FAST;
+    if (pc.lesCs > 1e30) rawFlag = LBM_FLUID;
 #else
     uint rawFlag = lbmFlagRaw(ii);
+#ifdef LBM_BENCH_FLAGS_READ_ALL_FAST
+    // Phase 1 追加切り分け: flags は読むが全セル fast path 扱いにする。
+    // slow path はコンパイル時に消えるが flags 読みは残るため、
+    // no_flags との差 = flags 読み自体のコスト、base との差 =
+    // slow path 肥大 + 端セルの slow 実行の寄与 (空箱・周期境界前提)。
+    rawFlag = (rawFlag & 0x7fu) | LBM_FLAG_FAST;
+#endif
 #endif
     if ((rawFlag & 0x7fu) != LBM_FLUID) return;
+#ifdef LBM_BENCH_SPLIT_SLOW
+    // Phase 1 追加切り分け (split_slow_pipeline の slow 側 dispatch):
+    // fast セルは fast 側カーネルが担当するのでここでは何もしない。
+    if ((rawFlag & LBM_FLAG_FAST) != 0u) return;
+#endif
 
     float f[LBM_Q];
     float fs[LBM_Q];
 
-#ifndef LBM_BENCH_NO_FASTPATH
+#if !defined(LBM_BENCH_NO_FASTPATH) && !defined(LBM_BENCH_SPLIT_SLOW)
     if ((rawFlag & LBM_FLAG_FAST) != 0u) {
         // 内部セル fast path: 全近傍がドメイン内の流体セルなので、
         // 近傍 flag 読み・周期 wrap・座標→添字変換を方向ごとに繰り返さず、
@@ -75,7 +95,13 @@ void main() {
 #endif
         return;
     }
-#endif // LBM_BENCH_NO_FASTPATH
+#endif // !LBM_BENCH_NO_FASTPATH && !LBM_BENCH_SPLIT_SLOW
+#ifdef LBM_BENCH_SPLIT_FAST
+    // Phase 1 追加切り分け (split_slow_pipeline の fast 側 dispatch):
+    // 非 fast セルは slow 側カーネルが担当する。ここで return するため
+    // 下の slow path はこのカーネルからコンパイル時に消える。
+    return;
+#endif
     for (int i = 0; i < LBM_Q; ++i) {
 #ifdef LBM_BENCH_NO_READ
         f[i] = LBM_W[i];

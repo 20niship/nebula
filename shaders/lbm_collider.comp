@@ -76,12 +76,45 @@ float evalColliders(vec3 p, out vec3 wallVelPhys) {
 }
 
 void main() {
-    uint wordIdx = lbmGid();
-    if (wordIdx >= pc.totalCells) return;
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
 #if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
     const uint cellsPerWord = 2u;
 #else
     const uint cellsPerWord = 4u;
+#endif
+    // 担当セル添字の列挙。通常は格納ワード単位 (競合回避)、
+    // LBM_BENCH_COLLIDER_AABB 時は物体 AABB 箱の中だけを dispatch する
+    // (faceParam[1].yzw = 箱最小内部座標、[2].x = x 方向スレッド数、
+    // [2].yz = 箱 y/z サイズ (ホスト側 float 配列では [5..10])。FP16 native は x 2 セル/スレッドで
+    // ワードを丸ごと書き、それ以外は 1 セル/スレッドで atomic バイト更新)。
+    uint idxs[4];
+    uint cellCount;
+    uint wordIdx = gid;
+#ifdef LBM_BENCH_COLLIDER_AABB
+    {
+        uint countX = uint(pc.faceParam[2].x);
+        uint sizeY = uint(pc.faceParam[2].y);
+        uint ux = gid % countX;
+        uint t = gid / countX;
+        ivec3 lo = ivec3(int(pc.faceParam[1].y), int(pc.faceParam[1].z),
+                         int(pc.faceParam[1].w));
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+        ivec3 internal = lo + ivec3(int(ux * 2u), int(t % sizeY), int(t / sizeY));
+        uint base = uint(internal.x) + pc.ix * (uint(internal.y) + pc.iy * uint(internal.z));
+        idxs[0] = base;
+        idxs[1] = base + 1u;
+        cellCount = 2u;
+        wordIdx = base >> 1;
+#else
+        ivec3 internal = lo + ivec3(int(ux), int(t % sizeY), int(t / sizeY));
+        idxs[0] = uint(internal.x) + pc.ix * (uint(internal.y) + pc.iy * uint(internal.z));
+        cellCount = 1u;
+#endif
+    }
+#else
+    cellCount = cellsPerWord;
+    for (uint k = 0u; k < cellsPerWord; ++k) idxs[k] = gid * cellsPerWord + k;
 #endif
     uint internalCells = lbmInternalCells();
     vec3 origin = pc.faceParam[0].xyz;
@@ -97,8 +130,8 @@ void main() {
     maxNeighborDist *= cellSize;
 
     uint packed = 0u;
-    for (uint k = 0u; k < cellsPerWord; ++k) {
-        uint idx = wordIdx * cellsPerWord + k;
+    for (uint k = 0u; k < cellCount; ++k) {
+        uint idx = idxs[k];
         if (idx >= internalCells) break;
         uint x = idx % pc.ix;
         uint t = idx / pc.ix;
@@ -167,6 +200,12 @@ void main() {
     }
 #if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
     buffers[pc.flagsIdx].data[wordIdx] = uint16_t(packed & 0xffffu);
+#elif defined(LBM_BENCH_COLLIDER_AABB)
+    // 1 セル/スレッド: 自分のバイトだけ atomic で差し替える (他バイトの
+    // And/Or と干渉しない)
+    uint shift = (idxs[0] & 3u) * 8u;
+    atomicAnd(buffers[pc.flagsIdx].data[idxs[0] >> 2], ~(0xffu << shift));
+    atomicOr(buffers[pc.flagsIdx].data[idxs[0] >> 2], (packed & 0xffu) << shift);
 #else
     buffers[pc.flagsIdx].data[wordIdx] = packed;
 #endif

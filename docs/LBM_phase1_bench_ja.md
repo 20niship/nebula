@@ -1,9 +1,12 @@
 # Phase 1 原因切り分けベンチ 解釈ガイド
 
-作成: 2026-12-27。ベース: nebula `feat/lbm`（75306ce）。
+作成: 2026-12-27。ベース: nebula `feat/lbm`（75306ce、追加切り分けは cfea59d）。
 本書は「修正」ではなく、実 GPU（RTX 3060）で原因を確定するための
 切り分けベンチの使い方と判定表である。原因確定と性能修正は、
 このベンチの結果を見てから行う。
+
+第一弾（cfea59d）の実 GPU 計測結果と解釈は §7、追加切り分け
+variant（flags 系 3 種・wg32・collider_aabb）は §2.1 と §4.1。
 
 制約の再確認: FluidX3D のコードは読まない・移植しない（公開論文と
 README 公表仕様のみ）。物理は Vulkan compute、機能は `#define` 切替、
@@ -58,6 +61,28 @@ Collider / Emitter は半径 n/8 の球を中心に置く。pass_skip 系は
 「有効化したまま dispatch だけ止める」ため、step 側の define
 （`LBM_COLLIDERS` 等）とバッファ確保は有効時のまま残る。
 
+### 2.1 追加切り分け variant（第一弾結果を受けて追加）
+
+第一弾で `no_flags` が AA FP32 1.94 倍 / AA FP16 3.09 倍 /
+AB FP32 1.12 倍 / AB FP16 1.89 倍【実測】と大きく効いたが、
+`no_flags` は (i) flags 読みの省略、(ii) rawFlag 定数化による
+slow path のコンパイル時消去、(iii) 端セルも fast path 実行、
+の 3 つを同時に変えている。これらを分離する。
+
+| variant | 変える要因 | 意図 |
+|---|---|---|
+| `flags_read_all_fast` | flags は読むが全セル fast 扱い（slow path は消える） | `no_flags` との差 = flags 読み自体。`base` との差 = slow path 肥大 + 端セルの slow 実行 |
+| `flags_const_slow_kept` | flags は定数だが slow path を保持（push constant への到達しない分岐で消去を防ぐ） | `no_flags` との差 = slow path 肥大（レジスタ圧・占有率）。flags 読みは無い |
+| `split_slow_pipeline` | fast/slow を別 pipeline・別 dispatch（全領域を 2 回 dispatch、担当外は flags 読み後 return。結果は base と一致） | slow path 分離で fast 側の占有率が回復するか。2 回 dispatch + flags 2 回読みの上乗せ込みで評価 |
+| `wg32` | workgroup 32 | wg64 が効いた構成でさらに小さい workgroup が効くか |
+| `collider_aabb` | Collider pass を物体 AABB（前ステップ分との和集合 + 余白）だけ dispatch（結果は `collider_on` と一致） | Collider 低下の主因である flags 再構築 pass の範囲絞り込み効果。平面・メッシュ SDF・周期境界を跨ぐ物体・分解時は全領域に戻る |
+
+`flags_const_slow_kept` の slow path 保持方法: rawFlag を定数
+`LBM_FLAG_FAST` にした上で `if (pc.lesCs > 1e30) rawFlag = LBM_FLUID;`
+という到達しない分岐を入れる。push constant の値はコンパイラに
+分からないため slow path がバイナリに残る（ベンチ構成では
+lesCs = 0.1 なので実行時は常に fast 側）。
+
 ## 3. metric の定義
 
 各値の種別を明記する。
@@ -110,6 +135,21 @@ PHASE0 の仮説: (a) AA の読み書き同一バッファによるアクセス�
 単独要因で説明できない場合は、速い variant 同士の組み合わせ
 （例: `no_collide` + `self_write`）を第二弾として追加する。
 
+### 4.1 追加切り分けの判定表
+
+| 観測 | 確定すること | 次の修正候補 |
+|---|---|---|
+| `flags_read_all_fast` ≒ `no_flags` ≫ `base` | flags 読みは無罪。slow path 肥大か端セル slow 実行が主因 | 下の 2 行で分離 |
+| `flags_read_all_fast` ≪ `no_flags` | flags 読み自体（1 B/cell の追加流量・依存）が主因 | flags を人口バッファへ埋め込む、読みのベクトル化等 |
+| `flags_const_slow_kept` ≪ `no_flags`（base 寄り） | slow path を含むカーネル肥大（レジスタ圧・占有率）が主因 | split pipeline 化、slow path の簡約、レジスタ圧削減 |
+| `flags_const_slow_kept` ≒ `no_flags` | 肥大は無罪。端セル（表面）の slow 実行そのものか flags 読みが主因 | `flags_read_all_fast` と合わせて判定。端セルなら fast 判定範囲の拡大 |
+| `split_slow_pipeline` ≫ `base`（no_flags に迫る） | 分離で占有率が回復する。2 回 dispatch の上乗せを引いても有効 | split を既定化（担当セルだけ dispatch する形への発展含む） |
+| `split_slow_pipeline` ≒ `base` | 分離しても回復しない（肥大以外が主因、または 2 回 dispatch が相殺） | flags 読み・端セル実行側へ |
+| `wg32` > `wg64` > `base` | 占有率律速が続いている | workgroup 既定変更 + レジスタ圧削減 |
+| `wg32` < `wg64` | wg64 が最適点 | wg64 既定化を検討 |
+| `collider_aabb` ≒ `base` | Collider 低下は pass の全領域 dispatch が主因で、AABB 化で解消 | AABB dispatch を既定化 |
+| `collider_aabb` ≒ `collider_on` | pass 範囲以外（step 側の壁速度読み等）が主因 | 壁速度の格納形式・読むセルの限定 |
+
 ## 5. スモーク結果（lavapipe）
 
 実 GPU 性能ではない。CSV が正しく出ることの確認用。
@@ -128,7 +168,66 @@ PHASE0 の仮説: (a) AA の読み書き同一バッファによるアクセス�
 
 ## 6. 未検証
 
-- 実 GPU での全構成数値（ユーザー計測待ち）。原因確定はその後。
-- Collider/Emitter 有効時の実 GPU 速度（本ベンチで初めて測る）。
+- 追加切り分け variant（§2.1）の実 GPU 数値（ユーザー計測待ち）。
+  原因確定はその後。
+- Collider/Emitter 有効時の実 GPU 速度は §7 で計測済み。
 - packed FP16 経路（native 非対応 GPU）の速度。
 - 256³ 以外の格子サイズでの傾向（96³ 参考値は PHASE0_ja.md §5.7）。
+
+## 7. 第一弾の実 GPU 計測結果と解釈（cfea59d）
+
+【実測: RTX 3060、256³、steps=30、reps=5 中央値、MLUPS。
+テスト 16 ケース通過】`no_read` / `no_write` は定数畳み込みの
+影響があり得るため判断に使わない。
+
+| variant | AA FP32 | AA FP16 | AB FP32 | AB FP16 |
+|---|---:|---:|---:|---:|
+| base | 1024 | 1283 | 1784 | 2082 |
+| no_flags | 1989 | 3966 | 1997 | 3935 |
+| no_fastpath | 983 | 985 | 1511 | 1453 |
+| no_collide | 1594 | 1571 | 1763 | 3193 |
+| self_write | 1043 | 1289 | 1462 | 2164 |
+| no_fp16_convert | — | 1303 | — | 2156 |
+| wg64 | 1487 | 1682 | 1689 | 2680 |
+| wg128 | 1131 | 1285 | 1750 | 2190 |
+| wg512 | 1023 | 1148 | 1712 | 2040 |
+| collider_on | 863 | 949 | 1218 | 1343 |
+| collider_pass_skip | 1022 | 1276 | 1768 | 2141 |
+| collider_no_wallvel | 858 | 960 | 1218 | 1355 |
+| emitter_on | 1041 | 1271 | 1728 | 2128 |
+
+base の帯域効率【理論: MLUPS × B/step / 360 GB/s】と
+FluidX3D 比【実測同士: FP32 1984 / FP16S 3557 MLUPS 基準】:
+
+| 構成 | MLUPS【実測】 | 帯域効率【理論】 | FluidX3D 比 |
+|---|---:|---:|---:|
+| AA FP32 | 1024 | 43% | 52% |
+| AA FP16 | 1283 | 27% | 36% |
+| AB FP32 | 1784 | 75% | 90% |
+| AB FP16 | 2082 | 44% | 59% |
+
+読み（推定）:
+
+- `no_flags` は AA FP32 1.94 倍 / AA FP16 3.09 倍 / AB FP32
+  1.12 倍 / AB FP16 1.89 倍。4 構成とも約 300 GB/s【理論】
+  （効率約 84%）に揃い、FluidX3D 比 100〜112% に達する。
+  つまり streaming 本体のアクセスパターンは帯域を出せており、
+  遅れは flags 周り（読み / slow path 肥大 / 端セル実行の
+  どれか）に集中している。分離は §2.1 の追加 variant で行う。
+- `wg64` が AA FP32 1.45 倍 / AA FP16 1.31 倍 / AB FP16
+  1.29 倍効く（AB FP32 は 0.95 倍で逆効果）ことは、
+  レジスタ圧・占有率律速の傍証【推定】。slow path を含む
+  カーネル肥大が原因の可能性がある。
+- `no_collide` は AB FP32 でほぼ不変（帯域律速）だが
+  AA と AB FP16 では 1.2〜1.5 倍効く。演算そのものより
+  占有率経由の影響と見るのが自然【推定】。
+- `self_write` はほぼ不変で、書き込み散らばり仮説 (a) は
+  主因ではない。`no_fp16_convert` もほぼ不変で、half 変換
+  仮説 (c) も主因ではない。FP16 の低効率は flags 周りと
+  占有率で説明できる可能性がある【推定】。
+- Collider 低下は 16〜36%（AA FP32 -16% / AA FP16 -26% /
+  AB FP32 -32% / AB FP16 -36%）。`collider_pass_skip` が
+  base 並みに戻り `collider_no_wallvel` では戻らないため、
+  主因は flags 再構築 pass の全領域 dispatch【推定】。
+  `collider_aabb` variant で範囲絞り込みの効果を測る。
+- Emitter はほぼ無影響（±3% 以内）。

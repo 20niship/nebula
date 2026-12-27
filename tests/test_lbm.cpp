@@ -876,3 +876,95 @@ TEST_CASE("LBM moving collider across a periodic boundary") {
     CHECK(maxDiff < 1e-5);
   }
 }
+
+TEST_CASE("LBM phase1 bench split pipeline and collider AABB match base") {
+  // Phase 1 追加切り分け variant のうち結果が base と一致するはずの
+  // split_slow_pipeline / collider_aabb を小格子で検証する。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+
+  // split: 静的固体マスクで slow セルを作り、AA/AB 両方で比較する
+  for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB}) {
+    std::vector<float> refRho, refVel;
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 24, 24);
+      cfg.streaming   = streaming;
+      LBMEngine engine;
+      engine.config = cfg;
+      if(variant == 1) engine.benchDefines = {"LBM_BENCH_SPLIT_PIPELINE"};
+      std::vector<uint8_t> mask(engine.cells(), 0);
+      for(int z = 0; z < 24; ++z)
+        for(int y = 0; y < 24; ++y)
+          for(int x = 0; x < 32; ++x) {
+            const double dx = x - 16, dy = y - 12, dz = z - 12;
+            if(dx * dx + dy * dy + dz * dz < 36) mask[x + 32 * (y + 24 * z)] = 1;
+          }
+      engine.setSolidMask(mask);
+      engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
+      h.initEngine(engine);
+      h.run(engine, 30);
+      std::vector<float> rho, vel;
+      engine.computeMacroscopicAndReadback(rho, vel);
+      engine.cleanup();
+      if(variant == 0) {
+        refRho = rho;
+        refVel = vel;
+      } else {
+        CAPTURE(static_cast<int>(streaming));
+        CHECK(maxFieldDiff(rho, refRho) < 1e-6);
+        CHECK(maxFieldDiff(vel, refVel) < 1e-6);
+      }
+    }
+  }
+
+  // collider_aabb: 移動する球 (前ステップ分 AABB 和集合が必要なケース)。
+  // FP32 (atomic バイト更新) と FP16 native (2 セル詰めワード書き) の両方。
+  struct Combo {
+    lbm::Streaming streaming;
+    lbm::Storage storage;
+    bool fp16Native;
+  };
+  for(const Combo combo : {Combo{lbm::Streaming::AA, lbm::Storage::FP32, true},
+                           Combo{lbm::Streaming::AB, lbm::Storage::FP16, true},
+                           Combo{lbm::Streaming::AA, lbm::Storage::FP16, false}}) {
+    std::vector<float> refRho, refVel;
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 36, 24, 24);
+      cfg.streaming   = combo.streaming;
+      cfg.storage     = combo.storage;
+      LBMEngine engine;
+      engine.config   = cfg;
+      engine.cellSize = 0.1f;
+      engine.dt       = 0.1f;
+      if(variant == 1) engine.benchDefines = {"LBM_BENCH_COLLIDER_AABB"};
+      engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
+      h.initEngine(engine, combo.fp16Native);
+      const glm::vec3 start{1.25f, 1.25f, 1.25f};
+      const glm::vec3 vel{0.02f, 0.01f, 0.0f};
+      for(int chunk = 0; chunk < 6; ++chunk) {
+        ColliderSet cols;
+        cols.addSphere(start + vel * (engine.dt * 5.0f * chunk), 0.5f, 0.3f, 0.0f, vel);
+        engine.setColliders(cols);
+        h.run(engine, 5);
+      }
+      std::vector<float> rho, vel3;
+      engine.computeMacroscopicAndReadback(rho, vel3);
+      CHECK(engine.computeStats().finite);
+      engine.cleanup();
+      if(variant == 0) {
+        refRho = rho;
+        refVel = vel3;
+      } else {
+        CAPTURE(static_cast<int>(combo.streaming));
+        CAPTURE(static_cast<int>(combo.storage));
+        CHECK(maxFieldDiff(rho, refRho) < 1e-6);
+        CHECK(maxFieldDiff(vel3, refVel) < 1e-6);
+      }
+    }
+  }
+}

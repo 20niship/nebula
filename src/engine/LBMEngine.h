@@ -66,6 +66,15 @@ public:
   // benchSkip*Pass: Collider / Emitter を有効化したまま pass の dispatch
   //   だけを止め、pass 自体のコストと step 側の読み (壁速度等) を分離する。
   //   物理結果は正しくなくなるためベンチ以外では使わないこと。
+  // 追加切り分け define (いずれも既定 off):
+  //   LBM_BENCH_FLAGS_READ_ALL_FAST / LBM_BENCH_FLAGS_CONST_SLOW_KEPT
+  //   LBM_BENCH_SPLIT_PIPELINE: fast/slow を別 pipeline・別 dispatch に
+  //     分ける試作 (結果は base と一致する。全領域を 2 回 dispatch し、
+  //     各カーネルは担当外セルを flags 読み後に return する)
+  //   LBM_BENCH_COLLIDER_AABB: Collider flags 再構築 pass を物体 AABB
+  //     (前ステップ分との和集合 + 余白) だけ dispatch する試作
+  //     (結果は base と一致する。平面・メッシュ SDF・周期境界を跨ぐ
+  //     物体・domain decomposition 時は全領域 dispatch に戻る)
   std::vector<std::string> benchDefines;
   bool benchSkipColliderPass = false;
   bool benchSkipEmitterPass  = false;
@@ -217,12 +226,15 @@ private:
   };
   struct PipelineSet {
     ComputePipeline step;
+    ComputePipeline stepFast; // LBM_BENCH_SPLIT_PIPELINE 時のみ
+    ComputePipeline stepSlow; // LBM_BENCH_SPLIT_PIPELINE 時のみ
     ComputePipeline zouHe;
     ComputePipeline macro;
     ComputePipeline init;
     ComputePipeline halo;
     ComputePipeline reduce;
     ComputePipeline collider;   // LBM_COLLIDERS variant のみ
+    ComputePipeline colliderAABB; // LBM_BENCH_COLLIDER_AABB 時のみ
     ComputePipeline emit[5];    // EmitterShape ごと (遅延生成)
     bool emitLoaded[5] = {};
   };
@@ -258,6 +270,9 @@ private:
   std::vector<std::shared_ptr<Emitter>> emitters_;
   std::vector<int> emitterStepsDone_;
   std::vector<ColliderPrimitive> pendingColliders_;
+  // 直前に recordColliders() したコライダー集合 (LBM_BENCH_COLLIDER_AABB の
+  // 前ステップ分 AABB 和集合用。既定動作では使わない)
+  std::vector<ColliderPrimitive> prevRecordedColliders_;
   bool collidersEnabled_ = false; // 一度でも setColliders() された (空でも flags 復元のため pass を回す)
   bool collidersDirty_   = false; // pendingColliders_ のアップロード待ち
   bool hasColliderBuffers_ = false;
@@ -268,6 +283,7 @@ private:
 
   PipelineSet& pipelines();
   ShaderDefines baseDefines() const;
+  bool hasBenchDefine(const char* name) const;
   void createPipelines();
   void validateUnits() const;
   void validateEmitter(const Emitter& e) const;

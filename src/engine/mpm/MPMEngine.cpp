@@ -4,6 +4,8 @@
 #include <cstring>
 #include <vector>
 
+namespace nebula {
+
 // F0-2: xyz = 変形勾配 F の列, w = 対角応力 (σ_xx / σ_yy / σ_zz)
 // B0-2: xyz = APIC アフィン行列 B の列, w = 非対角応力 (σ_xy / σ_xz / σ_yz)
 void MPMEngine::allocParticleExtras(uint32_t N, const glm::uvec3&) {
@@ -73,9 +75,9 @@ void MPMEngine::setState(const std::vector<std::vector<uint8_t>>& state) {
     if(!state[k].empty()) attrBuf_.uploadAt(kStateNames[k], state[k].data(), state[k].size(), 0, cmdPool_, queue_);
 }
 
-void MPMEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
+void MPMEngine::afterG2P(VkCommandBuffer cmd, const detail::MPMSimPC& pc) {
   if(separation <= 0.0f || nParticles_ == 0 || ++substepCount_ % uint32_t(std::max(1, separationInterval)) != 0) return;
-  MPMSimPC s         = pc;
+  detail::MPMSimPC s         = pc;
   s.phaseIdx         = separateIdx_;
   s.sortIdx          = 0;
   s.sortBuckets      = solidMask;
@@ -149,7 +151,7 @@ void MPMEngine::initNewParticleExtras(uint32_t first, uint32_t count) {
   attrBuf_.uploadAt("alpha", alpha.data(), VkDeviceSize(count) * 2 * sizeof(float), VkDeviceSize(first) * 2 * sizeof(float), cmdPool_, queue_);
 }
 
-void MPMEngine::fillPC(MPMSimPC& pc) const {
+void MPMEngine::fillPC(detail::MPMSimPC& pc) const {
   pc.M_friction   = M_friction;
   pc.q_cohesion   = q_cohesion;
   pc.q_max        = q_max;
@@ -157,3 +159,5 @@ void MPMEngine::fillPC(MPMSimPC& pc) const {
   pc.phaseIdx     = phaseIdx_;
   pc.surfaceTension = surfaceTension;
 }
+
+} // namespace nebula

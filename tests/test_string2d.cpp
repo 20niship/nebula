@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADERS = SHADER_DIR;
 
 // ── 自由落下 (ピン留めなし) ──────────────────────────────────────────────────

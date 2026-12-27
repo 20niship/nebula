@@ -16,6 +16,8 @@
 #include <vector>
 #include <vk_mem_alloc.h>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
@@ -262,7 +264,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     // 流体粒子 + 境界（スクリュー）を描画（バッファ上は非連続のため2回に分けて描画）
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx   = engine_.posIdx();
     pc.velIdx   = engine_.velIdx();
     pc.worldMin = glm::vec3(0.0f);

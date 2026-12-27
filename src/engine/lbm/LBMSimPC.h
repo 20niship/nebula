@@ -2,6 +2,8 @@
 #include <cstdint>
 #include "core/SimPC.h"
 
+namespace nebula::detail {
+
 // LBM (格子ボルツマン法) 専用 Push Constants (252 bytes)。
 // shaders/lbm/lbm_common.glsl の PC ブロックと手作業で同一レイアウトに保つこと。
 // ComputePipeline の push constant range は sizeof(SimPC)=252 bytes 共通
@@ -89,3 +91,5 @@ static_assert(sizeof(LBMSimPC) == 252, "LBMSimPC layout must match shaders/lbm/l
 
 // push constant range は全パイプライン共通で sizeof(SimPC) (ComputePipeline::buildPipeline)
 static_assert(sizeof(LBMSimPC) <= sizeof(SimPC), "LBMSimPC must fit within the shared push constant range (sizeof(SimPC))");
+
+} // namespace nebula::detail

@@ -15,6 +15,8 @@
 #include "engine/EngineBase.h"
 #include "core/SimPC.h"
 
+namespace nebula {
+
 struct FluidConfig {
   float particleRadius = 20.0f / 192.0f / 2.0f; // 唯一のサイズ知識源 (spacing = 2*radius)
 
@@ -46,9 +48,9 @@ struct FluidConfig {
     const float d = particleSpacing();
     return (uint32_t)(domainSize.x * domainSize.y * domainSize.z / (d * d * d));
   }
-  glm::uvec3 gridRes() const { return domain::gridRes(domainSize, cellSize); }
+  glm::uvec3 gridRes() const { return detail::gridRes(domainSize, cellSize); }
   // 空間ハッシュバッファの実要素数 (= cubeRes^3。gridRes.x*y*zではない点に注意)
-  uint32_t totalCells() const { return domain::hashCells(gridRes()); }
+  uint32_t totalCells() const { return detail::hashCells(gridRes()); }
   uint32_t nTotalMax() const { return fluidCount() + max_boundary; }
 
   // 粒子間距離 d と平滑化長 h から静止密度 ρ₀ を数値計算
@@ -120,7 +122,7 @@ public:
   uint32_t nBoundary = 0;
 
   // GPU側状態の唯一の格納先。バッファindex類はinit()/setAbsorbers()で一度だけ設定される。
-  SimPC pc_{};
+  detail::SimPC pc_{};
 
   // ── 吸収形状ディスクリプタ ───────────────────────────────────────────────────
   // type: 0=Sphere, 1=CylinderZ, 2=Box, 3=CapsuleZ
@@ -254,3 +256,5 @@ private:
 
   void computeBarrier(VkCommandBuffer cmd);
 };
+
+} // namespace nebula

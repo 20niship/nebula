@@ -11,6 +11,8 @@
 #include <cmath>
 #include <glm/gtc/quaternion.hpp>
 
+using namespace nebula;
+
 struct Args : public argparse::Args {
   int& nx = kwarg("nx", "grid size x").set_default(96);
   int& ny = kwarg("ny", "grid size y").set_default(48);
@@ -32,14 +34,14 @@ struct Args : public argparse::Args {
 int main(int argc, char* argv[]) {
   auto args = argparse::parse<Args>(argc, argv);
   try {
-    lbm::Config cfg;
-    cfg.lattice   = lbm_example::parseLattice(args.lattice, 3);
+    LBMConfig cfg;
+    cfg.lattice   = detail::parseLattice(args.lattice, 3);
     cfg.nx        = args.nx;
     cfg.ny        = args.ny;
     cfg.nz        = args.nz;
-    cfg.collision = lbm_example::parseCollision(args.collision);
-    cfg.streaming = lbm_example::parseStreaming(args.streaming);
-    cfg.storage   = lbm_example::parseStorage(args.storage);
+    cfg.collision = detail::parseCollision(args.collision);
+    cfg.streaming = detail::parseStreaming(args.streaming);
+    cfg.storage   = detail::parseStorage(args.storage);
     cfg.periodic  = {true, false, false}; // x 周期、y/z 壁
 
     HeadlessCtx ctx;
@@ -65,14 +67,14 @@ int main(int argc, char* argv[]) {
     engine.addEmitter(emitter);
 
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool,
-                ctx.computeQueue, lbm_example::SHADER_DIR_STR, ctx.supportsFp16Native);
+                ctx.computeQueue, detail::SHADER_DIR_STR, ctx.supportsFp16Native);
     std::printf("domain %.2f x %.2f x %.2f m, cellSize=%.3f m, dt=%.4f s, "
                 "tau=%.4f, u_lattice=%.4f\n",
                 domain.x, domain.y, domain.z, engine.cellSize, engine.dt,
                 engine.config.tau, uLat.x);
     std::printf("memory: %s\n", engine.memoryReport().describe().c_str());
 
-    lbm::StatsCsvWriter csv(args.out + ".csv");
+    LBMStatsCsvWriter csv(args.out + ".csv");
     const float sphereRadius = 0.18f * domain.y;
     const float boxOmega     = 1.5f; // [rad/s] z 軸まわり yaw
     int done = 0;
@@ -102,7 +104,7 @@ int main(int argc, char* argv[]) {
       ctx.submitCmd(cmd);
       done += chunk;
       if(done % args.stats_every == 0 || done == args.steps) {
-        const lbm::Stats s = engine.computeStats();
+        const LBMStats s = engine.computeStats();
         csv.writeRow(s, engine.dt * done);
         std::printf("step %6d t=%.3f s mass=%.4f max|u|=%.5f (lattice) "
                     "max|u|=%.3f m/s finite=%d\n",

@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <random>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 struct Args : public argparse::Args {

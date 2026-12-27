@@ -18,6 +18,8 @@
 #include <filesystem>
 #include <string>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 struct ExplosionArgs : public argparse::Args {

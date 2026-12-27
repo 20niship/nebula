@@ -16,6 +16,8 @@
 #include "core/ComputePipeline.h"
 #include "engine/EngineBase.h"
 
+namespace nebula {
+
 // Houdini Pyro 的なグリッド(オイラー)ソルバー。煙・火炎・爆発・粉塵。
 // 設定は config (core/PyroConfig.h)、発生源は Emitter、力は Force。使う機能の組に合わせてシェーダーを #define 付きでコンパイルする。
 class PyroEngine : public EngineBase {
@@ -25,10 +27,10 @@ public:
   float cellSize = 10.0f / 64.0f;            // 全軸共通のセルサイズ [m]
   PyroConfig config;
 
-  glm::uvec3 gridRes() const { return domain::gridRes(domainSize, cellSize); } // 各軸の実セル数 (nx,ny,nz)。2^n不要
-  uint32_t totalCells() const { return domain::linearCells(gridRes()); }  // GPU バッファ確保数/dispatch 数 (= nx*ny*nz)
-  uint32_t cellIndex(uint32_t x, uint32_t y, uint32_t z) const { return domain::linearIndex(gridRes(), x, y, z); }
-  uint32_t nGroups() const { return domain::nGroups(totalCells()); }
+  glm::uvec3 gridRes() const { return detail::gridRes(domainSize, cellSize); } // 各軸の実セル数 (nx,ny,nz)。2^n不要
+  uint32_t totalCells() const { return detail::linearCells(gridRes()); }  // GPU バッファ確保数/dispatch 数 (= nx*ny*nz)
+  uint32_t cellIndex(uint32_t x, uint32_t y, uint32_t z) const { return detail::linearIndex(gridRes(), x, y, z); }
+  uint32_t nGroups() const { return detail::nGroups(totalCells()); }
 
   void init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir);
   void cleanup();
@@ -154,14 +156,14 @@ private:
   ComputePipeline& pipeline(const char* source, const ShaderDefines& defines = {});
   ShaderDefines solidDefines() const; // COLLIDER / MOVING_COLLIDER
   void subStep(VkCommandBuffer cmd, float dt);
-  void emit(VkCommandBuffer cmd, const PyroSimPC& pc, float dt);
+  void emit(VkCommandBuffer cmd, const detail::PyroSimPC& pc, float dt);
   void coarsenSolid(VkCommandBuffer cmd);
-  void solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc);
-  void post(VkCommandBuffer cmd, const PyroSimPC& pc);
+  void solvePressure(VkCommandBuffer cmd, const detail::PyroSimPC& pc);
+  void post(VkCommandBuffer cmd, const detail::PyroSimPC& pc);
   void upres(VkCommandBuffer cmd, float dt);
-  PyroSimPC buildPC(float dt) const;
+  detail::PyroSimPC buildPC(float dt) const;
   void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, glm::uvec3 groups, const char* label);
-  void dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc, const char* label);
+  void dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const detail::PyroSimPC& pc, const char* label);
   void dispatchGrid3D(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, const char* label); // local (32,2,4) の 3D dispatch 用
   // step() 内の冗長 bind 省略用 (step() の先頭でリセットする。全 pipeline が同じ bindless layout)
   ComputePipeline* lastPipeline_ = nullptr;
@@ -185,3 +187,5 @@ private:
   uint32_t profQueryIndex_ = 0;
 #endif
 };
+
+} // namespace nebula

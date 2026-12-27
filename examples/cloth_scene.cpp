@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
@@ -233,7 +235,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx           = engine_.posIdx;
     pc.velIdx           = engine_.velIdx;
     pc.particleCount    = engine_.totalParticleCount();

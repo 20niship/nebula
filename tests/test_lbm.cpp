@@ -20,6 +20,8 @@
 #include <vector>
 #include <glm/gtc/quaternion.hpp>
 
+using namespace nebula;
+
 static const std::string SHADERS = SHADER_DIR;
 static constexpr double PI = 3.14159265358979323846;
 
@@ -52,8 +54,8 @@ struct Harness {
   }
 };
 
-lbm::Config baseConfig(lbm::Lattice lattice, int nx, int ny, int nz) {
-  lbm::Config cfg;
+LBMConfig baseConfig(LBMLattice lattice, int nx, int ny, int nz) {
+  LBMConfig cfg;
   cfg.lattice = lattice;
   cfg.nx = nx; cfg.ny = ny; cfg.nz = nz;
   cfg.tau = 0.8;
@@ -61,7 +63,7 @@ lbm::Config baseConfig(lbm::Lattice lattice, int nx, int ny, int nz) {
   return cfg;
 }
 
-double equilibrium(const lbm::LatticeInfo& info, int i, double rho,
+double equilibrium(const LBMLatticeInfo& info, int i, double rho,
                    const std::array<double, 3>& u) {
   const double eu = info.e[i][0] * u[0] + info.e[i][1] * u[1] + info.e[i][2] * u[2];
   const double u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
@@ -72,12 +74,12 @@ double equilibrium(const lbm::LatticeInfo& info, int i, double rho,
 } // namespace
 
 TEST_CASE("LBM lattice tables: equilibrium moments for all lattices") {
-  const lbm::Lattice all[] = {lbm::Lattice::D2Q5, lbm::Lattice::D2Q9, lbm::Lattice::D2Q13,
-                              lbm::Lattice::D2Q17, lbm::Lattice::D2Q21, lbm::Lattice::D3Q7,
-                              lbm::Lattice::D3Q13, lbm::Lattice::D3Q15, lbm::Lattice::D3Q19,
-                              lbm::Lattice::D3Q27, lbm::Lattice::D3Q33, lbm::Lattice::D3Q39};
-  for(lbm::Lattice lattice : all) {
-    const auto& info = lbm::latticeInfo(lattice);
+  const LBMLattice all[] = {LBMLattice::D2Q5, LBMLattice::D2Q9, LBMLattice::D2Q13,
+                              LBMLattice::D2Q17, LBMLattice::D2Q21, LBMLattice::D3Q7,
+                              LBMLattice::D3Q13, LBMLattice::D3Q15, LBMLattice::D3Q19,
+                              LBMLattice::D3Q27, LBMLattice::D3Q33, LBMLattice::D3Q39};
+  for(LBMLattice lattice : all) {
+    const auto& info = lbmLatticeInfo(lattice);
     CAPTURE(std::string(info.name));
     CHECK(info.q == static_cast<int>(info.e.size()));
     double mass = 0.0;
@@ -113,44 +115,44 @@ TEST_CASE("LBM lattice tables: equilibrium moments for all lattices") {
       CHECK(std::abs(mxxyy - info.cs2 * info.cs2) > 1e-6);
     }
     // bytes/cell 理論値表 (全格子 × AA/AB × FP16/FP32)
-    CHECK(lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AA, lbm::Storage::FP16) ==
+    CHECK(lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AA, LBMStorage::FP16) ==
           doctest::Approx(2.0 * info.q + 1.0));
-    CHECK(lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AA, lbm::Storage::FP32) ==
+    CHECK(lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AA, LBMStorage::FP32) ==
           doctest::Approx(4.0 * info.q + 1.0));
-    CHECK(lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AB, lbm::Storage::FP16) ==
+    CHECK(lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AB, LBMStorage::FP16) ==
           doctest::Approx(4.0 * info.q + 1.0));
-    CHECK(lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AB, lbm::Storage::FP32) ==
+    CHECK(lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AB, LBMStorage::FP32) ==
           doctest::Approx(8.0 * info.q + 1.0));
   }
 }
 
 TEST_CASE("LBM invalid combinations are rejected with reasons") {
-  auto cfg = baseConfig(lbm::Lattice::D2Q5, 32, 32, 1);
-  cfg.collision = lbm::Collision::Regularized;
+  auto cfg = baseConfig(LBMLattice::D2Q5, 32, 32, 1);
+  cfg.collision = LBMCollision::Regularized;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
-  cfg = baseConfig(lbm::Lattice::D3Q7, 16, 16, 16);
+  cfg = baseConfig(LBMLattice::D3Q7, 16, 16, 16);
   cfg.les = true;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
-  cfg = baseConfig(lbm::Lattice::D3Q13, 16, 16, 16);
-  cfg.collision = lbm::Collision::Regularized;
+  cfg = baseConfig(LBMLattice::D3Q13, 16, 16, 16);
+  cfg.collision = LBMCollision::Regularized;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
-  for(lbm::Lattice lattice : {lbm::Lattice::D2Q13, lbm::Lattice::D2Q17, lbm::Lattice::D2Q21,
-                              lbm::Lattice::D3Q33, lbm::Lattice::D3Q39, lbm::Lattice::D2Q5,
-                              lbm::Lattice::D3Q7}) {
-    const auto& info = lbm::latticeInfo(lattice);
+  for(LBMLattice lattice : {LBMLattice::D2Q13, LBMLattice::D2Q17, LBMLattice::D2Q21,
+                              LBMLattice::D3Q33, LBMLattice::D3Q39, LBMLattice::D2Q5,
+                              LBMLattice::D3Q7}) {
+    const auto& info = lbmLatticeInfo(lattice);
     cfg = baseConfig(lattice, 32, 32, info.dim == 3 ? 32 : 1);
     cfg.periodic = {false, true, true};
-    cfg.faces[0].type = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {0.05, 0.0, 0.0};
     CAPTURE(std::string(info.name));
     CHECK_THROWS(LBMEngine::validateConfig(cfg));
   }
-  cfg = baseConfig(lbm::Lattice::D2Q9, 64, 64, 1);
+  cfg = baseConfig(LBMLattice::D2Q9, 64, 64, 1);
   cfg.tiles = {2, 2, 1}; // AA + decomposition (Phase 2 項目2で対応)
   CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
   cfg.brickSize = 8; // sparse + decomposition (AA でも理由付きエラー)
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
-  cfg.streaming = lbm::Streaming::AB;
+  cfg.streaming = LBMStreaming::AB;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   cfg.brickSize = 0;
   CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
@@ -158,15 +160,15 @@ TEST_CASE("LBM invalid combinations are rejected with reasons") {
 
 TEST_CASE("LBM all lattices: GPU equilibrium init, mass conservation, TG smoke") {
   Harness h;
-  const lbm::Lattice all[] = {lbm::Lattice::D2Q5, lbm::Lattice::D2Q9, lbm::Lattice::D2Q13,
-                              lbm::Lattice::D2Q17, lbm::Lattice::D2Q21, lbm::Lattice::D3Q7,
-                              lbm::Lattice::D3Q13, lbm::Lattice::D3Q15, lbm::Lattice::D3Q19,
-                              lbm::Lattice::D3Q27, lbm::Lattice::D3Q33, lbm::Lattice::D3Q39};
-  for(lbm::Lattice lattice : all) {
-    const auto& info = lbm::latticeInfo(lattice);
+  const LBMLattice all[] = {LBMLattice::D2Q5, LBMLattice::D2Q9, LBMLattice::D2Q13,
+                              LBMLattice::D2Q17, LBMLattice::D2Q21, LBMLattice::D3Q7,
+                              LBMLattice::D3Q13, LBMLattice::D3Q15, LBMLattice::D3Q19,
+                              LBMLattice::D3Q27, LBMLattice::D3Q33, LBMLattice::D3Q39};
+  for(LBMLattice lattice : all) {
+    const auto& info = lbmLatticeInfo(lattice);
     CAPTURE(std::string(info.name));
     const int n = (info.dim == 2) ? 40 : 20;
-    lbm::Config cfg = baseConfig(lattice, n, n, info.dim == 3 ? n : 1);
+    LBMConfig cfg = baseConfig(lattice, n, n, info.dim == 3 ? n : 1);
     cfg.tau = 0.5 + 0.05 / info.cs2; // 全格子で nu=0.05 に揃える
     LBMEngine engine;
     engine.config = cfg;
@@ -200,9 +202,9 @@ TEST_CASE("LBM all lattices: GPU equilibrium init, mass conservation, TG smoke")
                                              equilibrium(info, i, 1.0, u)));
     }
     CHECK(maxDiff < 2e-6);
-    const lbm::Stats s0 = engine.computeStats();
+    const LBMStats s0 = engine.computeStats();
     h.run(engine, 40);
-    const lbm::Stats s1 = engine.computeStats();
+    const LBMStats s1 = engine.computeStats();
     CHECK(s1.finite);
     CHECK(std::abs(s1.mass - s0.mass) / s0.mass < 1e-5);
     CHECK(s1.kineticEnergy < s0.kineticEnergy);
@@ -216,8 +218,8 @@ TEST_CASE("LBM Poiseuille and Couette analytic profiles (D2Q9 TRT)") {
   const int nx = 8, ny = 32;
   const double tau = 0.8, nu = (tau - 0.5) / 3.0;
   { // Poiseuille: 体積力駆動、放物線プロファイル
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
-    cfg.collision = lbm::Collision::TRT;
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
+    cfg.collision = LBMCollision::TRT;
     cfg.periodic = {true, false, true};
     const double uMax = 0.05;
     const double gx = 8.0 * nu * uMax / (ny * ny);
@@ -245,8 +247,8 @@ TEST_CASE("LBM Poiseuille and Couette analytic profiles (D2Q9 TRT)") {
     engine.cleanup();
   }
   { // Couette: 上壁移動、線形プロファイル
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
-    cfg.collision = lbm::Collision::TRT;
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
+    cfg.collision = LBMCollision::TRT;
     cfg.periodic = {true, false, true};
     cfg.faces[3].velocity = {0.05, 0.0, 0.0};
     LBMEngine engine;
@@ -274,7 +276,7 @@ TEST_CASE("LBM Taylor-Green decay rate 2D and 3D") {
   { // 2D D2Q9
     const int n = 64;
     const double nu = 0.05;
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, n, n, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, n, n, 1);
     cfg.tau = nu * 3.0 + 0.5;
     LBMEngine engine;
     engine.config = cfg;
@@ -297,7 +299,7 @@ TEST_CASE("LBM Taylor-Green decay rate 2D and 3D") {
   { // 3D D3Q19
     const int n = 32;
     const double nu = 1.0 / 30.0;
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, n, n, n);
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, n, n, n);
     cfg.tau = nu * 3.0 + 0.5;
     LBMEngine engine;
     engine.config = cfg;
@@ -325,8 +327,8 @@ TEST_CASE("LBM lid-driven cavity vs Ghia et al. (Re=100)") {
   const int n = 64;
   const double uLid = 0.1, re = 100.0;
   const double nu = uLid * n / re;
-  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, n, n, 1);
-  cfg.collision = lbm::Collision::TRT;
+  LBMConfig cfg = baseConfig(LBMLattice::D2Q9, n, n, 1);
+  cfg.collision = LBMCollision::TRT;
   cfg.tau = nu * 3.0 + 0.5;
   cfg.periodic = {false, false, true};
   cfg.faces[3].velocity = {uLid, 0.0, 0.0};
@@ -362,7 +364,7 @@ TEST_CASE("LBM AA vs AB, sparse vs dense, decomposition vs single") {
       }
     return mask;
   };
-  auto runPops = [&](const lbm::Config& cfg, const std::vector<uint8_t>& mask, int steps) {
+  auto runPops = [&](const LBMConfig& cfg, const std::vector<uint8_t>& mask, int steps) {
     LBMEngine engine;
     engine.config = cfg;
     if(!mask.empty()) engine.setSolidMask(mask);
@@ -383,17 +385,17 @@ TEST_CASE("LBM AA vs AB, sparse vs dense, decomposition vs single") {
 
   const int nx = 64, ny = 48;
   const auto mask = makeMask(nx, ny);
-  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
-  cfg.collision = lbm::Collision::TRT;
+  LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
+  cfg.collision = LBMCollision::TRT;
   cfg.periodic = {true, false, true};
   cfg.bodyForce = {1e-5, 0.0, 0.0};
-  cfg.streaming = lbm::Streaming::AA;
+  cfg.streaming = LBMStreaming::AA;
   auto aa = runPops(cfg, mask, 201); // 奇数ステップ (AA 奇相の readback も検証)
-  cfg.streaming = lbm::Streaming::AB;
+  cfg.streaming = LBMStreaming::AB;
   auto ab = runPops(cfg, mask, 201);
   CHECK(maxDiff(aa.first, ab.first) < 1e-6);
 
-  cfg.streaming = lbm::Streaming::AA;
+  cfg.streaming = LBMStreaming::AA;
   cfg.brickSize = 8;
   auto sparse = runPops(cfg, mask, 201);
   CHECK(maxDiff(aa.first, sparse.first) < 1e-6);
@@ -401,7 +403,7 @@ TEST_CASE("LBM AA vs AB, sparse vs dense, decomposition vs single") {
   CHECK(sparse.second.second > 0);
 
   cfg.brickSize = 0;
-  cfg.streaming = lbm::Streaming::AB;
+  cfg.streaming = LBMStreaming::AB;
   cfg.tiles = {2, 2, 1};
   auto decomposed = runPops(cfg, mask, 201);
   CHECK(maxDiff(ab.first, decomposed.first) < 1e-6);
@@ -428,7 +430,7 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
     std::array<double, 3> force{0, 0, 0};
   };
   // 偶数 stepsEven まで進めて人口を読み、1 step 追加して再度読む
-  auto runCase = [&](const lbm::Config& cfg, const std::vector<uint8_t>& mask,
+  auto runCase = [&](const LBMConfig& cfg, const std::vector<uint8_t>& mask,
                      bool fp16Native, int stepsEven,
                      const std::vector<std::string>& benchDefines = {}) {
     LBMEngine engine;
@@ -465,17 +467,17 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
         const int dx = x - 32, dy = y - 24; // タイル境界 (32, 24) を跨ぐ円
         if(dx * dx + dy * dy < 81) mask[static_cast<size_t>(x) + nx * y] = 1;
       }
-    struct Combo { lbm::Storage storage; bool native; double tol; };
-    for(const Combo combo : {Combo{lbm::Storage::FP32, true, 1e-6},
-                             Combo{lbm::Storage::FP16, true, 1e-4},
-                             Combo{lbm::Storage::FP16, false, 1e-4}}) {
-      if(combo.storage == lbm::Storage::FP16 && combo.native &&
+    struct Combo { LBMStorage storage; bool native; double tol; };
+    for(const Combo combo : {Combo{LBMStorage::FP32, true, 1e-6},
+                             Combo{LBMStorage::FP16, true, 1e-4},
+                             Combo{LBMStorage::FP16, false, 1e-4}}) {
+      if(combo.storage == LBMStorage::FP16 && combo.native &&
          !h.ctx.supportsFp16Native)
         continue;
       CAPTURE(static_cast<int>(combo.storage));
       CAPTURE(combo.native);
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
-      cfg.collision     = lbm::Collision::TRT;
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
+      cfg.collision     = LBMCollision::TRT;
       cfg.storage       = combo.storage;
       cfg.periodic      = {true, false, true};
       cfg.faces[3].velocity = {0.04, 0.0, 0.0}; // 上壁移動
@@ -487,7 +489,7 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
       CAPTURE("wall-periodic-solid");
       checkMatch(single, decomp, combo.tol);
       // 分割バッファ併用 (halo exchange のチャンク参照を含む)
-      if(combo.storage == lbm::Storage::FP32) {
+      if(combo.storage == LBMStorage::FP32) {
         cfg.maxBufferBytes = 16 * 1024;
         auto splitDecomp   = runCase(cfg, mask, combo.native, 120);
         CAPTURE("split-decomp");
@@ -495,7 +497,7 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
       }
     }
     // wall_lean variant (既定 off) でも AA 分解が一致すること
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
     cfg.periodic     = {true, false, true};
     const std::vector<std::string> lean{"LBM_BENCH_WALL_LEAN"};
     auto single = runCase(cfg, mask, true, 60, lean);
@@ -516,7 +518,7 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
           if(dx * dx + dy * dy + dz * dz < 36)
             mask[x + n * (y + n * z)] = 1;
         }
-    lbm::Config cfg     = baseConfig(lbm::Lattice::D3Q19, n, n, n);
+    LBMConfig cfg     = baseConfig(LBMLattice::D3Q19, n, n, n);
     cfg.computeSolidForce = true;
     auto single = runCase(cfg, mask, true, 60);
     cfg.tiles   = {2, 2, 2};
@@ -537,7 +539,7 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
         const int dx = x - 16, dy = y - 18;
         if(dx * dx + dy * dy < 49) mask[static_cast<size_t>(x) + nx * y] = 1;
       }
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q13, nx, ny, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q13, nx, ny, 1);
     auto single     = runCase(cfg, mask, true, 80);
     cfg.tiles       = {3, 2, 1}; // タイル幅 16 x 18
     auto decomp     = runCase(cfg, mask, true, 80);
@@ -557,28 +559,28 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
       }
     // AB も含める: exchange を Zou-He の前に行わないと、接線方向の
     // タイル境界を跨いだ既知人口が Zou-He 読みに間に合わない
-    for(const auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB})
-    for(const auto storage : {lbm::Storage::FP32, lbm::Storage::FP16}) {
+    for(const auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
+    for(const auto storage : {LBMStorage::FP32, LBMStorage::FP16}) {
       CAPTURE(static_cast<int>(streaming));
       CAPTURE(static_cast<int>(storage));
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
       cfg.streaming   = streaming;
       cfg.storage     = storage;
       cfg.periodic    = {false, false, true};
-      cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+      cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
       cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-      cfg.faces[1].type     = lbm::FaceBC::ZouHeDensity;
+      cfg.faces[1].type     = LBMFaceBC::ZouHeDensity;
       cfg.faces[1].density  = 1.0;
       const bool native = false; // FP16 は packed 経路で検証する
       auto single       = runCase(cfg, mask, native, 100);
       // AA はタイル幅 6 x 12。AB は分布バッファ 2 本/タイルで
       // 16 タイルだと bindless 予算 (48) を超えるため 8 タイルにする
-      cfg.tiles = (streaming == lbm::Streaming::AA)
+      cfg.tiles = (streaming == LBMStreaming::AA)
                       ? std::array<int, 3>{8, 2, 1}
                       : std::array<int, 3>{4, 2, 1};
       auto decomp       = runCase(cfg, mask, native, 100);
       CAPTURE("zouhe");
-      checkMatch(single, decomp, storage == lbm::Storage::FP32 ? 1e-6 : 1e-4);
+      checkMatch(single, decomp, storage == LBMStorage::FP32 ? 1e-6 : 1e-4);
     }
   }
 
@@ -586,7 +588,7 @@ TEST_CASE("LBM AA domain decomposition matches single domain") {
   // 人口は Collider 固体セルの不定スロットを含むため巨視量で比較する。
   {
     auto runColliderEmitter = [&](std::array<int, 3> tiles) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 32, 1);
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 48, 32, 1);
       cfg.periodic    = {true, false, true};
       cfg.tiles       = tiles;
       LBMEngine engine;
@@ -642,16 +644,16 @@ TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
 
   struct Result {
     std::vector<float> pops, rho, vel;
-    lbm::Stats stats;
+    LBMStats stats;
     std::array<double, 3> force{0, 0, 0};
     std::vector<char> vti;
   };
   auto runCase = [&](size_t chunkBytes, const std::string& vtiPath) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 32, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 48, 32, 1);
     cfg.periodic    = {false, false, true};
-    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-    cfg.faces[1].type     = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].type     = LBMFaceBC::ZouHeDensity;
     cfg.faces[1].density  = 1.0;
     cfg.tiles             = {2, 2, 1}; // AA 分解併用
     cfg.computeSolidForce = true;
@@ -694,9 +696,9 @@ TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
     engine.writeVTI(vtiPath, 0.2);
     r.vti = readFile(vtiPath);
 
-    // writeVTI ストリーミング版が lbm::writeVTI (全体配列版) と
+    // writeVTI ストリーミング版が writeVTI (全体配列版) と
     // バイト一致すること (速度換算・Collider mask 込み)
-    lbm::VtiField field;
+    VtiField field;
     field.nx      = 48;
     field.ny      = 32;
     field.nz      = 1;
@@ -711,7 +713,7 @@ TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
     for(size_t i = 0; i < field.solidMask.size(); ++i)
       if(field.density[i] == 0.0f && !inactive[i]) field.solidMask[i] = 1;
     const std::string expectedPath = vtiPath + ".expected";
-    lbm::writeVTI(expectedPath, field);
+    writeVTI(expectedPath, field);
     CHECK(r.vti == readFile(expectedPath));
     engine.cleanup();
     return r;
@@ -729,7 +731,7 @@ TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
 
   // sparse brick リストのストリーミング upload
   auto runSparse = [&](size_t chunkBytes) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 24, 24, 24);
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
     cfg.brickSize   = 6;
     LBMEngine engine;
     engine.config                 = cfg;
@@ -756,7 +758,7 @@ TEST_CASE("LBM host memory streaming: tiny transfer chunk matches default") {
 
   // 不正な chunk サイズは理由付きエラー
   LBMEngine bad;
-  bad.config                    = baseConfig(lbm::Lattice::D2Q9, 16, 16, 1);
+  bad.config                    = baseConfig(LBMLattice::D2Q9, 16, 16, 1);
   bad.hostTransferChunkBytes    = 8;
   CHECK_THROWS(h.initEngine(bad));
 }
@@ -769,7 +771,7 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
 
   // 不正設定は理由付きエラー
   {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 64, 32, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 64, 32, 1);
     cfg.faces[1].spongeWidth    = 16; // 周期面には設定できない
     cfg.faces[1].spongeStrength = 0.05;
     CHECK_THROWS(LBMEngine::validateConfig(cfg));
@@ -797,11 +799,11 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
   // t=160..320 で測る。sponge 幅 48・強さ 0.05 で大きく下がること。
   auto reflectionMetric = [&](int spongeWidth, double spongeStrength) {
     const int nx = 256, ny = 16;
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
     cfg.periodic    = {false, true, true};
-    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-    cfg.faces[1].type           = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].type           = LBMFaceBC::ZouHeDensity;
     cfg.faces[1].density        = 1.0;
     cfg.faces[1].spongeWidth    = spongeWidth;
     cfg.faces[1].spongeStrength = spongeStrength;
@@ -832,7 +834,7 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
           ++cnt;
         }
     }
-    const lbm::Stats s = engine.computeStats();
+    const LBMStats s = engine.computeStats();
     CHECK(s.finite);
     CHECK(s.maxSpeed < 0.1);
     engine.cleanup();
@@ -847,16 +849,16 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
 
   // 一致性: AA vs AB、分解 vs 単一、FP16 (閾値 1e-4 以上)、
   // sponge off (width=0) は従来結果と完全一致
-  auto runPops = [&](lbm::Streaming streaming, lbm::Storage storage,
+  auto runPops = [&](LBMStreaming streaming, LBMStorage storage,
                      bool native, std::array<int, 3> tiles, int spongeWidth) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 64, 32, 1);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 64, 32, 1);
     cfg.streaming   = streaming;
     cfg.storage     = storage;
     cfg.tiles       = tiles;
     cfg.periodic    = {false, false, true};
-    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-    cfg.faces[1].type           = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].type           = LBMFaceBC::ZouHeDensity;
     cfg.faces[1].density        = 1.0;
     cfg.faces[1].spongeWidth    = spongeWidth;
     cfg.faces[1].spongeStrength = 0.05;
@@ -877,25 +879,25 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
     engine.cleanup();
     return pops;
   };
-  auto aaSingle = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {1, 1, 1}, 16);
-  auto abSingle = runPops(lbm::Streaming::AB, lbm::Storage::FP32, true, {1, 1, 1}, 16);
-  auto aaDecomp = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {2, 2, 1}, 16);
+  auto aaSingle = runPops(LBMStreaming::AA, LBMStorage::FP32, true, {1, 1, 1}, 16);
+  auto abSingle = runPops(LBMStreaming::AB, LBMStorage::FP32, true, {1, 1, 1}, 16);
+  auto aaDecomp = runPops(LBMStreaming::AA, LBMStorage::FP32, true, {2, 2, 1}, 16);
   CHECK(maxDiff(aaSingle, abSingle) < 1e-6);
   CHECK(maxDiff(aaSingle, aaDecomp) < 1e-6);
-  auto aaFp16 = runPops(lbm::Streaming::AA, lbm::Storage::FP16, false, {2, 2, 1}, 16);
+  auto aaFp16 = runPops(LBMStreaming::AA, LBMStorage::FP16, false, {2, 2, 1}, 16);
   CHECK(maxDiff(aaDecomp, aaFp16) < 1e-3); // FP16 丸め差 (閾値は 1e-4 以上)
-  auto offA = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {1, 1, 1}, 0);
-  auto offB = runPops(lbm::Streaming::AA, lbm::Storage::FP32, true, {1, 1, 1}, 0);
+  auto offA = runPops(LBMStreaming::AA, LBMStorage::FP32, true, {1, 1, 1}, 0);
+  auto offB = runPops(LBMStreaming::AA, LBMStorage::FP32, true, {1, 1, 1}, 0);
   CHECK(maxDiff(offA, offB) == 0.0);
 
   // 安定性: 円柱チャネル + sponge 出口を長めに回す
   {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 192, 64, 1);
-    cfg.collision   = lbm::Collision::TRT;
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 192, 64, 1);
+    cfg.collision   = LBMCollision::TRT;
     cfg.periodic    = {false, false, true};
-    cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-    cfg.faces[1].type           = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].type           = LBMFaceBC::ZouHeDensity;
     cfg.faces[1].density        = 1.0;
     cfg.faces[1].spongeWidth    = 32;
     cfg.faces[1].spongeStrength = 0.05;
@@ -912,7 +914,7 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
     h.initEngine(engine);
     const double mass0 = engine.computeStats().mass;
     h.run(engine, 1500);
-    const lbm::Stats s = engine.computeStats();
+    const LBMStats s = engine.computeStats();
     CHECK(s.finite);
     CHECK(s.maxSpeed < 0.2);
     CHECK(s.maxSpeed > 0.03); // 流れが塞がれていない
@@ -923,9 +925,9 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
 
 TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   Harness h;
-  auto runVel = [&](lbm::Storage storage, bool native) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 32, 32);
-    cfg.collision = lbm::Collision::TRT;
+  auto runVel = [&](LBMStorage storage, bool native) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 32);
+    cfg.collision = LBMCollision::TRT;
     cfg.storage = storage;
     cfg.periodic = {false, false, false};
     cfg.faces[5].velocity = {0.1, 0.0, 0.0};
@@ -939,11 +941,11 @@ TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
     std::vector<float> rho, vel;
     engine.computeMacroscopicAndReadback(rho, vel);
     engine.cleanup();
-    return std::tuple<std::vector<float>, bool, lbm::MemoryReport>{vel, isNative, mem};
+    return std::tuple<std::vector<float>, bool, LBMMemoryReport>{vel, isNative, mem};
   };
-  auto [vel32, native32, mem32] = runVel(lbm::Storage::FP32, true);
-  auto [vel16, native16, mem16] = runVel(lbm::Storage::FP16, true);
-  auto [vel16p, native16p, mem16p] = runVel(lbm::Storage::FP16, false);
+  auto [vel32, native32, mem32] = runVel(LBMStorage::FP32, true);
+  auto [vel16, native16, mem16] = runVel(LBMStorage::FP16, true);
+  auto [vel16p, native16p, mem16p] = runVel(LBMStorage::FP16, false);
   auto relErr = [&](const std::vector<float>& v) {
     double err2 = 0, ref2 = 0;
     for(size_t i = 0; i < v.size(); ++i) {
@@ -962,8 +964,8 @@ TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   CHECK(mem16p.allocatedBytesPerCell >= mem16.allocatedBytesPerCell);
 
   // 大きめ格子での実確保量 (halo 固定費込みでも 45 B/cell 未満)
-  lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 64, 64, 64);
-  cfg.storage = lbm::Storage::FP16;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 64, 64, 64);
+  cfg.storage = LBMStorage::FP16;
   LBMEngine engine;
   engine.config = cfg;
   h.initEngine(engine);
@@ -978,13 +980,13 @@ TEST_CASE("LBM Zou-He channel and solid force (cylinder)") {
   const int nx = 192, ny = 96;
   const double diameter = 16.0, uIn = 0.05, re = 100.0;
   const double nu = uIn * diameter / re;
-  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
-  cfg.collision = lbm::Collision::TRT;
+  LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
+  cfg.collision = LBMCollision::TRT;
   cfg.tau = nu * 3.0 + 0.5;
   cfg.periodic = {false, false, true};
-  cfg.faces[0].type = lbm::FaceBC::ZouHeVelocity;
+  cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
   cfg.faces[0].velocity = {uIn, 0.0, 0.0};
-  cfg.faces[1].type = lbm::FaceBC::ZouHeDensity;
+  cfg.faces[1].type = LBMFaceBC::ZouHeDensity;
   cfg.faces[1].density = 1.0;
   cfg.computeSolidForce = true;
   std::vector<uint8_t> mask(static_cast<size_t>(nx) * ny, 0);
@@ -1029,8 +1031,8 @@ TEST_CASE("LBM high-Re stability with LES") {
   const double uLid = 0.1, re = 3000.0;
   const double nu = uLid * n / re;
   auto runCavity = [&](bool les) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, n, n, 1);
-    cfg.collision = lbm::Collision::Regularized;
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, n, n, 1);
+    cfg.collision = LBMCollision::Regularized;
     cfg.tau = nu * 3.0 + 0.5;
     cfg.periodic = {false, false, true};
     cfg.faces[3].velocity = {uLid, 0.0, 0.0};
@@ -1040,14 +1042,14 @@ TEST_CASE("LBM high-Re stability with LES") {
     engine.config = cfg;
     h.initEngine(engine);
     h.run(engine, 4000);
-    const lbm::Stats s = engine.computeStats();
+    const LBMStats s = engine.computeStats();
     engine.cleanup();
     return s;
   };
-  const lbm::Stats withLes = runCavity(true);
+  const LBMStats withLes = runCavity(true);
   CHECK(withLes.finite);
   CHECK(withLes.maxSpeed < 1.0);
-  const lbm::Stats withoutLes = runCavity(false);
+  const LBMStats withoutLes = runCavity(false);
   // LES 無しでは発散するか、少なくとも物理的でない速度に達する
   CHECK((!withoutLes.finite || withoutLes.maxSpeed > 0.5));
 }
@@ -1064,7 +1066,7 @@ TEST_CASE("LBM units, emitter/collider validation errors") {
   const glm::vec3 c = engine.cellCenterWorld({0, 0, 0});
   CHECK(c.x == doctest::Approx(1.05f));
   CHECK(c.z == doctest::Approx(3.05f));
-  engine.config.lattice = lbm::Lattice::D3Q19;
+  engine.config.lattice = LBMLattice::D3Q19;
   engine.setViscosityPhysical(1.0e-3); // nu_lat = 1e-3*0.02/0.01 = 0.002
   CHECK(engine.viscosity() == doctest::Approx(0.002));
   CHECK(engine.viscosityPhysical() == doctest::Approx(1.0e-3));
@@ -1110,19 +1112,19 @@ TEST_CASE("LBM units, emitter/collider validation errors") {
 TEST_CASE("LBM moving sphere collider (AA/AB, FP16/FP32, sparse, decomposition)") {
   Harness h;
   struct Combo {
-    lbm::Streaming streaming;
-    lbm::Storage storage;
+    LBMStreaming streaming;
+    LBMStorage storage;
     bool fp16Native;
     int brick;
     std::array<int, 3> tiles;
   };
   const Combo combos[] = {
-      {lbm::Streaming::AA, lbm::Storage::FP32, true, 0, {1, 1, 1}},
-      {lbm::Streaming::AB, lbm::Storage::FP16, false, 0, {2, 1, 1}}, // packed + 分解
-      {lbm::Streaming::AA, lbm::Storage::FP16, true, 6, {1, 1, 1}},  // native + sparse
+      {LBMStreaming::AA, LBMStorage::FP32, true, 0, {1, 1, 1}},
+      {LBMStreaming::AB, LBMStorage::FP16, false, 0, {2, 1, 1}}, // packed + 分解
+      {LBMStreaming::AA, LBMStorage::FP16, true, 6, {1, 1, 1}},  // native + sparse
   };
   for(const Combo& combo : combos) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 36, 24, 24);
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 36, 24, 24);
     cfg.streaming = combo.streaming;
     cfg.storage   = combo.storage;
     cfg.brickSize = combo.brick;
@@ -1145,7 +1147,7 @@ TEST_CASE("LBM moving sphere collider (AA/AB, FP16/FP32, sparse, decomposition)"
     std::vector<float> rho, vel3;
     engine.computeMacroscopicAndReadback(rho, vel3);
     auto idx = [](int x, int y, int z) { return x + 36 * (y + 24 * z); };
-    const lbm::Stats s = engine.computeStats();
+    const LBMStats s = engine.computeStats();
     CHECK(s.finite);
     CHECK(s.maxSpeed < 0.3);
     // 球中心 (x=14 セル付近) は固体: 速度 0
@@ -1169,7 +1171,7 @@ TEST_CASE("LBM moving sphere collider (AA/AB, FP16/FP32, sparse, decomposition)"
 
 TEST_CASE("LBM collider primitive types and mesh SDF") {
   Harness h;
-  lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 24, 24);
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
   LBMEngine engine;
   engine.config   = cfg;
   engine.cellSize = 0.1f;
@@ -1213,7 +1215,7 @@ TEST_CASE("LBM collider primitive types and mesh SDF") {
 
 TEST_CASE("LBM rotating box collider drags fluid") {
   Harness h;
-  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 48, 1);
+  LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 48, 48, 1);
   LBMEngine engine;
   engine.config   = cfg;
   engine.cellSize = 0.1f;  // 4.8 x 4.8 m
@@ -1232,7 +1234,7 @@ TEST_CASE("LBM rotating box collider drags fluid") {
   }
   std::vector<float> rho, vel;
   engine.computeMacroscopicAndReadback(rho, vel);
-  const lbm::Stats s = engine.computeStats();
+  const LBMStats s = engine.computeStats();
   CHECK(s.finite);
   CHECK(s.maxSpeed < 0.5);
   CHECK(rho[24 + 48 * 24] == 0.0f); // 箱中心は固体
@@ -1252,7 +1254,7 @@ TEST_CASE("LBM emitter inflow (all shapes, center_vel, step_count, radial)") {
   Harness h;
   // 全形状スモーク (3D): 目標速度 0.2 m/s、換算係数 0.5 で格子速度 0.1
   for(int shape = 0; shape < 5; ++shape) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 24, 24, 24);
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
     LBMEngine engine;
     engine.config   = cfg;
     engine.cellSize = 0.1f;
@@ -1298,7 +1300,7 @@ TEST_CASE("LBM emitter inflow (all shapes, center_vel, step_count, radial)") {
     engine.addEmitter(e);
     h.initEngine(engine);
     h.run(engine, 5);
-    const lbm::Stats s = engine.computeStats();
+    const LBMStats s = engine.computeStats();
     CAPTURE(shape);
     CHECK(s.finite);
     CHECK(s.maxSpeed > 0.03);
@@ -1306,7 +1308,7 @@ TEST_CASE("LBM emitter inflow (all shapes, center_vel, step_count, radial)") {
   }
 
   // center_vel / step_count / 放射速度 (2D)
-  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 32, 1);
+  LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 48, 32, 1);
   LBMEngine engine;
   engine.config   = cfg;
   engine.cellSize = 0.1f;
@@ -1358,9 +1360,9 @@ TEST_CASE("LBM moving collider across a periodic boundary") {
   // 半分ずらせば同じ流れ場になる (接線方向の壁速度も含めて)。
   Harness h;
   constexpr int N = 32;
-  for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB}) {
+  for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB}) {
     auto run = [&](float centerX) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, N, N, 1);
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, N, N, 1);
       cfg.streaming   = streaming;
       LBMEngine engine;
       engine.config = cfg;
@@ -1406,10 +1408,10 @@ TEST_CASE("LBM phase1 bench split pipeline and collider AABB default match full"
   };
 
   // split: 静的固体マスクで slow セルを作り、AA/AB 両方で比較する
-  for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB}) {
+  for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB}) {
     std::vector<float> refRho, refVel;
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 24, 24);
+      LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
       cfg.streaming   = streaming;
       LBMEngine engine;
       engine.config = cfg;
@@ -1443,16 +1445,16 @@ TEST_CASE("LBM phase1 bench split pipeline and collider AABB default match full"
   // ケース) で、全領域 dispatch (LBM_BENCH_COLLIDER_FULL) と一致すること。
   // FP32 (atomic バイト更新) と FP16 native (2 セル詰めワード書き) の両方。
   struct Combo {
-    lbm::Streaming streaming;
-    lbm::Storage storage;
+    LBMStreaming streaming;
+    LBMStorage storage;
     bool fp16Native;
   };
-  for(const Combo combo : {Combo{lbm::Streaming::AA, lbm::Storage::FP32, true},
-                           Combo{lbm::Streaming::AB, lbm::Storage::FP16, true},
-                           Combo{lbm::Streaming::AA, lbm::Storage::FP16, false}}) {
+  for(const Combo combo : {Combo{LBMStreaming::AA, LBMStorage::FP32, true},
+                           Combo{LBMStreaming::AB, LBMStorage::FP16, true},
+                           Combo{LBMStreaming::AA, LBMStorage::FP16, false}}) {
     std::vector<float> refRho, refVel;
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 36, 24, 24);
+      LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 36, 24, 24);
       cfg.streaming   = combo.streaming;
       cfg.storage     = combo.storage;
       LBMEngine engine;
@@ -1500,32 +1502,32 @@ TEST_CASE("LBM periodic edge fast path matches slow path") {
     return d;
   };
   struct Case {
-    lbm::Lattice lattice;
+    LBMLattice lattice;
     int nx, ny, nz;
     std::array<bool, 3> periodic;
     bool solidAtEdge;
   };
   const Case cases[] = {
-      {lbm::Lattice::D3Q19, 32, 24, 24, {true, true, true}, false},
-      {lbm::Lattice::D3Q19, 32, 24, 24, {true, true, true}, true},
-      {lbm::Lattice::D3Q19, 32, 24, 24, {true, false, false}, true},
-      {lbm::Lattice::D2Q9, 48, 32, 1, {true, true, true}, true},
-      {lbm::Lattice::D3Q27, 24, 20, 20, {true, true, true}, true},
+      {LBMLattice::D3Q19, 32, 24, 24, {true, true, true}, false},
+      {LBMLattice::D3Q19, 32, 24, 24, {true, true, true}, true},
+      {LBMLattice::D3Q19, 32, 24, 24, {true, false, false}, true},
+      {LBMLattice::D2Q9, 48, 32, 1, {true, true, true}, true},
+      {LBMLattice::D3Q27, 24, 20, 20, {true, true, true}, true},
   };
   int caseIdx = 0;
   for(const Case& c : cases) {
     ++caseIdx;
-    for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB})
+    for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
       // FP16 と偶数ステップは代表ケースのみ (シェーダーコンパイル削減)
       for(auto storage : (caseIdx <= 2
-                              ? std::vector<lbm::Storage>{lbm::Storage::FP32,
-                                                          lbm::Storage::FP16}
-                              : std::vector<lbm::Storage>{lbm::Storage::FP32}))
+                              ? std::vector<LBMStorage>{LBMStorage::FP32,
+                                                          LBMStorage::FP16}
+                              : std::vector<LBMStorage>{LBMStorage::FP32}))
         for(int steps : (caseIdx == 1 ? std::vector<int>{30, 31}
                                       : std::vector<int>{31})) {
           std::vector<float> refRho, refVel;
           for(int variant = 0; variant < 2; ++variant) {
-            lbm::Config cfg = baseConfig(c.lattice, c.nx, c.ny, c.nz);
+            LBMConfig cfg = baseConfig(c.lattice, c.nx, c.ny, c.nz);
             cfg.streaming = streaming;
             cfg.storage = storage;
             cfg.periodic = c.periodic;
@@ -1568,7 +1570,7 @@ TEST_CASE("LBM periodic edge fast path matches slow path") {
               CAPTURE(steps);
               // fast/slow は演算順序が違うため丸めがずれる。FP16 は格納の
               // 丸めで拡大し、実 GPU では既存の slow 経路どうしでも 1.5e-5 ずれる
-              const double tol = storage == lbm::Storage::FP16 ? 1e-4 : 1e-6;
+              const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
               CHECK(maxFieldDiff(rho, refRho) < tol);
               CHECK(maxFieldDiff(vel, refVel) < tol);
             }
@@ -1596,9 +1598,9 @@ TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
   // kind: 0=cavity 移動壁+固体力, 1=channel 周期+壁+体積力,
   //       2=Zou-He 円柱+移動固体速度+固体力, 3=球固体+周期,
   //       4=cavity+移動球 Collider (印が再構築範囲で消える経路)
-  auto runCase = [&](int kind, lbm::Streaming streaming, lbm::Storage storage,
+  auto runCase = [&](int kind, LBMStreaming streaming, LBMStorage storage,
                      bool lean) {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 32, 24, 24);
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
     cfg.streaming = streaming;
     cfg.storage = storage;
     std::vector<uint8_t> mask(static_cast<size_t>(32) * 24 * 24, 0);
@@ -1613,9 +1615,9 @@ TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
       cfg.bodyForce = {1e-5, 0.0, 0.0};
     } else if(kind == 2) {
       cfg.periodic = {false, false, true};
-      cfg.faces[0].type = lbm::FaceBC::ZouHeVelocity;
+      cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
       cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-      cfg.faces[1].type = lbm::FaceBC::ZouHeDensity;
+      cfg.faces[1].type = LBMFaceBC::ZouHeDensity;
       cfg.faces[1].density = 1.0;
       cfg.solidVelocity = {0.0, 0.02, 0.0}; // 静的固体の壁速度経路
       cfg.computeSolidForce = true;
@@ -1663,29 +1665,29 @@ TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
     return res;
   };
   for(int kind = 0; kind < 5; ++kind)
-    for(auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB})
+    for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
       // FP16 は代表ケース (cavity / Zou-He 円柱 / Collider) のみ
       for(auto storage : (kind == 0 || kind == 2 || kind == 4
-                              ? std::vector<lbm::Storage>{lbm::Storage::FP32,
-                                                          lbm::Storage::FP16}
-                              : std::vector<lbm::Storage>{lbm::Storage::FP32})) {
+                              ? std::vector<LBMStorage>{LBMStorage::FP32,
+                                                          LBMStorage::FP16}
+                              : std::vector<LBMStorage>{LBMStorage::FP32})) {
         const Result ref = runCase(kind, streaming, storage, false);
         const Result got = runCase(kind, streaming, storage, true);
         CAPTURE(kind);
         CAPTURE(static_cast<int>(streaming));
         CAPTURE(static_cast<int>(storage));
-        const double tol = storage == lbm::Storage::FP16 ? 1e-4 : 1e-6;
+        const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
         CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
         CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
         // 固体力は表面セル全体の和なので FP16 の丸め (1 セルあたり
         // 1e-4 級) が集積する。場の閾値とは別に和の規模で判定する。
-        const double forceTol = storage == lbm::Storage::FP16 ? 5e-3 : 1e-6;
+        const double forceTol = storage == LBMStorage::FP16 ? 5e-3 : 1e-6;
         for(int a = 0; a < 3; ++a)
           CHECK(std::abs(got.force[a] - ref.force[a]) < forceTol);
       }
   // 周期軸寸法 < 最大速度では lean の巻き戻し補正が成立しないため弾く
   {
-    lbm::Config cfg = baseConfig(lbm::Lattice::D3Q39, 2, 16, 16);
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q39, 2, 16, 16);
     LBMEngine engine;
     engine.config = cfg;
     engine.benchDefines = {"LBM_BENCH_WALL_LEAN"};
@@ -1701,7 +1703,7 @@ TEST_CASE("LBM collider AABB dispatch keeps the static moving wall velocity") {
   Harness h;
   constexpr int N = 48;
   auto run = [&](bool full) {
-    lbm::Config cfg   = baseConfig(lbm::Lattice::D2Q9, N, N, 1);
+    LBMConfig cfg   = baseConfig(LBMLattice::D2Q9, N, N, 1);
     cfg.solidVelocity = {0.05, 0.0, 0.0};
     LBMEngine engine;
     engine.config = cfg;
@@ -1740,7 +1742,7 @@ struct SplitResult {
   std::array<double, 3> force{0.0, 0.0, 0.0};
   bool split = false;
   size_t chunk = 0;
-  lbm::MemoryReport report;
+  LBMMemoryReport report;
 };
 
 double maxAbsDiff(const std::vector<float>& a, const std::vector<float>& b) {
@@ -1770,44 +1772,44 @@ TEST_CASE("LBM split buffers match single buffer (AA/AB, FP32/FP16)") {
   Harness h;
   h.initCtx();
   struct Combo {
-    lbm::Lattice lattice;
+    LBMLattice lattice;
     int nx, ny, nz;
-    lbm::Streaming streaming;
-    lbm::Storage storage;
+    LBMStreaming streaming;
+    LBMStorage storage;
     bool fp16Native;
     size_t maxBufferBytes;
   };
   const Combo combos[] = {
       // AA FP32 D3Q19: plane 内分割 (nChunks=2) + macro/initField 分割
-      {lbm::Lattice::D3Q19, 24, 24, 24, lbm::Streaming::AA, lbm::Storage::FP32,
+      {LBMLattice::D3Q19, 24, 24, 24, LBMStreaming::AA, LBMStorage::FP32,
        true, 64 * 1024},
       // AB FP32 D2Q9: plane 内分割
-      {lbm::Lattice::D2Q9, 64, 64, 1, lbm::Streaming::AB, lbm::Storage::FP32,
+      {LBMLattice::D2Q9, 64, 64, 1, LBMStreaming::AB, LBMStorage::FP32,
        true, 16 * 1024},
       // AA FP16 packed D3Q19: 方向ペア plane の分割 + atomic 半ワード更新
-      {lbm::Lattice::D3Q19, 20, 20, 20, lbm::Streaming::AA, lbm::Storage::FP16,
+      {LBMLattice::D3Q19, 20, 20, 20, LBMStreaming::AA, LBMStorage::FP16,
        false, 32 * 1024},
       // AB FP16 packed D2Q9
-      {lbm::Lattice::D2Q9, 64, 64, 1, lbm::Streaming::AB, lbm::Storage::FP16,
+      {LBMLattice::D2Q9, 64, 64, 1, LBMStreaming::AB, LBMStorage::FP16,
        false, 16 * 1024},
       // AA FP16 native D3Q7 (デバイス対応時のみ)
-      {lbm::Lattice::D3Q7, 24, 24, 24, lbm::Streaming::AA, lbm::Storage::FP16,
+      {LBMLattice::D3Q7, 24, 24, 24, LBMStreaming::AA, LBMStorage::FP16,
        true, 32 * 1024},
   };
   for(const Combo& combo : combos) {
-    const auto& info = lbm::latticeInfo(combo.lattice);
+    const auto& info = lbmLatticeInfo(combo.lattice);
     CAPTURE(std::string(info.name));
     CAPTURE(static_cast<int>(combo.streaming));
     CAPTURE(static_cast<int>(combo.storage));
     CAPTURE(combo.fp16Native);
-    if(combo.storage == lbm::Storage::FP16 && combo.fp16Native &&
+    if(combo.storage == LBMStorage::FP16 && combo.fp16Native &&
        !h.ctx.supportsFp16Native) {
       MESSAGE("FP16 native not supported on this device; skipping native combo");
       continue;
     }
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(combo.lattice, combo.nx, combo.ny, combo.nz);
+      LBMConfig cfg = baseConfig(combo.lattice, combo.nx, combo.ny, combo.nz);
       cfg.streaming   = combo.streaming;
       cfg.storage     = combo.storage;
       if(variant == 1) cfg.maxBufferBytes = combo.maxBufferBytes;
@@ -1855,11 +1857,11 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
   {
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 24, 1);
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 48, 24, 1);
       cfg.periodic           = {false, false, true};
-      cfg.faces[0].type      = lbm::FaceBC::ZouHeVelocity;
+      cfg.faces[0].type      = LBMFaceBC::ZouHeVelocity;
       cfg.faces[0].velocity  = {0.05, 0.0, 0.0};
-      cfg.faces[1].type      = lbm::FaceBC::ZouHeDensity;
+      cfg.faces[1].type      = LBMFaceBC::ZouHeDensity;
       cfg.faces[1].density   = 1.0;
       cfg.computeSolidForce  = true;
       if(variant == 1) cfg.maxBufferBytes = 4 * 1024;
@@ -1893,7 +1895,7 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
   {
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 20, 20, 20);
+      LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 20, 20, 20);
       if(variant == 1) cfg.maxBufferBytes = 64 * 1024;
       LBMEngine engine;
       engine.config   = cfg;
@@ -1950,7 +1952,7 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
   {
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 24, 24, 24);
+      LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
       cfg.brickSize   = 6;
       if(variant == 1) cfg.maxBufferBytes = 64 * 1024;
       LBMEngine engine;
@@ -1982,8 +1984,8 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
   {
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 63, 64, 1);
-      cfg.streaming   = lbm::Streaming::AB;
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 63, 64, 1);
+      cfg.streaming   = LBMStreaming::AB;
       cfg.tiles       = {2, 1, 1}; // 不均等タイル (32 + 31)
       if(variant == 1) cfg.maxBufferBytes = 16 * 1024;
       LBMEngine engine;
@@ -2011,7 +2013,7 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
   {
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 32, 32, 1);
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 32, 32, 1);
       if(variant == 1) cfg.maxBufferBytes = 8 * 1024;
       LBMEngine engine;
       engine.config = cfg;
@@ -2046,8 +2048,8 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
   if(h.ctx.supportsFp16Native) {
     SplitResult results[2];
     for(int variant = 0; variant < 2; ++variant) {
-      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q7, 16, 16, 16);
-      cfg.storage     = lbm::Storage::FP16;
+      LBMConfig cfg = baseConfig(LBMLattice::D3Q7, 16, 16, 16);
+      cfg.storage     = LBMStorage::FP16;
       if(variant == 1) cfg.maxBufferBytes = 16 * 1024;
       LBMEngine engine;
       engine.config   = cfg;
@@ -2077,26 +2079,26 @@ TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
 TEST_CASE("LBM split buffer limits and budget errors") {
   Harness h;
   // maxBufferBytes が小さすぎる
-  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 32, 32, 1);
+  LBMConfig cfg = baseConfig(LBMLattice::D2Q9, 32, 32, 1);
   cfg.maxBufferBytes = 32;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   // チャンクが細かすぎて bindless 48 本を超える
-  cfg = baseConfig(lbm::Lattice::D3Q19, 64, 64, 64);
-  cfg.streaming      = lbm::Streaming::AB;
+  cfg = baseConfig(LBMLattice::D3Q19, 64, 64, 64);
+  cfg.streaming      = LBMStreaming::AB;
   cfg.maxBufferBytes = 64 * 1024;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   // 全体セル数上限 (2^32-1)/4 は分割時も維持
-  cfg = baseConfig(lbm::Lattice::D3Q19, 2000, 2000, 300);
+  cfg = baseConfig(LBMLattice::D3Q19, 2000, 2000, 300);
   cfg.maxBufferBytes = 1024 * 1024;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   // 軸長異常: ix*iy が int32 を超える薄い大面積ドメイン
-  cfg = baseConfig(lbm::Lattice::D2Q9, 1, 800000000, 1);
+  cfg = baseConfig(LBMLattice::D2Q9, 1, 800000000, 1);
   cfg.maxBufferBytes = 64 * 1024;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   // タイル内部セル数の旧上限 (2^32-1)/Q: 分割なしでは弾き、
   // 分割を強制すれば通る (確保はしない validate のみ)
-  cfg = baseConfig(lbm::Lattice::D3Q19, 700, 700, 700);
-  cfg.storage        = lbm::Storage::FP16;
+  cfg = baseConfig(LBMLattice::D3Q19, 700, 700, 700);
+  cfg.storage        = LBMStorage::FP16;
   cfg.maxBufferBytes = size_t(64) << 30; // 分割しない
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   cfg.maxBufferBytes = size_t(1) << 30; // 分割する (チャンク 1 GiB)
@@ -2107,8 +2109,8 @@ TEST_CASE("LBM split buffer limits and budget errors") {
   // 上限以下だが wallVel (12 B/内部セル) が超える (native 対応時のみ)。
   h.initCtx();
   if(h.ctx.supportsFp16Native) {
-    lbm::Config small = baseConfig(lbm::Lattice::D2Q5, 4, 4, 1);
-    small.storage        = lbm::Storage::FP16;
+    LBMConfig small = baseConfig(LBMLattice::D2Q5, 4, 4, 1);
+    small.storage        = LBMStorage::FP16;
     small.maxBufferBytes = 400;
     LBMEngine engine;
     engine.config = small;
@@ -2128,7 +2130,7 @@ TEST_CASE("LBM split buffer limits and budget errors") {
   }
   // メッシュ SDF: 上限以下で init した後に大きい SDF を渡すと弾く
   {
-    lbm::Config small = baseConfig(lbm::Lattice::D2Q9, 8, 8, 1);
+    LBMConfig small = baseConfig(LBMLattice::D2Q9, 8, 8, 1);
     small.maxBufferBytes = 4096;
     LBMEngine engine;
     engine.config = small;
@@ -2148,7 +2150,7 @@ TEST_CASE("LBM split buffer limits and budget errors") {
 
   // 上限が十分大きければ分割しない (既定構成と同一)
   {
-    lbm::Config cfg2 = baseConfig(lbm::Lattice::D2Q9, 16, 16, 1);
+    LBMConfig cfg2 = baseConfig(LBMLattice::D2Q9, 16, 16, 1);
     cfg2.maxBufferBytes = size_t(1) << 30;
     LBMEngine engine;
     engine.config = cfg2;
@@ -2215,7 +2217,7 @@ std::vector<MeshTriangle> sphereTriangles(glm::vec3 center, float radius,
 TEST_CASE("LBM STL GPU voxelization matches CPU bake, mask and collider") {
   Harness h;
   LBMEngine e;
-  e.config = baseConfig(lbm::Lattice::D3Q19, 48, 48, 48);
+  e.config = baseConfig(LBMLattice::D3Q19, 48, 48, 48);
   h.initEngine(e);
 
   // ASCII STL の読み込み (立方体)

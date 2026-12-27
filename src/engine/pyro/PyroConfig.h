@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+namespace nebula {
+
 // PyroEngine の設定。温度は「環境温度からの超過分 [K]」、密度は煤/粉塵の濃度、燃料は化学量論比 1 を基準にした質量分率。
 // 機能の flag はシェーダーの #define になる (off の機能はコードに含まれない)。
 // 「init() 前」と書いた項目はバッファの確保に使うので、init() 後に変えると step() が例外を投げる。
@@ -68,3 +70,5 @@ struct PyroConfig {
   float upresRate  = 4.0f; // 低周波成分を粗い計算へ寄せる速さ [1/s]
   float upresShell = 0.0f; // 表面の放射冷却 [1/s]
 };
+
+} // namespace nebula

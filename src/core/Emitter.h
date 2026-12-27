@@ -6,6 +6,8 @@
 #include <memory>
 #include <random>
 
+namespace nebula {
+
 // ── Emitter 形状種別 (PyroEngine が shaders/pyro/pyro_emit.comp の EMIT_SHAPE に渡す) ──
 enum class EmitterShape : uint32_t {
   AABB    = 0u,
@@ -214,3 +216,5 @@ struct RingEmitter final : public Emitter {
   EmitterShape shape() const override { return EmitterShape::RING; }
   glm::vec3 extent() const override { return {radius, tubeRadius, halfHeight}; }
 };
+
+} // namespace nebula

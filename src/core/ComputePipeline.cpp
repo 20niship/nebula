@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 namespace {
 
 // common.glsl 等の #include を SHADER_SRC_DIR から解決する
@@ -45,9 +47,9 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
   if(!file.is_open()) throw std::runtime_error("ComputePipeline: cannot open " + path);
   std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 
-  const std::string cacheKey = shadercache::key(SHADER_SRC_DIR, shaderSourceName, source, defines, isVertexShader ? 1 : 0);
+  const std::string cacheKey = detail::shaderCacheKey(SHADER_SRC_DIR, shaderSourceName, source, defines, isVertexShader ? 1 : 0);
   std::vector<uint32_t> cached;
-  if(shadercache::load(cacheKey, cached)) return cached;
+  if(detail::shaderCacheLoad(cacheKey, cached)) return cached;
 
   shaderc::Compiler compiler;
   shaderc::CompileOptions options;
@@ -62,7 +64,7 @@ std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSo
     throw std::runtime_error("ComputePipeline: compile failed (" + shaderSourceName + "): " + result.GetErrorMessage());
 
   std::vector<uint32_t> spirv(result.cbegin(), result.cend());
-  shadercache::store(cacheKey, spirv);
+  detail::shaderCacheStore(cacheKey, spirv);
   return spirv;
 }
 
@@ -105,7 +107,7 @@ void ComputePipeline::buildPipeline(VkShaderModule shaderModule) {
   VkPushConstantRange pcRange{};
   pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
   pcRange.offset     = 0;
-  pcRange.size       = sizeof(SimPC);
+  pcRange.size       = sizeof(detail::SimPC);
 
   VkPipelineLayoutCreateInfo layoutInfo{};
   layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -156,9 +158,9 @@ void ComputePipeline::cleanup() {
   pipelineLayout = VK_NULL_HANDLE;
 }
 
-void ComputePipeline::dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t particleCount) {
+void ComputePipeline::dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t particleCount) {
   uint32_t groups = (particleCount + 255) / 256;
-  dispatchRaw(cmd, bindlessSet, &pc, sizeof(SimPC), groups);
+  dispatchRaw(cmd, bindlessSet, &pc, sizeof(detail::SimPC), groups);
 }
 
 void ComputePipeline::dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX, uint32_t groupCountY) {
@@ -168,3 +170,5 @@ void ComputePipeline::dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessS
   vkCmdDispatch(cmd, groupCountX, groupCountY, 1);
   if(dispatchHook) dispatchHook(cmd, *this);
 }
+
+} // namespace nebula

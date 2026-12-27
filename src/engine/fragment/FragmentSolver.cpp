@@ -5,6 +5,8 @@
 #include <numeric>
 #include <unordered_map>
 
+namespace nebula {
+
 uint32_t FragmentSolver::addFragment(const std::vector<glm::vec3>& points, float radius, float pointMass) {
   Fragment f;
   f.first     = uint32_t(rest_.size());
@@ -312,3 +314,5 @@ void FragmentSolver::step(float dt, const std::vector<Capsule>& tools) {
     }
   }
 }
+
+} // namespace nebula

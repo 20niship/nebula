@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 // ─── シーン構築 ────────────────────────────────────────────────────────────
 
 uint32_t ClothSceneEngine::addCloth(const ClothMesh& mesh) {
@@ -159,7 +161,7 @@ void ClothSceneEngine::init(VkDevice device, VmaAllocator allocator, VkDescripto
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
   // 実行時コンパイルする (FluidEngine::init() と同じ理由・同じパターン)。
-  const domain::AdaptiveMortonParams morton = domain::computeAdaptiveMortonParams(gridRes());
+  const detail::AdaptiveMortonParams morton = detail::computeAdaptiveMortonParams(gridRes());
   const std::vector<std::pair<std::string, std::string>> mortonDefines = {
       {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},
       {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"},
@@ -255,7 +257,7 @@ void ClothSceneEngine::step(VkCommandBuffer cmd, float dt) {
   const float subDt = dt / std::max(1, numSubsteps);
 
   for(int sub = 0; sub < numSubsteps; ++sub) {
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx            = posIdx;
     pc.velIdx            = velIdx;
     pc.predPIdx          = predPIdx_;
@@ -334,7 +336,7 @@ void ClothSceneEngine::step(VkCommandBuffer cmd, float dt) {
       computeBarrier(cmd);
       kHashScanLocal_.dispatch(cmd, ds, pc, totalCells());
       computeBarrier(cmd);
-      kHashScanGlobal_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), 1);
+      kHashScanGlobal_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), 1);
       computeBarrier(cmd); // exclusive prefix を書き戻してから kHashAddBase_ が読む
       kHashAddBase_.dispatch(cmd, ds, pc, totalCells());
       computeBarrier(cmd);
@@ -353,3 +355,5 @@ void ClothSceneEngine::step(VkCommandBuffer cmd, float dt) {
     computeBarrier(cmd);
   }
 }
+
+} // namespace nebula

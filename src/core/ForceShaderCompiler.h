@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 // issue #30: Engine::addForce()/removeForce()/setForces() が呼ばれるたびに、
 // 登録済み Force 一覧の variables()/glslApplyVelocity()/glslApplyConstraint()
 // から GLSL ソースを動的に組み立て、FORCE_AUTOGEN(_POST) マーカー間の置換と
@@ -46,3 +48,5 @@ private:
   static std::string replaceMarkerBlock(const std::string& source, const std::string& beginMarker, const std::string& endMarker,
                                          const std::string& replacement, bool required, const std::string& shaderSourceName);
 };
+
+} // namespace nebula

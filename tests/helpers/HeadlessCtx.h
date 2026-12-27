@@ -3,6 +3,8 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
+namespace nebula {
+
 // Minimum headless Vulkan context for GPU compute tests — no window, no swapchain.
 struct HeadlessCtx {
   VkInstance instance             = VK_NULL_HANDLE;
@@ -28,3 +30,5 @@ struct HeadlessCtx {
   // Blocking GPU→CPU readback of `size` bytes from src at srcOffset
   void readBuffer(VkBuffer src, VkDeviceSize srcOffset, void* dst, VkDeviceSize size) const;
 };
+
+} // namespace nebula

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+namespace nebula {
+
 // マテリアルモデル enum（GLSL の model フィールドと一致させること）
 enum class MaterialModel : uint32_t {
   ELASTIC          = 0, // Hencky 弾性 / Fixed-Corotated
@@ -104,3 +106,5 @@ inline MaterialParams presetPowder(float E = 5e4f, float nu = 0.25f, float rho0 
   m.q_cohesion = 50.0f; // 微小粘着
   return m;
 }
+
+} // namespace nebula

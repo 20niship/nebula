@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 struct BenchArgs : public argparse::Args {

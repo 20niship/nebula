@@ -3,6 +3,8 @@
 #include "LbmExampleCommon.h"
 #include <argparse/argparse.hpp>
 
+using namespace nebula;
+
 struct Args : public argparse::Args {
   int& n = kwarg("n", "grid size NxNxN").set_default(48);
   float& re = kwarg("re", "Reynolds number").set_default(100.0f);
@@ -23,20 +25,20 @@ int main(int argc, char* argv[]) {
   auto args = argparse::parse<Args>(argc, argv);
   try {
     const double uLid = 0.1;
-    lbm::Config cfg;
-    cfg.lattice = lbm_example::parseLattice(args.lattice, 3);
+    LBMConfig cfg;
+    cfg.lattice = detail::parseLattice(args.lattice, 3);
     cfg.nx = cfg.ny = cfg.nz = args.n;
-    cfg.collision = lbm_example::parseCollision(args.collision);
-    cfg.streaming = lbm_example::parseStreaming(args.streaming);
-    cfg.storage = lbm_example::parseStorage(args.storage);
+    cfg.collision = detail::parseCollision(args.collision);
+    cfg.streaming = detail::parseStreaming(args.streaming);
+    cfg.storage = detail::parseStorage(args.storage);
     cfg.les = args.les;
     cfg.lesCs = args.les_cs;
     cfg.brickSize = args.brick;
     cfg.tiles = {args.tiles, args.tiles, args.tiles};
-    cfg.tau = lbm_example::tauFromRe(cfg.lattice, args.re, uLid, args.n);
+    cfg.tau = detail::tauFromRe(cfg.lattice, args.re, uLid, args.n);
     cfg.periodic = {false, false, false};
     cfg.faces[5].velocity = {uLid, 0.0, 0.0}; // +z lid
-    lbm_example::run(cfg, {}, {0.0, 0.0, 0.0}, args.steps, args.stats_every, args.out);
+    detail::run(cfg, {}, {0.0, 0.0, 0.0}, args.steps, args.stats_every, args.out);
   } catch(const std::exception& e) {
     std::fprintf(stderr, "Fatal: %s\n", e.what());
     return 1;

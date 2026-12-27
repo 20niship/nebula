@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+namespace nebula {
+
 namespace {
 
 constexpr const char* kBeginMarker     = "FORCE_AUTOGEN_BEGIN";
@@ -140,9 +142,9 @@ std::vector<uint32_t> ForceShaderCompiler::compile(const std::vector<std::shared
   source = source.substr(0, mainPos) + buildForceFunctions(forces) + "\n" + source.substr(mainPos);
 
   // 組み立て後のソース (Force の GLSL 込み) をキーにする
-  const std::string cacheKey = shadercache::key(SHADER_SRC_DIR, shaderSourceName, source, extraDefines, 2);
+  const std::string cacheKey = detail::shaderCacheKey(SHADER_SRC_DIR, shaderSourceName, source, extraDefines, 2);
   std::vector<uint32_t> cached;
-  if(shadercache::load(cacheKey, cached)) return cached;
+  if(detail::shaderCacheLoad(cacheKey, cached)) return cached;
 
   shaderc::Compiler compiler;
   shaderc::CompileOptions options;
@@ -156,6 +158,8 @@ std::vector<uint32_t> ForceShaderCompiler::compile(const std::vector<std::shared
     throw std::runtime_error("ForceShaderCompiler: compile failed (" + shaderSourceName + "): " + result.GetErrorMessage());
 
   std::vector<uint32_t> spirv(result.cbegin(), result.cend());
-  shadercache::store(cacheKey, spirv);
+  detail::shaderCacheStore(cacheKey, spirv);
   return spirv;
 }
+
+} // namespace nebula

@@ -8,6 +8,8 @@
 
 #include "core/VulkanContext.h"
 
+namespace nebula {
+
 struct FrameData {
   VkSemaphore imageAvailable    = VK_NULL_HANDLE;
   VkSemaphore renderFinished    = VK_NULL_HANDLE;
@@ -48,3 +50,5 @@ public:
 
   static void framebufferResizeCallback(GLFWwindow* w, int, int);
 };
+
+} // namespace nebula

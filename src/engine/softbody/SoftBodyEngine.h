@@ -11,6 +11,8 @@
 #include "engine/EngineBase.h"
 #include "core/SimPC.h"
 
+namespace nebula {
+
 struct SoftBodyInstance {
   std::string sbPath;
   glm::vec3 offset = {0.0f, 0.0f, 0.0f};
@@ -132,3 +134,5 @@ private:
   ComputePipeline kParticleCollision_;
   ComputePipeline kSdfVelocity_; // issue #66: SDF境界再衝突+速度更新を統合(旧kSdfCollision_+kUpdateVelocity_)
 };
+
+} // namespace nebula

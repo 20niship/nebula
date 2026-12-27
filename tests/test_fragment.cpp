@@ -4,6 +4,8 @@
 #include <glm/glm.hpp>
 #include <vector>
 
+using namespace nebula;
+
 namespace {
 constexpr float kR = 0.001f, kM = 6e-6f;
 

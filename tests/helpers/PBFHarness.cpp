@@ -5,6 +5,8 @@
 #include <cstring>
 #include <stdexcept>
 
+namespace nebula {
+
 void PBFHarness::computeBarrier(VkCommandBuffer cmd) {
   VkMemoryBarrier b{};
   b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -119,7 +121,7 @@ void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::stri
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
   // 実行時コンパイルする (FluidEngine::init() 等と同じ理由・同じパターン)。
   // このハーネスは常に立方体ドメイン (gridRes 一律) を想定している。
-  const domain::AdaptiveMortonParams morton                            = domain::computeAdaptiveMortonParams(glm::uvec3(cfg_.gridRes));
+  const detail::AdaptiveMortonParams morton                            = detail::computeAdaptiveMortonParams(glm::uvec3(cfg_.gridRes));
   const std::vector<std::pair<std::string, std::string>> mortonDefines = {
     {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},      {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"}, {"ADAPTIVE_SHIFT_X", std::to_string(morton.shiftX) + "u"},
     {"ADAPTIVE_SHIFT_Y", std::to_string(morton.shiftY) + "u"}, {"ADAPTIVE_SHIFT_Z", std::to_string(morton.shiftZ) + "u"},
@@ -139,7 +141,7 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   uint32_t totalN = cfg_.N + cfg_.boundaryCount;
   float h         = (cfg_.worldMax - cfg_.worldMin) / float(cfg_.gridRes);
 
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.posIdx            = posIdx_;
   pc.velIdx            = velIdx_;
   pc.predPIdx          = predPIdx_;
@@ -201,7 +203,7 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanLoc_.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanLoc_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-    vkCmdPushConstants(cmd, kScanLoc_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+    vkCmdPushConstants(cmd, kScanLoc_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
     vkCmdDispatch(cmd, (nCells_ + 255u) / 256u, 1, 1);
   }
   computeBarrier(cmd);
@@ -209,7 +211,7 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanGlob_.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanGlob_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-    vkCmdPushConstants(cmd, kScanGlob_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+    vkCmdPushConstants(cmd, kScanGlob_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
     vkCmdDispatch(cmd, 1, 1, 1);
   }
   computeBarrier(cmd); // exclusive prefix を書き戻してから kAddBase_ が読む
@@ -280,3 +282,5 @@ void PBFHarness::cleanup() {
   kSdfVel_.cleanup();
   attrBuf_.cleanup();
 }
+
+} // namespace nebula

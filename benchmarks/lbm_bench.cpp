@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 struct Args : public argparse::Args {
@@ -34,18 +36,18 @@ int main(int argc, char* argv[]) {
     // 全格子 bytes/cell 理論値表
     std::printf("\n| lattice | Q | cs^2 | AA FP16 | AA FP32 | AB FP16 | AB FP32 |\n");
     std::printf("|---|---:|---:|---:|---:|---:|---:|\n");
-    const lbm::Lattice all[] = {lbm::Lattice::D2Q5, lbm::Lattice::D2Q9, lbm::Lattice::D2Q13,
-                                lbm::Lattice::D2Q17, lbm::Lattice::D2Q21, lbm::Lattice::D3Q7,
-                                lbm::Lattice::D3Q13, lbm::Lattice::D3Q15, lbm::Lattice::D3Q19,
-                                lbm::Lattice::D3Q27, lbm::Lattice::D3Q33, lbm::Lattice::D3Q39};
-    for(lbm::Lattice lattice : all) {
-      const auto& info = lbm::latticeInfo(lattice);
+    const LBMLattice all[] = {LBMLattice::D2Q5, LBMLattice::D2Q9, LBMLattice::D2Q13,
+                                LBMLattice::D2Q17, LBMLattice::D2Q21, LBMLattice::D3Q7,
+                                LBMLattice::D3Q13, LBMLattice::D3Q15, LBMLattice::D3Q19,
+                                LBMLattice::D3Q27, LBMLattice::D3Q33, LBMLattice::D3Q39};
+    for(LBMLattice lattice : all) {
+      const auto& info = lbmLatticeInfo(lattice);
       std::printf("| %s | %d | %.6g | %.0f | %.0f | %.0f | %.0f |\n", info.name, info.q,
                   info.cs2,
-                  lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AA, lbm::Storage::FP16),
-                  lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AA, lbm::Storage::FP32),
-                  lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AB, lbm::Storage::FP16),
-                  lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AB, lbm::Storage::FP32));
+                  lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AA, LBMStorage::FP16),
+                  lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AA, LBMStorage::FP32),
+                  lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AB, LBMStorage::FP16),
+                  lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AB, LBMStorage::FP32));
     }
     std::printf("\n");
 
@@ -53,24 +55,24 @@ int main(int argc, char* argv[]) {
     csv << "lattice,nx,ny,nz,cells,streaming,storage,fp16_native,collision,steps,reps,"
            "mlups,bytes_per_cell_theoretical,allocated_bytes_per_cell,total_bytes\n";
 
-    struct Case { lbm::Lattice lattice; int n; };
+    struct Case { LBMLattice lattice; int n; };
     const std::vector<Case> cases = args.quick
-        ? std::vector<Case>{{lbm::Lattice::D2Q9, 256}, {lbm::Lattice::D3Q15, 64},
-                            {lbm::Lattice::D3Q19, 64}, {lbm::Lattice::D3Q27, 64}}
-        : std::vector<Case>{{lbm::Lattice::D2Q9, 512}, {lbm::Lattice::D3Q15, 96},
-                            {lbm::Lattice::D3Q19, 96}, {lbm::Lattice::D3Q27, 96}};
+        ? std::vector<Case>{{LBMLattice::D2Q9, 256}, {LBMLattice::D3Q15, 64},
+                            {LBMLattice::D3Q19, 64}, {LBMLattice::D3Q27, 64}}
+        : std::vector<Case>{{LBMLattice::D2Q9, 512}, {LBMLattice::D3Q15, 96},
+                            {LBMLattice::D3Q19, 96}, {LBMLattice::D3Q27, 96}};
     for(const Case& c : cases) {
-      const auto& info = lbm::latticeInfo(c.lattice);
+      const auto& info = lbmLatticeInfo(c.lattice);
       if(!args.only.empty() &&
          ("," + args.only + ",").find("," + std::string(info.name) + ",") == std::string::npos)
         continue;
-      for(lbm::Streaming streaming : {lbm::Streaming::AA, lbm::Streaming::AB}) {
-        for(lbm::Storage storage : {lbm::Storage::FP32, lbm::Storage::FP16}) {
-          lbm::Config cfg;
+      for(LBMStreaming streaming : {LBMStreaming::AA, LBMStreaming::AB}) {
+        for(LBMStorage storage : {LBMStorage::FP32, LBMStorage::FP16}) {
+          LBMConfig cfg;
           cfg.lattice = c.lattice;
           cfg.nx = cfg.ny = c.n;
           cfg.nz = info.dim == 3 ? c.n : 1;
-          cfg.collision = lbm::Collision::BGK;
+          cfg.collision = LBMCollision::BGK;
           cfg.streaming = streaming;
           cfg.storage = storage;
           cfg.tau = 0.8;
@@ -101,13 +103,13 @@ int main(int argc, char* argv[]) {
           }
           std::sort(mlups.begin(), mlups.end());
           const double median = mlups[mlups.size() / 2];
-          const char* streamingName = streaming == lbm::Streaming::AA ? "AA" : "AB";
-          const char* storageName = storage == lbm::Storage::FP16 ? "FP16" : "FP32";
+          const char* streamingName = streaming == LBMStreaming::AA ? "AA" : "AB";
+          const char* storageName = storage == LBMStorage::FP16 ? "FP16" : "FP32";
           std::printf("%s %dx%dx%d %s %s%s: %.2f MLUPS (steps=%d reps=%d) "
                       "bytes/cell theoretical=%.0f allocated=%.2f\n",
                       info.name, cfg.nx, cfg.ny, cfg.nz, streamingName, storageName,
-                      (storage == lbm::Storage::FP16 && engine.fp16Native()) ? "(native)"
-                      : (storage == lbm::Storage::FP16)                      ? "(packed)"
+                      (storage == LBMStorage::FP16 && engine.fp16Native()) ? "(native)"
+                      : (storage == LBMStorage::FP16)                      ? "(packed)"
                                                                              : "",
                       median, steps, args.reps, mem.bytesPerCell, mem.allocatedBytesPerCell);
           csv << info.name << "," << cfg.nx << "," << cfg.ny << "," << cfg.nz << ","

@@ -3,6 +3,8 @@
 #include <glm/glm.hpp>
 #include "core/SimPC.h"
 
+namespace nebula::detail {
+
 // MPM 専用 Push Constants — 208 bytes。各vec3系フィールド直前のスカラー数を4の倍数に揃え16byte境界に一致させている(要再検証)。hashCellsは空間ハッシュ/MPMグリッドバッファの実要素数(cubeRes^3)。worldMinは廃止(ワールド座標=ローカル座標)。colliderForceIdx/colliderTorqueIdxは末尾に追加。
 // mpm_p2g.comp の local_size_x (P2G_WG)。dispatch のグループ数計算に使う
 static constexpr uint32_t kMpmP2GGroupSize = 128u;
@@ -23,7 +25,7 @@ struct MPMSimPC {
   uint32_t forceBufIdx;   // 44  Force配列(ForceGPU×forceCount)のbindless index (issue #30; 旧gravity)
 
   // ── グリッド解像度 + 直後1個のスカラーで16byte境界を維持 ────────────────
-  glm::uvec3 gridRes; // 48  各軸の実セル数 (nx,ny,nz) = domain::gridRes(domainSize, cellSize)
+  glm::uvec3 gridRes; // 48  各軸の実セル数 (nx,ny,nz) = detail::gridRes(domainSize, cellSize)
   float mu_lame;      // 60  グローバルデフォルト μ
 
   float lambda_lame;    // 64  グローバルデフォルト λ
@@ -82,3 +84,5 @@ static_assert(sizeof(MPMSimPC) == 208, "MPMSimPC must be 208 bytes");
 
 // push constant range は全パイプライン共通で sizeof(SimPC) (ComputePipeline::buildPipeline)
 static_assert(sizeof(MPMSimPC) <= sizeof(SimPC), "MPMSimPC must fit within the shared push constant range (sizeof(SimPC))");
+
+} // namespace nebula::detail

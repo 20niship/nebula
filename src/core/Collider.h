@@ -6,6 +6,8 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <vector>
 
+namespace nebula {
+
 // MeshSDF.h(ワールド空間・毎回全ドメイン再ベイク、Pyro障害物用)と異なり、こちらはメッシュローカル空間の小さいグリッドを一度だけ焼き、移動/回転はシェーダー側で毎フレームクォータニオン変換して参照する(MPMのColliderPrimitive MESH_SDF用)。
 struct LocalMeshSDF {
   std::vector<float> data; // res*res*res, ix + iy*res + iz*res*res (ローカル空間, dense)。data[ix,iy,iz] は localMin + (ix,iy,iz)*cellSize での値
@@ -201,3 +203,5 @@ inline void ColliderSet::addCapsule(glm::vec3 start, glm::vec3 axisVec, float ra
   p.friction    = friction;
   primitives_.push_back(p);
 }
+
+} // namespace nebula

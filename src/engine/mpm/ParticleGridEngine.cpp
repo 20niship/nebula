@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 void ParticleGridEngine::syncGpuForProfiling(VkCommandBuffer cmd) {
 #ifdef NEBULA_TRACY
   vkEndCommandBuffer(cmd);
@@ -50,26 +52,26 @@ void ParticleGridEngine::indirectBarrier(VkCommandBuffer cmd) {
 // パイプラインのバインド + (変わったときだけ) ディスクリプタセットと push constant。全パイプラインは同じセットレイアウト・push constant 範囲で
 // 作ってあるので、互換でありパイプラインを替えてもセットと push constant は保たれる。コマンド数を減らして CPU の記録時間を縮める
 // (step() の先頭で cmd を覚え直す。解放した cmd が同じハンドルで返ることがあるので、step() をまたいでは使わない)
-void ParticleGridEngine::bindMPM_(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc) {
+void ParticleGridEngine::bindMPM_(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
   if(boundCmd_ != cmd) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipelineLayout, 0, 1, &attrBuf_.descriptorSet, 0, nullptr);
     boundCmd_  = cmd;
     pcValid_   = false;
   }
-  if(!pcValid_ || std::memcmp(&boundPc_, &pc, sizeof(MPMSimPC)) != 0) {
-    vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(MPMSimPC), &pc);
+  if(!pcValid_ || std::memcmp(&boundPc_, &pc, sizeof(detail::MPMSimPC)) != 0) {
+    vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::MPMSimPC), &pc);
     boundPc_ = pc;
     pcValid_ = true;
   }
 }
 
-void ParticleGridEngine::dispatchMPMIndirect(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc) {
+void ParticleGridEngine::dispatchMPMIndirect(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc) {
   bindMPM_(cmd, k, pc);
   vkCmdDispatchIndirect(cmd, activeBoxBuf_, 16 * sizeof(uint32_t));
 }
 
-void ParticleGridEngine::dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc, uint32_t count, uint32_t groupSize) {
+void ParticleGridEngine::dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc, uint32_t count, uint32_t groupSize) {
   bindMPM_(cmd, k, pc);
   uint32_t groups = (count + groupSize - 1u) / groupSize;
   vkCmdDispatch(cmd, groups, 1, 1);
@@ -110,10 +112,10 @@ ShaderDefines featureDefines(uint32_t f) {
 void ParticleGridEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir) {
   initEngineBase(device, allocator, descriptorPool, cmdPool, queue);
 
-  const glm::uvec3 gr = domain::gridRes(domainSize, cellSize);
+  const glm::uvec3 gr = detail::gridRes(domainSize, cellSize);
   // セル配置: Morton は軸長が 2^n に揃わないと立方体 (最大軸の次の 2 のべき乗の 3 乗) まで確保・走査する。
   // それが実セルの 2 倍を超えるなら線形配置 (nx*ny*nz) にする。2 のべき乗の立方体は Morton のまま (P2G/G2P の局所性が良い)。
-  const uint32_t cubeCells = domain::hashCellsCube(gr);
+  const uint32_t cubeCells = detail::hashCellsCube(gr);
   const uint32_t linCells  = gr.x * gr.y * gr.z;
   const bool linearGrid    = forceGridLayout == 1 || (forceGridLayout == 0 && cubeCells > 2u * linCells);
   const uint32_t NC        = linearGrid ? linCells : cubeCells;
@@ -488,7 +490,7 @@ void ParticleGridEngine::emitFromEmitters(float dt) {
     // 同じ格子セルの粒子を近くに配置し、P2G のアクセスを局所化する。
     if(nNew > 1024) {
       struct KeyedPosition { uint32_t key; glm::vec4 position; };
-      const glm::uvec3 res = domain::gridRes(domainSize, cellSize);
+      const glm::uvec3 res = detail::gridRes(domainSize, cellSize);
       std::vector<KeyedPosition> keyed;
       keyed.reserve(nNew);
       for(const auto& p : pos) {
@@ -513,8 +515,8 @@ void ParticleGridEngine::emitFromEmitters(float dt) {
 // ── Push Constants 構築 ───────────────────────────────────────────────────
 
 // init() 時に確定済みの値は pc_ が保持しているため、ここでは毎フレーム変わりうる値だけを上書きする。
-MPMSimPC ParticleGridEngine::buildPC(float subDt) const {
-  MPMSimPC pc      = pc_;
+detail::MPMSimPC ParticleGridEngine::buildPC(float subDt) const {
+  detail::MPMSimPC pc      = pc_;
   pc.particleCount = nParticles_;
   pc.dt            = subDt;
   pc.forceBufIdx   = forcesIdx_;
@@ -641,7 +643,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
   // 粒子の処理順 (空間ブロック順) を作る: 粒子数の集計 -> 前置和 -> 処理順の書き出し
   if(pc_.sortIdx != 0 && N > 0) {
     ZoneScopedN("SortParticles");
-    MPMSimPC spc = buildPC(subDt);
+    detail::MPMSimPC spc = buildPC(subDt);
     vkCmdFillBuffer(cmd, attrBuf_.getBuffer("pSort"), 0, VkDeviceSize(pc_.sortBuckets) * sizeof(uint32_t), 0u);
     VkMemoryBarrier tb{};
     tb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -667,7 +669,7 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
   ts(0);
 
   for(int sub = 0; sub < numSubsteps; ++sub) {
-    MPMSimPC pc = buildPC(subDt);
+    detail::MPMSimPC pc = buildPC(subDt);
 
     if(pc.boxIdx != 0) {
       // 粒子が触れるノードの AABB を求め、ゼロクリア/グリッド更新はその範囲だけを処理する
@@ -726,3 +728,5 @@ void ParticleGridEngine::step(VkCommandBuffer cmd, float dt) {
     ts(5);
   }
 }
+
+} // namespace nebula

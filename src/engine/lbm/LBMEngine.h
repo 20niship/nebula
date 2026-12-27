@@ -19,6 +19,8 @@
 #include "core/ComputePipeline.h"
 #include "engine/EngineBase.h"
 
+namespace nebula {
+
 // ── LBM (格子ボルツマン法) Vulkan compute エンジン ──────────────────────────
 // 物理演算 (衝突・streaming・境界補正・初期人口構築・halo exchange・固体力
 // reduction・巨視量計算) は全て Vulkan compute (shaders/lbm_*.comp) で行う。
@@ -69,7 +71,7 @@
 class LBMEngine : public EngineBase {
 public:
   // 設定は init() 前に直接書き換える (PyroEngine 流)。
-  lbm::Config config;
+  LBMConfig config;
 
   // ── Phase 1 原因切り分けベンチ専用 (既定では何もしない) ──────────────────
   // benchDefines: step 等の全 LBM シェーダーへ追加する define。
@@ -138,7 +140,7 @@ public:
   // 設定の妥当性検査。不正な組み合わせ (4次等方性の無い格子での
   // regularized/LES、多速度格子での Zou-He、sparse + decomposition 等) は
   // 理由付きで std::runtime_error を投げる。init() が内部で呼ぶ。
-  static void validateConfig(const lbm::Config& cfg);
+  static void validateConfig(const LBMConfig& cfg);
 
   // 固体マスク (公称セル数、非ゼロ=固体)。init() の前後どちらでも呼べる
   // (init() 後に呼ぶと flags と初期人口を作り直してステップ数を 0 に戻す)
@@ -209,7 +211,7 @@ public:
            static_cast<size_t>(config.nz);
   }
   double viscosity() const {
-    return lbm::latticeInfo(config.lattice).cs2 * (config.tau - 0.5);
+    return lbmLatticeInfo(config.lattice).cs2 * (config.tau - 0.5);
   }
   bool fp16Native() const { return fp16Native_; }
 
@@ -220,7 +222,7 @@ public:
   // 現在の衝突前人口を取り出す (Q×公称セル数、SoA。固体・非活性セルは 0)。検証用
   void readPopulations(std::vector<float>& out);
   // 統計 (macro readback からホストで集計。物理演算ではない)
-  lbm::Stats computeStats();
+  LBMStats computeStats();
   // 直近ステップの固体力 (config.computeSolidForce 有効時のみ)。
   // step() のコマンドバッファを submit して完了を待った後に呼ぶこと。
   std::array<double, 3> solidForce();
@@ -230,7 +232,7 @@ public:
   // 変わり、速度は cellSize / dt で換算する。solid_mask には Collider も含む。
   void writeVTI(const std::string& path, double spacing = 0.0);
 
-  lbm::MemoryReport memoryReport() const;
+  LBMMemoryReport memoryReport() const;
   // sparse brick の (総数, 活性数)。brickSize=0 のときは (0,0)
   std::pair<int, int> brickStats() const {
     return {totalBricks_, activeBrickCount_};
@@ -373,9 +375,9 @@ private:
   ComputePipeline& emitPipeline(EmitterShape shape);
   void recordColliders(VkCommandBuffer cmd, uint32_t parity);
   void recordEmitters(VkCommandBuffer cmd, uint32_t parity);
-  LBMSimPC buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const;
-  void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc, uint32_t count);
-  void dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc,
+  detail::LBMSimPC buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const;
+  void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const detail::LBMSimPC& pc, uint32_t count);
+  void dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const detail::LBMSimPC& pc,
                       uint32_t groups);
   void computeBarrier(VkCommandBuffer cmd);
   void recordHaloExchange(VkCommandBuffer cmd, bool aaPre);
@@ -423,3 +425,5 @@ private:
       const std::function<void(size_t, const float*, size_t)>& fn);
   void runSync(const std::function<void(VkCommandBuffer)>& record);
 };
+
+} // namespace nebula

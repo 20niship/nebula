@@ -2,6 +2,8 @@
 
 #include "engine/mpm/ParticleGridEngine.h"
 
+namespace nebula {
+
 // 非圧縮 FLIP 流体。粒子-格子転写は ParticleGridEngine を共有し、GridUpdate 後に圧力投影
 // (flip_classify → flip_divergence → flip_pressure_rb × 反復 → flip_project) で非圧縮性を課す。
 // 泡 (spray/foam/bubble) はグリッドの密度・速度勾配から生成するため近傍探索を持たない。
@@ -60,9 +62,9 @@ protected:
   // FLIP のシェーダは F・材料モデルを持たないので、効くのはコライダーの softBand だけ
   uint32_t supportedFeatures() const override { return MPMFeature::SOFTBAND | MPMFeature::G2P_COLLIDER | MPMFeature::kModels; }
   void onInitParticles(const std::string& shaderDir) override;
-  void fillPC(MPMSimPC& pc) const override;
-  void projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) override;
-  void afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) override;
+  void fillPC(detail::MPMSimPC& pc) const override;
+  void projectGrid(VkCommandBuffer cmd, const detail::MPMSimPC& pc) override;
+  void afterG2P(VkCommandBuffer cmd, const detail::MPMSimPC& pc) override;
   void cleanupDerived() override;
   float defaultParticleVolume() const override { return cellSize * cellSize * cellSize / particlesPerCell; }
 
@@ -84,3 +86,5 @@ private:
   uint32_t foamSalt_      = 0; // 泡生成の乱数ソルト (サブステップごとに進める)
   FoamParams foamParams_;
 };
+
+} // namespace nebula

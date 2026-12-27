@@ -6,6 +6,8 @@
 #include <cmath>
 #include <stdexcept>
 
+namespace nebula {
+
 BoundaryMesh BoundaryParticles::loadOBJ(const std::string& path, float spacing, float scale, glm::vec3 offset, bool yup_to_zup) {
   tinyobj::ObjReaderConfig cfg;
   cfg.triangulate = true;
@@ -76,3 +78,5 @@ BoundaryMesh generate_particles_from_mesh_surface(const std::string& obj, float 
   BoundaryParticles bp;
   return bp.loadOBJ(obj, spacing, scale, offset, yup_to_zup);
 }
+
+} // namespace nebula

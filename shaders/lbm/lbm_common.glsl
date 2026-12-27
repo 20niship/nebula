@@ -73,7 +73,7 @@ layout(set = 0, binding = 0) buffer StorageBuffers { uint16_t data[]; } buffers[
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 #endif
 
-// LBMSimPC (252 bytes、src/core/LBMSimPC.h と同一レイアウト)
+// LBMSimPC (252 bytes、src/engine/lbm/LBMSimPC.h と同一レイアウト)
 layout(push_constant) uniform PC {
     uint distIdxA;    // 0
     uint distIdxB;    // 4

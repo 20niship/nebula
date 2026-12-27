@@ -24,7 +24,9 @@
 #include <immintrin.h>
 #endif
 
-namespace lag {
+namespace nebula {
+
+namespace detail {
 
 /// 塊 (grain 個) を空いたスレッドから順に取る。f(begin, end, thread)。小さい仕事は呼び出し元で処理する
 inline void parallelFor(uint32_t n, const std::function<void(uint32_t, uint32_t, uint32_t)>& f, uint32_t grain = 4096) {
@@ -665,4 +667,6 @@ struct System {
   }
 };
 
-} // namespace lag
+} // namespace detail
+
+} // namespace nebula

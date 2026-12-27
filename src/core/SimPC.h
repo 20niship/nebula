@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 
+namespace nebula::detail {
+
 // 全フェーズ共用 Push Constants。gravity/windX/windZ は issue #30 で Force システム
 // (forceBufIdx/forceCount 経由の bindless SSBO) へ移行済み。
 struct SimPC {
@@ -18,7 +20,7 @@ struct SimPC {
 
   // ── パーティクル / グリッド定数 (16 bytes) ───────────────────────
   uint32_t particleCount;
-  uint32_t hashCells;       // 空間ハッシュバッファの実要素数 (= domain::hashCells(gridRes)) ← hash compat ★
+  uint32_t hashCells;       // 空間ハッシュバッファの実要素数 (= detail::hashCells(gridRes)) ← hash compat ★
   uint32_t stretchEdgesIdx; // エッジバッファ (uint×E×3: p,q,restLen)
   uint32_t lambdasIdx;      // XPBD λ (float × E、毎フレームゼロクリア)
 
@@ -29,7 +31,7 @@ struct SimPC {
   float friction;
 
   // ── グリッド解像度 / 境界 (48 bytes) ──────────────────────────────
-  glm::uvec3 gridRes; // 各軸の実セル数 (nx,ny,nz) = domain::gridRes(domainSize, cellSize)
+  glm::uvec3 gridRes; // 各軸の実セル数 (nx,ny,nz) = detail::gridRes(domainSize, cellSize)
   float particleRadius;
 
   glm::vec3 worldMin;   // ドメイン下限座標 [m] (通常は原点 (0,0,0))
@@ -117,3 +119,5 @@ static_assert(sizeof(SimPC) == 252, "SimPC must be 252 bytes");
 static_assert(offsetof(SimPC, cellCountIdx) == 20, "hash compat offset");
 static_assert(offsetof(SimPC, cellOffsetIdx) == 24, "hash compat offset");
 static_assert(offsetof(SimPC, hashCells) == 36, "hash compat offset");
+
+} // namespace nebula::detail

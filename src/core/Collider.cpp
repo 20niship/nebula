@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+namespace nebula {
+
 namespace {
 
 // 三角形をバケット化した簡易アクセラレータ(MeshSDF.h側のbuildMeshSDFはO(cells*tris)のブルートフォースで遅すぎるため探索はこちらで加速する)
@@ -110,3 +112,5 @@ LocalMeshSDF bakeLocalMeshSDF(const std::vector<MeshTriangle>& tris, uint32_t re
   grid.localMin += 0.5f * grid.cellSize;
   return grid;
 }
+
+} // namespace nebula

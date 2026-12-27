@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 #ifdef __APPLE__
 // ObjC++ wrapper: catches NSException from MoltenVK/Metal and rethrows as std::runtime_error
 extern "C" VkResult tryVkCreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance*);
@@ -232,3 +234,5 @@ void HeadlessCtx::readBuffer(VkBuffer src, VkDeviceSize srcOffset, void* dst, Vk
   memcpy(dst, info.pMappedData, size);
   vmaDestroyBuffer(allocator, stageBuf, stageAlloc);
 }
+
+} // namespace nebula

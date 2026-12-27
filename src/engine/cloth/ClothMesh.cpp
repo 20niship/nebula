@@ -4,6 +4,8 @@
 #include <cstring>
 #include <glm/glm.hpp>
 
+namespace nebula {
+
 void ClothMesh::build(int n, float sp, float originX, float originY, float originZ) {
   gridN   = n;
   spacing = sp;
@@ -102,3 +104,5 @@ void ClothMesh::buildTriIndices() {
       triIndices.push_back(c);
     }
 }
+
+} // namespace nebula

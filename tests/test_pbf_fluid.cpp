@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADERS = SHADER_DIR;
 
 // ── TC1: 重力落下 (床貫通なし) ───────────────────────────────────────────────

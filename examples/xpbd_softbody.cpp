@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
 
@@ -145,7 +147,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     // sb_wire.vert: posIdx + stretchEdgesIdx でエッジワイヤーフレームを描画
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx          = engine_.posIdx;
     renderPc.stretchEdgesIdx = engine_.edgeDataIdx;
     renderPc.worldMin        = glm::vec3(0.0f);

@@ -9,6 +9,8 @@
 #include <random>
 #include <stdexcept>
 
+namespace nebula {
+
 namespace {
 
 constexpr uint32_t kNoiseN = 32; // shaders の curl noise の一辺 (32) と一致
@@ -171,7 +173,7 @@ void PyroEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* p
 #endif
 }
 
-void PyroEngine::dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc, const char* label) {
+void PyroEngine::dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const detail::PyroSimPC& pc, const char* label) {
   dispatch(cmd, k, &pc, sizeof(pc), {nGroups(), 1u, 1u}, label);
 }
 
@@ -320,7 +322,7 @@ void PyroEngine::clearEmitters() {
 }
 
 // Emitter を 1 個ずつ、その周りのセルだけに適用する
-void PyroEngine::emit(VkCommandBuffer cmd, const PyroSimPC& pc, float dt) {
+void PyroEngine::emit(VkCommandBuffer cmd, const detail::PyroSimPC& pc, float dt) {
   const glm::uvec3 r = gridRes();
   for(size_t si = 0; si < emitters_.size(); si++) {
     Emitter& e = *emitters_[si];
@@ -379,7 +381,7 @@ void PyroEngine::coarsenSolid(VkCommandBuffer cmd) {
   }
 }
 
-void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
+void PyroEngine::solvePressure(VkCommandBuffer cmd, const detail::PyroSimPC& pc) {
   const glm::uvec3 res  = gridRes();
   ComputePipeline& gs   = pipeline("pyro/pyro_pressure_gs.comp", solidDefines());
   // 1 色 = 全セルの半分。x 方向を 2 セル間隔で担当する 3D dispatch
@@ -387,7 +389,7 @@ void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
   auto fineSmooth = [&](int sweeps) {
     for(int s = 0; s < sweeps; s++)
       for(uint32_t color = 0; color < 2; color++) {
-        PyroSimPC p = pc;
+        detail::PyroSimPC p = pc;
         p.gsColor   = color;
         dispatch(cmd, gs, &p, sizeof(p), gsGroups, "pressure_gs");
       }
@@ -482,7 +484,7 @@ void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
 
 // ── 後処理と高解像度場 ────────────────────────────────────────────────────
 
-void PyroEngine::post(VkCommandBuffer cmd, const PyroSimPC& pc) {
+void PyroEngine::post(VkCommandBuffer cmd, const detail::PyroSimPC& pc) {
   const PyroConfig& c = config;
   ShaderDefines d;
   if(c.groundBlock) d.push_back({"GROUND_BLOCK", "1"});
@@ -571,8 +573,8 @@ void PyroEngine::printGpuProfile() {
 
 // ── Push Constants 構築 ──────────────────────────────────────────────────
 
-PyroSimPC PyroEngine::buildPC(float dt) const {
-  PyroSimPC pc{};
+detail::PyroSimPC PyroEngine::buildPC(float dt) const {
+  detail::PyroSimPC pc{};
   pc.velIdxA         = velIdx_[cur_];
   pc.velIdxB         = velIdx_[1 - cur_];
   pc.densityIdxA     = densityIdx_[cur_];
@@ -665,7 +667,7 @@ void PyroEngine::step(VkCommandBuffer cmd, float dt) {
 void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
   time_ += dt;
   uploadForces(cmd, dt);
-  PyroSimPC pc            = buildPC(dt);
+  detail::PyroSimPC pc            = buildPC(dt);
   const ShaderDefines solid = solidDefines();
   auto with = [](ShaderDefines d, const char* name, bool on) {
     if(on) d.push_back({name, "1"});
@@ -842,3 +844,5 @@ void PyroEngine::dumpFrame(const std::string& path, float simTime) const {
   }
   for(const auto& data : linearData) f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size() * sizeof(float)));
 }
+
+} // namespace nebula

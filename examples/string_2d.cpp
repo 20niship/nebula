@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── シミュレーション定数 ─────────────────────────────────────────────────────
@@ -71,7 +73,7 @@ public:
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 
   void init(VkDevice device, VkRenderPass rp, VkDescriptorSetLayout dsLayout, const std::string& shaderDir);
-  void draw(VkCommandBuffer cmd, VkDescriptorSet ds, const SimPC& pc, uint32_t n);
+  void draw(VkCommandBuffer cmd, VkDescriptorSet ds, const detail::SimPC& pc, uint32_t n);
   void cleanup();
 
 private:
@@ -84,7 +86,7 @@ void LineRenderer::init(VkDevice device, VkRenderPass rp, VkDescriptorSetLayout 
 
   VkPushConstantRange pcRange{};
   pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-  pcRange.size       = sizeof(SimPC);
+  pcRange.size       = sizeof(detail::SimPC);
 
   VkPipelineLayoutCreateInfo li{};
   li.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -170,11 +172,11 @@ VkPipeline LineRenderer::buildPipeline(VkRenderPass rp, VkShaderModule vert, VkS
   return pipeline;
 }
 
-void LineRenderer::draw(VkCommandBuffer cmd, VkDescriptorSet ds, const SimPC& pc, uint32_t n) {
+void LineRenderer::draw(VkCommandBuffer cmd, VkDescriptorSet ds, const detail::SimPC& pc, uint32_t n) {
   // 糸を折れ線で描画
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &ds, 0, nullptr);
-  vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimPC), &pc);
+  vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(detail::SimPC), &pc);
   vkCmdDraw(cmd, n, 1, 0, 0);
 
   // 粒子位置を点で描画
@@ -351,7 +353,7 @@ void String2DSim::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
   // 実行時コンパイルする (FluidEngine::init() 等と同じ理由・同じパターン)。
   // このシーンは常に立方体ドメイン (STR_GRID 一律) を想定している。
-  const domain::AdaptiveMortonParams morton = domain::computeAdaptiveMortonParams(glm::uvec3(STR_GRID));
+  const detail::AdaptiveMortonParams morton = detail::computeAdaptiveMortonParams(glm::uvec3(STR_GRID));
   const std::vector<std::pair<std::string, std::string>> mortonDefines = {
       {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},
       {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"},
@@ -408,7 +410,7 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
   float subDt = dt / std::max(1, numSubsteps);
 
   for(int sub = 0; sub < numSubsteps; ++sub) {
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx            = posIdx;
     pc.velIdx            = velIdx;
     pc.predPIdx          = predPIdx_;
@@ -470,7 +472,7 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kSolveStretch_.pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kSolveStretch_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-        vkCmdPushConstants(cmd, kSolveStretch_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+        vkCmdPushConstants(cmd, kSolveStretch_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
         vkCmdDispatch(cmd, ((end - start) + 255u) / 256u, 1, 1);
         computeBarrier(cmd);
       }
@@ -501,13 +503,13 @@ void String2DSim::step(VkCommandBuffer cmd, float dt) {
 
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanLocal_.pipeline);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanLocal_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-      vkCmdPushConstants(cmd, kHashScanLocal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+      vkCmdPushConstants(cmd, kHashScanLocal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
       vkCmdDispatch(cmd, (STR_CELLS + 255u) / 256u, 1, 1);
       computeBarrier(cmd);
 
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanGlobal_.pipeline);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kHashScanGlobal_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-      vkCmdPushConstants(cmd, kHashScanGlobal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+      vkCmdPushConstants(cmd, kHashScanGlobal_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
       vkCmdDispatch(cmd, 1, 1, 1);
       computeBarrier(cmd);
 
@@ -774,7 +776,7 @@ void String2DApp::recordGraphicsCmd(VkCommandBuffer cmd, uint32_t imageIdx) {
   sc.extent = ctx_.swapchainExtent;
   vkCmdSetScissor(cmd, 0, 1, &sc);
 
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.posIdx   = sim_.posIdx;
   pc.velIdx   = sim_.velIdx;
   pc.worldMin = glm::vec3(0.0f);

@@ -7,6 +7,8 @@
 #include <vector>
 #include <vk_mem_alloc.h>
 
+namespace nebula {
+
 class VulkanContext {
 public:
   void init(GLFWwindow* window);
@@ -79,3 +81,5 @@ private:
   bool checkValidationLayerSupport();
   std::vector<const char*> getRequiredInstanceExtensions();
 };
+
+} // namespace nebula

@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 // ── Debug messenger ───────────────────────────────────────────────────────
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
   if(severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) std::cerr << "[Vulkan] " << data->pMessage << "\n";
@@ -601,3 +603,5 @@ void VulkanContext::saveScreenshotPPM(const std::string& path, uint32_t imageIdx
   vmaUnmapMemory(allocator, stagingAlloc);
   vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
 }
+
+} // namespace nebula

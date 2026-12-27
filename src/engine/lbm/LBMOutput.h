@@ -12,7 +12,7 @@
 
 #include "engine/lbm/LBMLattice.h"
 
-namespace lbm {
+namespace nebula {
 
 struct VtiField {
   int nx = 0, ny = 0, nz = 0;
@@ -34,10 +34,10 @@ std::vector<float> computeVorticity(int nx, int ny, int nz, const std::vector<fl
                                     double spacing = 1.0);
 
 // 統計 CSV の追記用ロガー (step,time,mass,mean_density,kinetic_energy,max_speed,...)
-class StatsCsvWriter {
+class LBMStatsCsvWriter {
 public:
-  explicit StatsCsvWriter(const std::string& path, bool append = false);
-  void writeRow(const Stats& stats, double time, const std::array<double, 3>* solidForce = nullptr);
+  explicit LBMStatsCsvWriter(const std::string& path, bool append = false);
+  void writeRow(const LBMStats& stats, double time, const std::array<double, 3>* solidForce = nullptr);
   void flush();
 
 private:
@@ -46,4 +46,4 @@ private:
   bool headerWritten_ = false;
 };
 
-} // namespace lbm
+} // namespace nebula

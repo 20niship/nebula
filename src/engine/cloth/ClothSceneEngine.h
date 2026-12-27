@@ -13,6 +13,8 @@
 #include "engine/EngineBase.h"
 #include "core/SimPC.h"
 
+namespace nebula {
+
 // 複数布メッシュを1統合バッファで解くVellumスタイルエンジン。
 // addCloth() → addConstraint() → init() の順に呼ぶ。
 // 重力・風は addForce() で GravityForce/ConstantWindForce を登録すること
@@ -122,7 +124,9 @@ private:
   void createStagingBuffer();
   void computeBarrier(VkCommandBuffer cmd);
   void transferBarrier(VkCommandBuffer cmd);
-  glm::uvec3 gridRes() const { return domain::gridRes(domainSize_, cellSize_); }
+  glm::uvec3 gridRes() const { return detail::gridRes(domainSize_, cellSize_); }
   // 空間ハッシュバッファの実要素数 (= cubeRes^3。gridRes.x*y*zではない点に注意)
-  uint32_t totalCells() const { return domain::hashCells(gridRes()); }
+  uint32_t totalCells() const { return detail::hashCells(gridRes()); }
 };
+
+} // namespace nebula

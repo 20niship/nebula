@@ -3,7 +3,7 @@
 
 // ── 機能フラグ (コンパイル時 define) ───────────────────────────────────────
 // 使わない機能のコードをシェーダから除外して速くするためのフラグ。エンジン (ParticleGridEngine) が材料・コライダー・設定から
-// 自動で決めて注入する (src/core/MPMFeatures.h)。define が無い機能は無効 = 最速 (MPM_FLUID_J_CLAMP だけ既定が有効)。
+// 自動で決めて注入する (src/engine/mpm/MPMFeatures.h)。define が無い機能は無効 = 最速 (MPM_FLUID_J_CLAMP だけ既定が有効)。
 //   MPM_FEAT_TWO_PHASE          二相 (固体と流体で別の速度場。pc.phaseIdx != 0)
 //   MPM_FEAT_CONCENTRATION      流体の濃度 (溶出・拡散・沈降。TWO_PHASE が前提)
 //   MPM_FEAT_NACC               Cam-Clay 塑性 (MAT_NACC)
@@ -89,7 +89,7 @@ layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 layout(set = 0, binding = 0) buffer StorageBuffersV4 { vec4 data[]; } buffersV4[];
 
 // ── MPMSimPC Push Constants (208 bytes) ───────────────────────
-// C++側 src/core/MPMSimPC.h と同一オフセット順であること。vec3系フィールド直前のスカラー数を
+// C++側 src/engine/mpm/MPMSimPC.h と同一オフセット順であること。vec3系フィールド直前のスカラー数を
 // 4の倍数に揃えてパディングなしで16byte境界に一致させている(順序変更時は要再検証)。
 // ドメイン下限は常に原点固定 (worldMinは廃止、ワールド座標=ローカル座標)。
 layout(push_constant) uniform PC {
@@ -97,7 +97,7 @@ layout(push_constant) uniform PC {
     uint  velIdx;        // 4   vec4×N  (xyz=vel, w=material id)
     uint  F0Idx;         // 8   vec4×N  F 列0 (xyz) + σ_xx (w)
     uint  F1Idx;         // 12  vec4×N  F 列1 (xyz) + σ_yy (w)
-    uint  g2pColliders;  // 16  G2P が見るコライダーの範囲 (0=全部。src/core/MPMSimPC.h 参照)
+    uint  g2pColliders;  // 16  G2P が見るコライダーの範囲 (0=全部。src/engine/mpm/MPMSimPC.h 参照)
     uint  particleCount; // 20  ライブ粒子数
     uint  hashCells;     // 24  空間ハッシュ/MPMグリッドバッファの実要素数 (=cubeRes^3)
     uint  F2Idx;         // 28  F 列2 (xyz) + σ_zz (w)
@@ -144,11 +144,11 @@ layout(push_constant) uniform PC {
 
     uint  boxIdx;            // 180 アクティブ領域 (粒子が触れるノードの AABB)。0=無効
 
-    uint  sortIdx;           // 184 粒子の処理順 (空間ブロック順)。0=無効 (src/core/MPMSimPC.h 参照)
+    uint  sortIdx;           // 184 粒子の処理順 (空間ブロック順)。0=無効 (src/engine/mpm/MPMSimPC.h 参照)
     uint  sortBuckets;       // 188 ブロック数 B
     uint  sortCap;           // 192 粒子数の上限 cap
 
-    uint  gridLinear;        // 196 0=Morton、1=線形 (src/core/MPMSimPC.h 参照)
+    uint  gridLinear;        // 196 0=Morton、1=線形 (src/engine/mpm/MPMSimPC.h 参照)
 
     uint  alphaIdx;          // 200 float×2N: NACC の [塑性体積ひずみの累積, 損傷]。二相の流体粒子は [濃度, 0]
 

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 // GPU XPBD physics harness for headless tests.
 // Handles rope/string (with stretch edges) and particle-box/fluid (without edges),
 // with optional spatial-hash self-collision (solve_density).
@@ -81,3 +83,5 @@ private:
   void computeBarrier(VkCommandBuffer cmd);
   void fillBarrier(VkCommandBuffer cmd, VkBuffer buf);
 };
+
+} // namespace nebula

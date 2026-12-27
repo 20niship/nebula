@@ -36,6 +36,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 struct Args : public argparse::Args {
@@ -188,7 +190,7 @@ static bool variantApplies(const std::string& caseName, bool wallMain,
 }
 
 struct CaseSetup {
-  lbm::Config cfg; // streaming/storage は呼び出し側で上書き
+  LBMConfig cfg; // streaming/storage は呼び出し側で上書き
   std::vector<uint8_t> mask;
   std::array<double, 3> initU{0.01, 0.0, 0.0};
   // 幾何カウント【理論】(base 構成の fast 印判定をホストで再現)
@@ -199,10 +201,10 @@ struct CaseSetup {
 
 static CaseSetup makeCase(const std::string& name, int n) {
   CaseSetup cs;
-  lbm::Config& cfg = cs.cfg;
-  cfg.lattice = lbm::Lattice::D3Q19;
+  LBMConfig& cfg = cs.cfg;
+  cfg.lattice = LBMLattice::D3Q19;
   cfg.nx = cfg.ny = cfg.nz = n;
-  cfg.collision = lbm::Collision::BGK;
+  cfg.collision = LBMCollision::BGK;
   cfg.tau = 0.8;
   cs.mask.assign(static_cast<size_t>(n) * n * n, 0);
   const double r = n / 8.0; // 円柱・球半径 (256^3 で 32)
@@ -241,9 +243,9 @@ static CaseSetup makeCase(const std::string& name, int n) {
     cs.slowRatioTheoretical = band / fluidPerLayer;
   } else if(name == "cylinder_zouhe") {
     cfg.periodic = {false, false, true};
-    cfg.faces[0].type = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {0.05, 0.0, 0.0};
-    cfg.faces[1].type = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].type = LBMFaceBC::ZouHeDensity;
     cfg.faces[1].density = 1.0;
     cs.initU = {0.05, 0.0, 0.0};
     solidCylinder();
@@ -275,7 +277,7 @@ static CaseSetup makeCase(const std::string& name, int n) {
   // slow / 壁面のみ slow / 混合 subgroup の幾何カウント【理論】。
   // fast 判定はホスト flags 構築 (全近傍流体、周期端は巻き戻し先で判定、
   // 周期軸寸法 <= 2*最大速度では fast に入れない) の再現。
-  const lbm::LatticeInfo& info = lbm::latticeInfo(lbm::Lattice::D3Q19);
+  const LBMLatticeInfo& info = lbmLatticeInfo(LBMLattice::D3Q19);
   std::vector<uint8_t> cellKind(cs.mask.size(), 0); // 0=固体 1=fast流体 2=slow流体
   for(int z = 0; z < n; ++z)
     for(int y = 0; y < n; ++y)
@@ -363,18 +365,18 @@ int main(int argc, char* argv[]) {
                   caseDef.name, cs.fluidCells, cs.slowCells, cs.slowRatio * 100.0,
                   cs.slowRatioTheoretical * 100.0, cs.wallOnlySlowCells,
                   cs.mixedSubgroup32Ratio * 100.0);
-      for(lbm::Streaming streaming : {lbm::Streaming::AA, lbm::Streaming::AB}) {
-       for(lbm::Storage storage : {lbm::Storage::FP32, lbm::Storage::FP16}) {
+      for(LBMStreaming streaming : {LBMStreaming::AA, LBMStreaming::AB}) {
+       for(LBMStorage storage : {LBMStorage::FP32, LBMStorage::FP16}) {
         for(const Variant& v : variants()) {
-          if(v.fp16Only && storage != lbm::Storage::FP16) continue;
+          if(v.fp16Only && storage != LBMStorage::FP16) continue;
           if(variantFilter.empty()) {
             if(!variantApplies(caseDef.name, caseDef.wallMain, v.name)) continue;
           } else if(std::find(variantFilter.begin(), variantFilter.end(),
                               std::string(v.name)) == variantFilter.end()) {
             continue;
           }
-          const char* streamingName = streaming == lbm::Streaming::AA ? "AA" : "AB";
-          const char* storageName = storage == lbm::Storage::FP16 ? "FP16" : "FP32";
+          const char* streamingName = streaming == LBMStreaming::AA ? "AA" : "AB";
+          const char* storageName = storage == LBMStorage::FP16 ? "FP16" : "FP32";
           // periodic_box は従来の config 名 (AA_FP32_base 等) を維持する
           const std::string config =
               std::string(streamingName) + "_" + storageName + "_" +
@@ -383,7 +385,7 @@ int main(int argc, char* argv[]) {
                    : std::string(caseDef.name) + "_" + v.name);
           if(!args.only.empty() && config.find(args.only) == std::string::npos) continue;
 
-          lbm::Config cfg = cs.cfg;
+          LBMConfig cfg = cs.cfg;
           cfg.streaming = streaming;
           cfg.storage = storage;
 
@@ -433,10 +435,10 @@ int main(int argc, char* argv[]) {
           const double median = mlups[mlups.size() / 2];
           // 理論帯域: 人口読み書きのみ 2*Q*格納B (D3Q19: FP32 152 / FP16 76)。
           // flags・壁速度・Collider pass の流量は含まない (解釈ガイド参照)。
-          const double bytesPerStep = 2.0 * 19 * (storage == lbm::Storage::FP16 ? 2 : 4);
+          const double bytesPerStep = 2.0 * 19 * (storage == LBMStorage::FP16 ? 2 : 4);
           const double bwGbs = median * bytesPerStep / 1000.0;
           const double effPct = bwGbs / args.peak_gbs * 100.0;
-          const double ref = storage == lbm::Storage::FP16 ? args.ref_fp16 : args.ref_fp32;
+          const double ref = storage == LBMStorage::FP16 ? args.ref_fp16 : args.ref_fp32;
 
           std::string defines;
           for(size_t i = 0; i < v.defines.size(); ++i)

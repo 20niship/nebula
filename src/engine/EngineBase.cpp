@@ -3,6 +3,8 @@
 #include "core/ForceShaderCompiler.h"
 #include <algorithm>
 
+namespace nebula {
+
 void EngineBase::initEngineBase(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue) {
   device_    = device;
   allocator_ = allocator;
@@ -105,3 +107,5 @@ void EngineBase::uploadForces(VkCommandBuffer cmd, float dt) {
   }
   if(!packed.empty()) recordUpload(cmd, "forces", packed.data(), sizeof(ForceGPU) * packed.size());
 }
+
+} // namespace nebula

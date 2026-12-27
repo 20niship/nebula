@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── 地形関数 ────────────────────────────────────────────────────────────────
@@ -151,7 +153,7 @@ private:
 
   // 地形メッシュSDF(MESH_SDF、ワールド原点・無回転・静止として登録)。smooth版使用(高周波rough/texture除外でSDF境界を安定させる)+cs*0.5の安全マージン。ドメインが立方体(全軸同解像度)前提。
   LocalMeshSDF buildTerrainMeshSDF() {
-    const glm::uvec3 G = domain::gridRes(engine_.domainSize, engine_.cellSize);
+    const glm::uvec3 G = detail::gridRes(engine_.domainSize, engine_.cellSize);
     const float cs     = engine_.cellSize;
     const float W      = engine_.domainSize.x; // 地形関数は等方(cube)前提のスカラーWを使用
     const uint32_t res = std::max({G.x, G.y, G.z});
@@ -307,7 +309,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx        = engine_.posIdx;
     renderPc.velIdx        = engine_.velIdx;
     renderPc.particleCount = engine_.liveParticleCount();

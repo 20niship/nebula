@@ -38,25 +38,25 @@
 #include <string>
 #include <vector>
 
-namespace lbm {
+namespace nebula {
 
-enum class Lattice {
+enum class LBMLattice {
   D2Q5, D2Q9, D2Q13, D2Q17, D2Q21,
   D3Q7, D3Q13, D3Q15, D3Q19, D3Q27, D3Q33, D3Q39,
 };
 
-enum class Collision {
+enum class LBMCollision {
   BGK,         // 単一緩和時間 (SRT)
   TRT,         // two-relaxation-time (magic parameter Lambda = 3/16)
   Regularized, // 非平衡部を応力テンソルから再構成 (4次等方性のある格子のみ)
 };
 
-enum class Streaming {
+enum class LBMStreaming {
   AB, // two-grid (読み/書き 2 面、push 型 fused collide-stream)
   AA, // in-place 単一バッファ (AA pattern)
 };
 
-enum class Storage {
+enum class LBMStorage {
   FP32, // 分布関数を float で格納
   FP16, // 分布関数を IEEE 754 half で格納 (演算は FP32)。
         // 格納値は偏差形 f_i - w_i (基準密度 1 の平衡定数部を引く)。
@@ -65,14 +65,14 @@ enum class Storage {
 };
 
 // 面の順序: 0=-x, 1=+x, 2=-y, 3=+y, 4=-z, 5=+z
-enum class FaceBC {
+enum class LBMFaceBC {
   Wall,          // halfway bounce-back (velocity が壁速度。移動壁はこれで表す)
   ZouHeVelocity, // Zou-He 速度入口 (velocity 指定、密度は解く)
   ZouHeDensity,  // Zou-He 圧力/密度出口 (density 指定、法線速度は解く)
 };
 
-struct FaceConfig {
-  FaceBC type = FaceBC::Wall;
+struct LBMFaceConfig {
+  LBMFaceBC type = LBMFaceBC::Wall;
   std::array<double, 3> velocity{0.0, 0.0, 0.0};
   double density = 1.0;
   // 出口反射抑制 sponge 層 (既定 off)。spongeWidth > 0 のとき、面から
@@ -85,7 +85,7 @@ struct FaceConfig {
 };
 
 // セル種別 (flags 1 byte/cell)
-enum class CellFlag : uint8_t {
+enum class LBMCellFlag : uint8_t {
   Fluid              = 0,
   Solid              = 1, // halfway bounce-back 固体 (形状マスク / SDF から生成)
   Inactive           = 2, // 非活性 (計算省略。近傍からは固体として見える)
@@ -94,8 +94,8 @@ enum class CellFlag : uint8_t {
   GhostZouHeDensity  = 5,
 };
 
-struct LatticeInfo {
-  Lattice lattice = Lattice::D3Q19;
+struct LBMLatticeInfo {
+  LBMLattice lattice = LBMLattice::D3Q19;
   const char* name = "D3Q19";
   int dim = 3;        // 空間次元
   int q   = 19;       // 速度数
@@ -108,20 +108,20 @@ struct LatticeInfo {
   std::vector<int> opp;              // 反対方向の添字
 };
 
-const LatticeInfo& latticeInfo(Lattice lattice);
-const char* latticeName(Lattice lattice);
+const LBMLatticeInfo& lbmLatticeInfo(LBMLattice lattice);
+const char* lbmLatticeName(LBMLattice lattice);
 // "d2q9" / "D3Q15" 等の文字列から格子を引く。未知なら false。
-bool parseLattice(const std::string& s, Lattice& out);
+bool parseLBMLattice(const std::string& s, LBMLattice& out);
 
 // ── 設定 ─────────────────────────────────────────────────────────────────────
 // PyroEngine 流に、設定は init() 前に LBMEngine::config へ直接書き込む。
-struct Config {
-  Lattice lattice = Lattice::D3Q19;
+struct LBMConfig {
+  LBMLattice lattice = LBMLattice::D3Q19;
   int nx = 64, ny = 64, nz = 64; // 2D 格子では nz=1 に正規化される
 
-  Collision collision = Collision::BGK;
-  Streaming streaming = Streaming::AA;
-  Storage storage     = Storage::FP32;
+  LBMCollision collision = LBMCollision::BGK;
+  LBMStreaming streaming = LBMStreaming::AA;
+  LBMStorage storage     = LBMStorage::FP32;
 
   double tau = 0.8;    // 緩和時間。nu = cs^2 (tau - 1/2)
   bool les   = false;  // Smagorinsky LES
@@ -132,7 +132,7 @@ struct Config {
 
   // 軸ごとの周期境界。true の軸では対応する 2 面の FaceConfig は無視される
   std::array<bool, 3> periodic{true, true, true};
-  std::array<FaceConfig, 6> faces{};
+  std::array<LBMFaceConfig, 6> faces{};
 
   // 固体セルの壁速度 (一様)
   std::array<double, 3> solidVelocity{0.0, 0.0, 0.0};
@@ -159,7 +159,7 @@ struct Config {
 };
 
 // ── 統計・メモリ見積り ───────────────────────────────────────────────────────
-struct Stats {
+struct LBMStats {
   uint64_t step = 0;
   double mass = 0.0;
   double meanDensity = 0.0;
@@ -169,7 +169,7 @@ struct Stats {
   bool finite = true;
 };
 
-struct MemoryReport {
+struct LBMMemoryReport {
   size_t cells = 0;              // 公称セル数 (halo を含まない)
   size_t internalCells = 0;      // halo 込み確保セル数 (全タイル合計)
   size_t distributionBytes = 0;  // 分布関数バッファ合計
@@ -182,11 +182,11 @@ struct MemoryReport {
 };
 
 // 理論 bytes/cell (分布関数 + flags 1B。rho/u は常駐しない)
-inline double theoreticalBytesPerCell(Lattice lattice, Streaming streaming, Storage storage) {
-  const int q = latticeInfo(lattice).q;
-  const double perPop = (storage == Storage::FP16) ? 2.0 : 4.0;
-  const double nbuf   = (streaming == Streaming::AB) ? 2.0 : 1.0;
+inline double lbmTheoreticalBytesPerCell(LBMLattice lattice, LBMStreaming streaming, LBMStorage storage) {
+  const int q = lbmLatticeInfo(lattice).q;
+  const double perPop = (storage == LBMStorage::FP16) ? 2.0 : 4.0;
+  const double nbuf   = (streaming == LBMStreaming::AB) ? 2.0 : 1.0;
   return nbuf * q * perPop + 1.0;
 }
 
-} // namespace lbm
+} // namespace nebula

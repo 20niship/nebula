@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 // CPU側Mortonエンコード (mpm_common.glslと同一ロジック)
 uint32_t mpmMortonExpand(uint32_t v);
 uint32_t mpmMortonEncode(uint32_t x, uint32_t y, uint32_t z);
@@ -40,20 +42,20 @@ public:
 
   // Push Constants を構築するヘルパー
   // 同時にデフォルト弾性マテリアル (slot 0) を GPU にアップロードする
-  MPMSimPC makePC(float dt, float rho0 = 1000.0f, float mu = 5000.0f, float lam = 11538.0f, float gravity = 0.0f);
+  detail::MPMSimPC makePC(float dt, float rho0 = 1000.0f, float mu = 5000.0f, float lam = 11538.0f, float gravity = 0.0f);
 
   // マテリアルテーブルを GPU にアップロードする (Phase 1 以降)
   // uploadParticles() の vel.w に floatBitsToUint(matIdx) をセットして使う
   void uploadMaterials(const std::vector<MaterialParams>& mats);
 
   // 個別パス実行 (各関数内でbeginCmd/submitCmdして同期)
-  void runZeroGrid(const MPMSimPC& pc);
-  void runP2G(const MPMSimPC& pc);
-  void runGridUpdate(const MPMSimPC& pc);
-  void runG2P(const MPMSimPC& pc);
+  void runZeroGrid(const detail::MPMSimPC& pc);
+  void runP2G(const detail::MPMSimPC& pc);
+  void runGridUpdate(const detail::MPMSimPC& pc);
+  void runG2P(const detail::MPMSimPC& pc);
 
   // フルステップ実行 (ZeroGrid + ハッシュビルド + P2G + GridUpdate + G2P)
-  void runFullStep(const MPMSimPC& pc);
+  void runFullStep(const detail::MPMSimPC& pc);
 
   // 結果の読み取り
   glm::vec4 readParticlePos(uint32_t i) const;
@@ -109,6 +111,8 @@ private:
   ComputePipeline kG2P_;         // mpm_g2p.comp
 
   // MPMSimPCを使って直接dispatch (ComputePipeline::dispatchはSimPCを取るため使わない)
-  void dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc, uint32_t count, uint32_t groupSize = 256u);
+  void dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc, uint32_t count, uint32_t groupSize = 256u);
   void barrier(VkCommandBuffer cmd);
 };
+
+} // namespace nebula

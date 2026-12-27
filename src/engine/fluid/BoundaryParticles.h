@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 // OBJ からサンプリングした境界粒子と、描画用三角形頂点をまとめた構造体。
 struct BoundaryMesh {
   std::vector<glm::vec4> particles; // GPU にアップロードする境界粒子 (xyzw)
@@ -24,3 +26,5 @@ private:
 
 // obj からメッシュ表面をサンプリングし境界粒子+描画用三角形を生成する(BoundaryParticles::loadOBJ の薄いラッパー)。
 BoundaryMesh generate_particles_from_mesh_surface(const std::string& obj, float spacing, float scale = 1.0f, glm::vec3 offset = glm::vec3(0.0f), bool yup_to_zup = false);
+
+} // namespace nebula

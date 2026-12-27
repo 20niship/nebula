@@ -10,6 +10,8 @@
 #include "core/AttributeBuffer.h"
 #include "core/ComputePipeline.h"
 
+namespace nebula {
+
 // 5つの物理エンジン (ClothSceneEngine/
 // FluidEngine/SoftBodyEngine/MPMEngine/PyroEngine) に共通するVulkanリソース
 // 保持パターンとForce管理を統合する基底クラス (issue #30 レビュー対応)。
@@ -84,3 +86,5 @@ protected:
   bool forceShaderDirty_  = false;
   void compileForceShaderIfDirty();
 };
+
+} // namespace nebula

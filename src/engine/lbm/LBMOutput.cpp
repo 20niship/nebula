@@ -5,7 +5,7 @@
 #include <fstream>
 #include <stdexcept>
 
-namespace lbm {
+namespace nebula {
 
 std::vector<float> computeVorticity(int nx, int ny, int nz, const std::vector<float>& velocity,
                                     double spacing) {
@@ -39,7 +39,7 @@ std::vector<float> computeVorticity(int nx, int ny, int nz, const std::vector<fl
 void writeVTI(const std::string& path, const VtiField& field) {
   const size_t cells = static_cast<size_t>(field.nx) * field.ny * field.nz;
   if(field.density.size() != cells || field.velocity.size() != cells * 3)
-    throw std::invalid_argument("lbm::writeVTI: field size mismatch");
+    throw std::invalid_argument("writeVTI: field size mismatch");
 
   struct ArrayDesc {
     std::string name;
@@ -69,7 +69,7 @@ void writeVTI(const std::string& path, const VtiField& field) {
     arrays.push_back({"solid_mask", "UInt8", 1, field.solidMask.data(), cells});
 
   std::ofstream out(path, std::ios::binary);
-  if(!out) throw std::runtime_error("lbm::writeVTI: cannot open " + path);
+  if(!out) throw std::runtime_error("writeVTI: cannot open " + path);
   out << "<?xml version=\"1.0\"?>\n";
   out << "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\" "
          "header_type=\"UInt64\">\n";
@@ -94,12 +94,12 @@ void writeVTI(const std::string& path, const VtiField& field) {
     out.write(reinterpret_cast<const char*>(a.data), static_cast<std::streamsize>(a.bytes));
   }
   out << "\n</AppendedData>\n</VTKFile>\n";
-  if(!out) throw std::runtime_error("lbm::writeVTI: write failed for " + path);
+  if(!out) throw std::runtime_error("writeVTI: write failed for " + path);
 }
 
-StatsCsvWriter::StatsCsvWriter(const std::string& path, bool append) : path_(path) {
+LBMStatsCsvWriter::LBMStatsCsvWriter(const std::string& path, bool append) : path_(path) {
   std::ofstream out(path, append ? std::ios::app : std::ios::trunc);
-  if(!out) throw std::runtime_error("lbm::StatsCsvWriter: cannot open " + path);
+  if(!out) throw std::runtime_error("LBMStatsCsvWriter: cannot open " + path);
   if(!append) {
     out << "step,time,mass,mean_density,kinetic_energy,max_speed,momentum_x,momentum_y,"
            "momentum_z,solid_force_x,solid_force_y,solid_force_z\n";
@@ -107,10 +107,10 @@ StatsCsvWriter::StatsCsvWriter(const std::string& path, bool append) : path_(pat
   }
 }
 
-void StatsCsvWriter::writeRow(const Stats& stats, double time,
+void LBMStatsCsvWriter::writeRow(const LBMStats& stats, double time,
                               const std::array<double, 3>* solidForce) {
   std::ofstream out(path_, std::ios::app);
-  if(!out) throw std::runtime_error("lbm::StatsCsvWriter: cannot open " + path_);
+  if(!out) throw std::runtime_error("LBMStatsCsvWriter: cannot open " + path_);
   out.precision(10);
   out << stats.step << "," << time << "," << stats.mass << "," << stats.meanDensity << ","
       << stats.kineticEnergy << "," << stats.maxSpeed << "," << stats.momentum[0] << ","
@@ -120,6 +120,6 @@ void StatsCsvWriter::writeRow(const Stats& stats, double time,
   out << "\n";
 }
 
-void StatsCsvWriter::flush() {}
+void LBMStatsCsvWriter::flush() {}
 
-} // namespace lbm
+} // namespace nebula

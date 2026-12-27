@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static constexpr double PI = 3.14159265358979323846;
 
@@ -40,8 +42,8 @@ struct Runner {
     }
   }
 };
-lbm::Config base(lbm::Lattice lattice, int nx, int ny, int nz) {
-  lbm::Config cfg;
+LBMConfig base(LBMLattice lattice, int nx, int ny, int nz) {
+  LBMConfig cfg;
   cfg.lattice = lattice;
   cfg.nx = nx; cfg.ny = ny; cfg.nz = nz;
   cfg.tau = 0.8;
@@ -63,29 +65,29 @@ int main(int argc, char* argv[]) {
     out << "## 格子と bytes/cell 理論値\n\n";
     out << "| lattice | dim | Q | cs^2 | max speed | 4次等方性 | Zou-He | AA FP16 | AA FP32 | AB FP16 | AB FP32 |\n";
     out << "|---|---:|---:|---:|---:|---|---|---:|---:|---:|---:|\n";
-    const lbm::Lattice all[] = {lbm::Lattice::D2Q5, lbm::Lattice::D2Q9, lbm::Lattice::D2Q13,
-                                lbm::Lattice::D2Q17, lbm::Lattice::D2Q21, lbm::Lattice::D3Q7,
-                                lbm::Lattice::D3Q13, lbm::Lattice::D3Q15, lbm::Lattice::D3Q19,
-                                lbm::Lattice::D3Q27, lbm::Lattice::D3Q33, lbm::Lattice::D3Q39};
-    for(lbm::Lattice lattice : all) {
-      const auto& info = lbm::latticeInfo(lattice);
+    const LBMLattice all[] = {LBMLattice::D2Q5, LBMLattice::D2Q9, LBMLattice::D2Q13,
+                                LBMLattice::D2Q17, LBMLattice::D2Q21, LBMLattice::D3Q7,
+                                LBMLattice::D3Q13, LBMLattice::D3Q15, LBMLattice::D3Q19,
+                                LBMLattice::D3Q27, LBMLattice::D3Q33, LBMLattice::D3Q39};
+    for(LBMLattice lattice : all) {
+      const auto& info = lbmLatticeInfo(lattice);
       out << "| " << info.name << " | " << info.dim << " | " << info.q << " | " << info.cs2
           << " | " << info.maxSpeed << " | " << (info.isotropy4 ? "yes" : "no") << " | "
           << (info.zouHeOk ? "yes" : "no") << " | "
-          << lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AA, lbm::Storage::FP16)
-          << " | " << lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AA, lbm::Storage::FP32)
-          << " | " << lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AB, lbm::Storage::FP16)
-          << " | " << lbm::theoreticalBytesPerCell(lattice, lbm::Streaming::AB, lbm::Storage::FP32)
+          << lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AA, LBMStorage::FP16)
+          << " | " << lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AA, LBMStorage::FP32)
+          << " | " << lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AB, LBMStorage::FP16)
+          << " | " << lbmTheoreticalBytesPerCell(lattice, LBMStreaming::AB, LBMStorage::FP32)
           << " |\n";
     }
 
     out << "\n## Poiseuille (D2Q9, ny=32, tau=0.8, u_max=0.05)\n\n";
     out << "| collision | relative L2 error |\n|---|---:|\n";
-    for(auto collision : {lbm::Collision::BGK, lbm::Collision::TRT, lbm::Collision::Regularized}) {
+    for(auto collision : {LBMCollision::BGK, LBMCollision::TRT, LBMCollision::Regularized}) {
       const int nx = 8, ny = 32;
       const double nu = 0.1, uMax = 0.05;
       const double gx = 8.0 * nu * uMax / (ny * ny);
-      lbm::Config cfg = base(lbm::Lattice::D2Q9, nx, ny, 1);
+      LBMConfig cfg = base(LBMLattice::D2Q9, nx, ny, 1);
       cfg.collision = collision;
       cfg.periodic = {true, false, true};
       cfg.bodyForce = {gx, 0.0, 0.0};
@@ -108,8 +110,8 @@ int main(int argc, char* argv[]) {
         err2 += (u - exact) * (u - exact);
         ref2 += exact * exact;
       }
-      const char* name = collision == lbm::Collision::BGK ? "BGK"
-                         : collision == lbm::Collision::TRT ? "TRT" : "regularized";
+      const char* name = collision == LBMCollision::BGK ? "BGK"
+                         : collision == LBMCollision::TRT ? "TRT" : "regularized";
       out << "| " << name << " | " << std::sqrt(err2 / ref2) << " |\n";
       engine.cleanup();
     }
@@ -119,7 +121,7 @@ int main(int argc, char* argv[]) {
     {
       const int n = 64;
       const double nu = 0.05;
-      lbm::Config cfg = base(lbm::Lattice::D2Q9, n, n, 1);
+      LBMConfig cfg = base(LBMLattice::D2Q9, n, n, 1);
       cfg.tau = nu * 3.0 + 0.5;
       LBMEngine engine;
       engine.config = cfg;
@@ -142,7 +144,7 @@ int main(int argc, char* argv[]) {
     {
       const int n = 32;
       const double nu = 1.0 / 30.0;
-      lbm::Config cfg = base(lbm::Lattice::D3Q19, n, n, n);
+      LBMConfig cfg = base(LBMLattice::D3Q19, n, n, n);
       cfg.tau = nu * 3.0 + 0.5;
       LBMEngine engine;
       engine.config = cfg;
@@ -169,8 +171,8 @@ int main(int argc, char* argv[]) {
       const int n = args.quick ? 64 : 96;
       const int steps = args.quick ? 12000 : 30000;
       const double uLid = 0.1, nu = uLid * n / 100.0;
-      lbm::Config cfg = base(lbm::Lattice::D2Q9, n, n, 1);
-      cfg.collision = lbm::Collision::TRT;
+      LBMConfig cfg = base(LBMLattice::D2Q9, n, n, 1);
+      cfg.collision = LBMCollision::TRT;
       cfg.tau = nu * 3.0 + 0.5;
       cfg.periodic = {false, false, true};
       cfg.faces[3].velocity = {uLid, 0.0, 0.0};
@@ -199,8 +201,8 @@ int main(int argc, char* argv[]) {
 
     out << "\n## 自己一致・メモリ\n\n";
     {
-      lbm::Config cfg = base(lbm::Lattice::D3Q19, 64, 64, 64);
-      cfg.storage = lbm::Storage::FP16;
+      LBMConfig cfg = base(LBMLattice::D3Q19, 64, 64, 64);
+      cfg.storage = LBMStorage::FP16;
       LBMEngine engine;
       engine.config = cfg;
       r.initEngine(engine);

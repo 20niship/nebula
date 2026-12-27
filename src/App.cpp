@@ -6,6 +6,8 @@
 
 #include "core/AttributeBuffer.h"
 
+namespace nebula {
+
 // ── Window ────────────────────────────────────────────────────────────────────
 
 void BaseApp::initWindow(const char* title, int w, int h) {
@@ -118,3 +120,5 @@ void BaseApp::cleanupBase() {
   glfwDestroyWindow(window);
   glfwTerminate();
 }
+
+} // namespace nebula

@@ -6,6 +6,8 @@
 #include <glm/gtc/quaternion.hpp>
 #include <vector>
 
+namespace nebula {
+
 // 事前分割した欠片を結合 (bond) でつないだ剛体の計算 (CPU, SI 単位)。脆い固体の破壊用。
 // MPM の格子は 1 つの速度場なので、触れ合う欠片がくっつき、割れた面が開かない。ここでは欠片を球の集まりの剛体として扱い、
 // 接触はばね・ダッシュポット + クーロン摩擦 (DEM)。結合が無事な欠片どうしは 1 つの剛体で、道具から受ける力が結合の強さを超えると切れて分かれる。
@@ -84,3 +86,5 @@ private:
   uint32_t broken_ = 0;
   bool dirty_      = true;
 };
+
+} // namespace nebula

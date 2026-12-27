@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 // ── バリアヘルパー ───────────────────────────────────────────────────────────
 
 void FluidEngine::computeBarrier(VkCommandBuffer cmd) {
@@ -114,7 +116,7 @@ void FluidEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool
   initForces();
 
   // Morton 定数はドメインごとに異なるため静的 SPV に焼けず、実行時コンパイルで #define 注入する。
-  const domain::AdaptiveMortonParams morton = domain::computeAdaptiveMortonParams(cfg_.gridRes());
+  const detail::AdaptiveMortonParams morton = detail::computeAdaptiveMortonParams(cfg_.gridRes());
   std::vector<std::pair<std::string, std::string>> mortonDefines = {
       {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},
       {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"},
@@ -561,7 +563,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
   uint32_t totalN = cfg_.max_boundary + nFluid_;
 
   for(int sub = 0; sub < numSubsteps; ++sub) {
-    SimPC& pc = pc_; // バッファindex類はinit()/setAbsorbers()等でpc_に設定済み。ここでは毎substep変わりうる値のみ更新する。
+    detail::SimPC& pc = pc_; // バッファindex類はinit()/setAbsorbers()等でpc_に設定済み。ここでは毎substep変わりうる値のみ更新する。
     pc.particleCount     = totalN;
     pc.hashCells         = cfg_.totalCells();
     pc.stretchEdgesIdx   = 0;
@@ -614,7 +616,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     {
       // Pass 2b-1: グループサムの prefix scan（1 workgroup × 1024 threads）
       ZoneScopedN("HashScanGlobal");
-      kHashScanGlobal_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), 1); stamp(cmd, "HashScanGlobal");
+      kHashScanGlobal_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), 1); stamp(cmd, "HashScanGlobal");
     }
     computeBarrier(cmd); // exclusive prefix を書き戻してから kHashAddBase_ が読む
 
@@ -640,12 +642,12 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
       {
         ZoneScopedN("PbfDensity");
         // 初回のみ27セル走査してnbrListを作り、2回目以降はそのリストを再利用する。dispatchはソート済みスロット順(有効スロット総数)
-        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
+        (iter == 0 ? kPbfDensity_ : kPbfDensityCached_).dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), scanX, scanY); stamp(cmd, iter == 0 ? "PbfDensity" : "PbfDensityCached");
       }
       computeBarrier(cmd);
       {
         ZoneScopedN("PbfDeltaP");
-        kPbfDeltaP_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY); stamp(cmd, "PbfDeltaP");
+        kPbfDeltaP_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), scanX, scanY); stamp(cmd, "PbfDeltaP");
       }
       computeBarrier(cmd);
       // delta_p は近傍を predPSortedIdx から読み、自分の補正後位置を predPNeighborIdx へ
@@ -679,7 +681,7 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     // ⑧ XSPH 粘性 (1 回のみ; 境界粒子は typeFlag チェックで除外)
     {
       ZoneScopedN("PbfViscosity");
-      if(viscosityC > 0.0f) kPbfViscosity_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), scanX, scanY), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
+      if(viscosityC > 0.0f) kPbfViscosity_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), scanX, scanY), stamp(cmd, "PbfViscosity"); // viscosityC==0は無変化なのでパスごと省略
     }
 
     // ⑨ 吸収パス（pc.absorberCount==0 のとき完全スキップ）
@@ -714,3 +716,5 @@ void FluidEngine::step(VkCommandBuffer cmd, float dt) {
     }
   }
 }
+
+} // namespace nebula

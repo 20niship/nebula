@@ -16,6 +16,8 @@
 #include <string>
 #include <vk_mem_alloc.h>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
@@ -241,7 +243,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.worldMin = glm::vec3(0.0f);
     uint32_t nDraw;
     if(flip_) {
@@ -262,7 +264,7 @@ private:
 
     // 泡 (spray/foam/bubble) 描画（issue #47; maxDiffuseParticles==0 のとき完全スキップ）
     if(maxDiffuse() > 0) {
-      SimPC foamPc{};
+      detail::SimPC foamPc{};
       foamPc.posIdx        = flip_ ? flipEngine_.foamPosIdx() : engine_.foamPosIdx();
       foamPc.velIdx        = flip_ ? flipEngine_.foamVelIdx() : engine_.foamVelIdx();
       foamPc.typeFlagIdx   = flip_ ? flipEngine_.foamKindIdx() : engine_.foamKindIdx(); // foam_particle.vert は kind==0 をクリップする

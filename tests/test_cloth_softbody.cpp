@@ -6,6 +6,15 @@
 #include <doctest/doctest.h>
 #include <glm/glm.hpp>
 #include <vector>
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Domain.h"
+#include "core/SimPC.h"
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+using namespace nebula;
 
 namespace {
 template <class Engine> std::vector<glm::vec4> runAndRead(HeadlessCtx& ctx, Engine& engine, uint32_t n) {
@@ -74,13 +83,6 @@ TEST_CASE("SoftBody - re-initialised engine reproduces the first run") {
 // (lavapipe 実測: solve_density 30回中30種、sb 30回中6種の checksum)。
 // hash 順序由来の非決定性 (hash_sort の atomic 到着順、意図したもの) と切り分けるため、
 // solve_density 側は cellCount/cellOffset/sortedIdx を手作りで固定して dispatch する。
-#include "core/AttributeBuffer.h"
-#include "core/ComputePipeline.h"
-#include "core/Domain.h"
-#include "core/SimPC.h"
-#include <cstdint>
-#include <cstring>
-#include <string>
 
 namespace {
 uint64_t fnv1a(const void* p, size_t n) {
@@ -100,7 +102,7 @@ uint32_t mortonExpandT(uint32_t v) {
   return v;
 }
 std::vector<std::pair<std::string, std::string>> mortonDefinesT(glm::uvec3 res) {
-  auto m = domain::computeAdaptiveMortonParams(res);
+  auto m = detail::computeAdaptiveMortonParams(res);
   return {{"ADAPTIVE_MASK", std::to_string(m.mask) + "u"}, {"ADAPTIVE_COMMON_BITS", std::to_string(m.commonBits) + "u"},
           {"ADAPTIVE_SHIFT_X", std::to_string(m.shiftX) + "u"}, {"ADAPTIVE_SHIFT_Y", std::to_string(m.shiftY) + "u"},
           {"ADAPTIVE_SHIFT_Z", std::to_string(m.shiftZ) + "u"}};
@@ -136,7 +138,7 @@ TEST_CASE("solve_density - deterministic with fixed hash (Jacobi snapshot)") {
   const uint32_t G = 32; const float WORLD = 10.0f, CELL = WORLD / G;
   const int L = 16; const uint32_t N = L * L * L;
   auto pos = denseLattice(L, 0.08f, 4.3f, 1.0f);
-  auto m   = domain::computeAdaptiveMortonParams(glm::uvec3(G));
+  auto m   = detail::computeAdaptiveMortonParams(glm::uvec3(G));
   const uint32_t cells = m.hashCells;
   std::vector<uint32_t> cnt(cells, 0), cidOf(N);
   for(uint32_t i = 0; i < N; i++) {
@@ -172,7 +174,7 @@ TEST_CASE("solve_density - deterministic with fixed hash (Jacobi snapshot)") {
 
   ComputePipeline k;
   k.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/solve_density.comp.spv", mortonDefinesT(glm::uvec3(G)));
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.predPIdx = predP; pc.predPNeighborIdx = snap; pc.invMassIdx = invMi; pc.typeFlagIdx = typeF;
   pc.cellCountIdx = cellCnt; pc.cellOffsetIdx = cellOff; pc.sortedIdxIdx = sortedI;
   pc.particleCount = N; pc.hashCells = cells; pc.cellSize = CELL; pc.gridRes = glm::uvec3(G);
@@ -211,7 +213,7 @@ TEST_CASE("sb_particle_collision - deterministic (Jacobi snapshot)") {
   ComputePipeline kTile, kCol;
   kTile.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/softbody/sb_tile_bounds.comp.spv");
   kCol.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/softbody/sb_particle_collision.comp.spv");
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.predPIdx = predP; pc.predPNeighborIdx = snap; pc.invMassIdx = invMi; pc.particleCount = N;
   pc.foamPosIdx = tileBox; pc.particleCollisionRadius = 0.25f;
 
@@ -221,9 +223,9 @@ TEST_CASE("sb_particle_collision - deterministic (Jacobi snapshot)") {
     VkCommandBuffer cmd = ctx.beginCmd();
     copyVec4Buf(cmd, ab, "predP0", "predP", N);
     copyVec4Buf(cmd, ab, "predP", "predPSnap", N);
-    kTile.dispatchRaw(cmd, ab.descriptorSet, &pc, sizeof(SimPC), (N + 63) / 64);
+    kTile.dispatchRaw(cmd, ab.descriptorSet, &pc, sizeof(detail::SimPC), (N + 63) / 64);
     computeBarrierT(cmd);
-    kCol.dispatchRaw(cmd, ab.descriptorSet, &pc, sizeof(SimPC), (N + 63) / 64);
+    kCol.dispatchRaw(cmd, ab.descriptorSet, &pc, sizeof(detail::SimPC), (N + 63) / 64);
     computeBarrierT(cmd);
     ctx.submitCmd(cmd);
     ctx.readBuffer(ab.getBuffer("predP"), 0, out.data(), N * sizeof(glm::vec4));
@@ -262,7 +264,7 @@ TEST_CASE("hash pipeline (string_2d sequence) - sortedIdx is a permutation") {
   kScanG.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_scan_global.comp.spv");
   kAdd.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_add_base.comp.spv");
   kSort.init(ctx.device, ab.descriptorSetLayout, std::string(SHADER_DIR) + "/pbd/hash_sort.comp.spv", defs);
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.predPIdx = predP; pc.typeFlagIdx = typeF; pc.cellCountIdx = cellCnt;
   pc.cellOffsetIdx = cellOff; pc.sortedIdxIdx = sortedI; pc.particleCount = N; pc.hashCells = CELLS;
   pc.cellSize = CELL; pc.gridRes = glm::uvec3(G); pc.worldMin = glm::vec3(0); pc.worldMax = glm::vec3(10);
@@ -273,7 +275,7 @@ TEST_CASE("hash pipeline (string_2d sequence) - sortedIdx is a permutation") {
              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   kCount.dispatch(cmd, ab.descriptorSet, pc, N); computeBarrierT(cmd);
   kScanL.dispatch(cmd, ab.descriptorSet, pc, CELLS); computeBarrierT(cmd);
-  kScanG.dispatchRaw(cmd, ab.descriptorSet, &pc, sizeof(SimPC), 1); computeBarrierT(cmd);
+  kScanG.dispatchRaw(cmd, ab.descriptorSet, &pc, sizeof(detail::SimPC), 1); computeBarrierT(cmd);
   kAdd.dispatch(cmd, ab.descriptorSet, pc, CELLS); computeBarrierT(cmd);
   kSort.dispatch(cmd, ab.descriptorSet, pc, N); computeBarrierT(cmd);
   ctx.submitCmd(cmd);

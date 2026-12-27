@@ -4,7 +4,7 @@
 // ── Bindless バッファ配列 ──────────────────────────────────────────────────
 layout(set = 0, binding = 0) buffer StorageBuffers { uint data[]; } buffers[];
 
-// ── PyroSimPC Push Constants (src/core/PyroSimPC.h と同じ並び) ──
+// ── PyroSimPC Push Constants (src/engine/pyro/PyroSimPC.h と同じ並び) ──
 // 機能の有無は #define で決める: SCALARS (密度・温度・燃料・炎), COLLIDER (障害物 SDF), MOVING_COLLIDER (剛体), EXPANSION (発散源)
 layout(push_constant) uniform PC {
     uint  velIdxA, velIdxB, densityIdxA, densityIdxB;                 // 0

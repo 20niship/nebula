@@ -18,6 +18,8 @@
 #include "engine/mpm/MPMSimPC.h"
 #include "engine/mpm/MaterialParams.h"
 
+namespace nebula {
+
 // 粒子-格子転写 (P2G→グリッド更新→G2P) の共通基盤。MPM(F+構成則)と FLIP(圧力投影)は数理モデルが別物なので is-a にせず、共通部のみ持つ。
 class ParticleGridEngine : public EngineBase {
 public:
@@ -143,31 +145,31 @@ protected:
   // 派生エンジンのシェーダが対応する機能 (これ以外のビットは立てない)
   virtual uint32_t supportedFeatures() const { return MPMFeature::kAll; }
   // buildPC() で毎フレーム変わりうる派生固有の値を pc に書き込む
-  virtual void fillPC(MPMSimPC& /*pc*/) const {}
+  virtual void fillPC(detail::MPMSimPC& /*pc*/) const {}
   // GridUpdate の後・G2P の前 (圧力投影など)
-  virtual void projectGrid(VkCommandBuffer /*cmd*/, const MPMSimPC& /*pc*/) {}
+  virtual void projectGrid(VkCommandBuffer /*cmd*/, const detail::MPMSimPC& /*pc*/) {}
   // G2P の後 (二次粒子など)
-  virtual void afterG2P(VkCommandBuffer /*cmd*/, const MPMSimPC& /*pc*/) {}
+  virtual void afterG2P(VkCommandBuffer /*cmd*/, const detail::MPMSimPC& /*pc*/) {}
   virtual void cleanupDerived() {}
   // Emitter::particleVolume 未指定時の粒子体積
   virtual float defaultParticleVolume() const { return cellSize * cellSize * cellSize; }
 
   void uploadNewParticles_(const glm::vec4* pos, const glm::vec4* vel, uint32_t count, uint32_t first);
-  MPMSimPC buildPC(float subDt) const;
+  detail::MPMSimPC buildPC(float subDt) const;
   // groupSize: シェーダの local_size_x (既定 256)
-  void dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc, uint32_t count, uint32_t groupSize = 256u);
+  void dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc, uint32_t count, uint32_t groupSize = 256u);
   void computeBarrier(VkCommandBuffer cmd);
-  void bindMPM_(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc);
+  void bindMPM_(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc);
   // アクティブ領域 (activeBox) を記録した後の indirect dispatch 用: compute 書き込み -> DRAW_INDIRECT 読み取り
   void indirectBarrier(VkCommandBuffer cmd);
-  void dispatchMPMIndirect(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc);
+  void dispatchMPMIndirect(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc);
   // NEBULA_TRACY時のみ有効: submit+queueWaitIdleしてZoneScopedN区間に実GPU時間を含める計測専用パス(通常ビルドではno-op)
   void syncGpuForProfiling(VkCommandBuffer cmd);
   // 直前のタイムスタンプからここまでの区間を pass に計上する (enableGpuTimestamps のときだけ)
   void gpuStamp(VkCommandBuffer cmd, int pass);
 
   // GPU 側状態の唯一の格納先
-  MPMSimPC pc_{};
+  detail::MPMSimPC pc_{};
   std::vector<ColliderPrimitive> pendingColliders_;
 
   uint32_t nParticles_   = 0; // ライブパーティクル数（dispatch ルーピング用）
@@ -181,7 +183,7 @@ protected:
   void buildShaderPipelines_(const std::string& shaderDir);
   void refreshFeatures_();
   VkCommandBuffer boundCmd_ = VK_NULL_HANDLE; // bindMPM_ のキャッシュ (step() ごとに無効化)
-  MPMSimPC boundPc_{};
+  detail::MPMSimPC boundPc_{};
   bool pcValid_ = false;
   VkBuffer activeBoxBuf_ = VK_NULL_HANDLE;
   VkQueryPool tsPool_ = VK_NULL_HANDLE;
@@ -214,3 +216,5 @@ private:
   std::mt19937 emitterRng_{12345};
   void emitFromEmitters(float dt);
 };
+
+} // namespace nebula

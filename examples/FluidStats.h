@@ -29,6 +29,8 @@
 #endif
 #endif
 
+namespace nebula {
+
 // fluid 系 example 共通の定期ログ。性能の考察に使う条件 (粒子数・グリッド・サブステップ) と、
 // 区間内の実時間 (ms/frame, real-time factor) を一定間隔で printf する。
 // 実時間は描画ループの CPU 壁時計で、vsync 待ち・描画時間を含む (GPU 単体の時間ではない)。
@@ -55,11 +57,11 @@ inline FluidStatsInfo fluidStatsInfo(const FluidEngine& e, float dt) {
 
 inline FluidStatsInfo fluidStatsInfo(const ParticleGridEngine& e, float dt) {
   const auto* flip = dynamic_cast<const FLIPEngine*>(&e);
-  return {flip ? "FLIP" : "MPM", e.liveParticleCount(), 0, flip ? flip->maxDiffuseParticles : 0u, domain::gridRes(e.domainSize, e.cellSize),
+  return {flip ? "FLIP" : "MPM", e.liveParticleCount(), 0, flip ? flip->maxDiffuseParticles : 0u, detail::gridRes(e.domainSize, e.cellSize),
           e.cellSize, e.domainSize, e.numSubsteps, flip ? flip->pressureIterations : 0, dt, e.allocator()};
 }
 
-namespace fluidstats_detail {
+namespace detail {
 inline double processCpuSec() {
 #if defined(_WIN32)
   FILETIME creation, exit, kernel, user;
@@ -107,7 +109,7 @@ inline Vram vram(VmaAllocator a) {
   }
   return v;
 }
-} // namespace fluidstats_detail
+} // namespace detail
 
 class FluidStatsLogger {
 public:
@@ -119,7 +121,7 @@ public:
     if(frames_ == 0 && !started_) {
       started_ = true;
       last_ = intervalStart_ = now;
-      intervalCpu_           = fluidstats_detail::processCpuSec();
+      intervalCpu_           = detail::processCpuSec();
       return;
     }
     const double ms = std::chrono::duration<double, std::milli>(now - last_).count();
@@ -134,14 +136,14 @@ public:
     const double avg = intervalMs_ / intervalFrames_;
     const uint64_t cells = uint64_t(info.gridRes.x) * info.gridRes.y * info.gridRes.z;
     const double wallSec = std::chrono::duration<double>(now - intervalStart_).count();
-    const double cpuNow  = fluidstats_detail::processCpuSec();
+    const double cpuNow  = detail::processCpuSec();
     const double cpuPct  = (cpuNow - intervalCpu_) / wallSec * 100.0;
-    const auto vram      = fluidstats_detail::vram(info.allocator);
+    const auto vram      = detail::vram(info.allocator);
     std::printf("[stats] %s t=%.2fs frame=%u | %.2f ms/frame (max %.2f, %.1f fps) rtf=%.2fx | particles=%u boundary=%u foam_cap=%u (%.1f/cell) | grid=%ux%ux%u (%llu cells) h=%.4fm domain=%.1fx%.1fx%.1fm | substeps=%d iters=%d dt=%.4fs | cpu=%.0f%% rss=%.0fMB vram_alloc=%.0fMB (os %.0f / budget %.0f MB)\n",
                 info.solver, simTime_, frames_, avg, maxMs_, 1000.0 / avg, (info.dt * intervalFrames_) / (intervalMs_ * 1e-3),
                 info.particles, info.boundary, info.foamCap, cells ? double(info.particles) / double(cells) : 0.0,
                 info.gridRes.x, info.gridRes.y, info.gridRes.z, (unsigned long long)cells, info.cellSize,
-                info.domain.x, info.domain.y, info.domain.z, info.substeps, info.iterations, info.dt, cpuPct, fluidstats_detail::rssMB(), vram.allocMB, vram.usageMB, vram.budgetMB);
+                info.domain.x, info.domain.y, info.domain.z, info.substeps, info.iterations, info.dt, cpuPct, detail::rssMB(), vram.allocMB, vram.usageMB, vram.budgetMB);
     std::fflush(stdout);
     intervalStart_ = now;
     intervalCpu_   = cpuNow;
@@ -158,3 +160,5 @@ private:
   double intervalCpu_ = 0.0;
   double simTime_ = 0.0, intervalMs_ = 0.0, maxMs_ = 0.0;
 };
+
+} // namespace nebula

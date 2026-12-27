@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADERS = SHADER_DIR;
 
 // 全 kind スロットを読み戻し、非ゼロ(生存)スロット数を数える

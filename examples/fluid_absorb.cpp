@@ -16,6 +16,8 @@
 #include <vector>
 #include <vk_mem_alloc.h>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── シナリオ定数 ─────────────────────────────────────────────────────────────
@@ -247,7 +249,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     // typeFlagIdx を渡して吸収済み粒子 (typeFlag==0) をクリップ
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx        = engine_.posIdx();
     pc.velIdx        = engine_.velIdx();
     pc.typeFlagIdx   = engine_.typeFlagIdx();

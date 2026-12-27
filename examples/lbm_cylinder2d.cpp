@@ -5,6 +5,8 @@
 #include <argparse/argparse.hpp>
 #include <cmath>
 
+using namespace nebula;
+
 struct Args : public argparse::Args {
   int& nx = kwarg("nx", "grid size x").set_default(320);
   int& ny = kwarg("ny", "grid size y").set_default(128);
@@ -30,24 +32,24 @@ struct Args : public argparse::Args {
 int main(int argc, char* argv[]) {
   auto args = argparse::parse<Args>(argc, argv);
   try {
-    lbm::Config cfg;
-    cfg.lattice = lbm_example::parseLattice(args.lattice, 2);
+    LBMConfig cfg;
+    cfg.lattice = detail::parseLattice(args.lattice, 2);
     cfg.nx = args.nx;
     cfg.ny = args.ny;
     cfg.nz = 1;
-    cfg.collision = lbm_example::parseCollision(args.collision);
-    cfg.streaming = lbm_example::parseStreaming(args.streaming);
-    cfg.storage = lbm_example::parseStorage(args.storage);
+    cfg.collision = detail::parseCollision(args.collision);
+    cfg.streaming = detail::parseStreaming(args.streaming);
+    cfg.storage = detail::parseStorage(args.storage);
     cfg.les = args.les;
     cfg.lesCs = args.les_cs;
     cfg.brickSize = args.brick;
     cfg.tiles = {args.tiles_x, args.tiles_y, 1};
     cfg.computeSolidForce = true;
-    cfg.tau = lbm_example::tauFromRe(cfg.lattice, args.re, args.u_in, args.diameter);
+    cfg.tau = detail::tauFromRe(cfg.lattice, args.re, args.u_in, args.diameter);
     cfg.periodic = {false, false, true};
-    cfg.faces[0].type = lbm::FaceBC::ZouHeVelocity;
+    cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
     cfg.faces[0].velocity = {args.u_in, 0.0, 0.0};
-    cfg.faces[1].type = lbm::FaceBC::ZouHeDensity;
+    cfg.faces[1].type = LBMFaceBC::ZouHeDensity;
     cfg.faces[1].density = 1.0;
     cfg.faces[1].spongeWidth = args.sponge_width;
     cfg.faces[1].spongeStrength = args.sponge_strength;
@@ -59,7 +61,7 @@ int main(int argc, char* argv[]) {
         const double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
         if(dx * dx + dy * dy < r * r) mask[static_cast<size_t>(x) + args.nx * y] = 1;
       }
-    auto result = lbm_example::run(cfg, mask, {args.u_in, 0.0, 0.0}, args.steps,
+    auto result = detail::run(cfg, mask, {args.u_in, 0.0, 0.0}, args.steps,
                                    args.stats_every, args.out);
     const double denom = 0.5 * args.u_in * args.u_in * args.diameter;
     std::printf("solid force F=(%.6g, %.6g) Cd=%.4f Cl=%.4f (last step)\n",

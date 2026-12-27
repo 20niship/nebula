@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 static constexpr uint32_t SB_MAGIC = 0x42544653u; // "SFTB" little-endian
 
 // ─── public ──────────────────────────────────────────────────────────────────
@@ -80,7 +82,7 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
   const float subDt  = dt / float(std::max(1, numSubsteps));
 
   for(int sub = 0; sub < numSubsteps; ++sub) {
-    SimPC pc{};
+    detail::SimPC pc{};
     // 粒子共通
     pc.posIdx         = posIdx;
     pc.velIdx         = velIdx;
@@ -135,7 +137,7 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
       pc.foamVelIdx    = uint32_t(nEdgeColors_);
       pc.foamKindIdx   = uint32_t(nTetColors_);
       pc.foamParamsIdx = uint32_t(solverIterations);
-      kSolveFused_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), uint32_t(instances_.size()));
+      kSolveFused_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), uint32_t(instances_.size()));
       computeBarrier(cmd);
     } else
     for(int iter = 0; iter < solverIterations; ++iter) {
@@ -170,10 +172,10 @@ void SoftBodyEngine::step(VkCommandBuffer cmd, float dt) {
 
     // ④ 粒子間衝突 (ボディ間反発)
     pc.foamPosIdx = tileBoxIdx_;
-    kTileBounds_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (totalCount_ + 63) / 64);
+    kTileBounds_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), (totalCount_ + 63) / 64);
     computeBarrier(cmd);
     snapshotPredP(cmd, totalCount_); // 近傍読み用 Jacobi スナップショット
-    kParticleCollision_.dispatchRaw(cmd, ds, &pc, sizeof(SimPC), (totalCount_ + 63) / 64); // local_size_x = 64
+    kParticleCollision_.dispatchRaw(cmd, ds, &pc, sizeof(detail::SimPC), (totalCount_ + 63) / 64); // local_size_x = 64
     computeBarrier(cmd);
 
     // ⑤+⑥ SDF境界衝突 + XPBD速度更新 (issue #66: 1ディスパッチに統合)
@@ -387,3 +389,5 @@ void SoftBodyEngine::computeBarrier(VkCommandBuffer cmd) {
   barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
+
+} // namespace nebula

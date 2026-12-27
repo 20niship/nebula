@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 struct MeshTriangle {
   glm::vec3 n;
   glm::vec3 v[3];
@@ -184,3 +186,5 @@ inline std::vector<MeshTriangle> transformTriangles(const std::vector<MeshTriang
   }
   return out;
 }
+
+} // namespace nebula

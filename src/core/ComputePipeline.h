@@ -7,6 +7,8 @@
 #include <vector>
 #include <vulkan/vulkan.h>
 
+namespace nebula {
+
 using ShaderDefines = std::vector<std::pair<std::string, std::string>>;
 
 class ComputePipeline {
@@ -26,7 +28,7 @@ public:
   void cleanup();
 
   // フレームごとに dispatch (barrier は呼び出し側で挿入)
-  void dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t particleCount);
+  void dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t particleCount);
   // SimPC以外のpush constant構造体(MPMSimPC/PyroSimPC等)を使う場合の汎用dispatch
   void dispatchRaw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const void* pcData, uint32_t pcSize, uint32_t groupCountX, uint32_t groupCountY = 1);
 
@@ -46,3 +48,5 @@ private:
   VkShaderModule createShaderModuleFromSpirv(const uint32_t* code, size_t wordCount);
   void buildPipeline(VkShaderModule shaderModule);
 };
+
+} // namespace nebula

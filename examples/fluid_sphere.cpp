@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
 
@@ -132,7 +134,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx   = engine_.posIdx();
     pc.velIdx   = engine_.velIdx();
     pc.worldMin = glm::vec3(0.0f);

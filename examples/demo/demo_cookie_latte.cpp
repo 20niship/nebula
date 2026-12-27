@@ -21,6 +21,8 @@
 #include <random>
 #include <set>
 
+using namespace nebula;
+
 struct Args : public argparse::Args {
   std::string& shot   = kwarg("shot", "milk | froth | choco | whip");
   std::string& out    = kwarg("out", "output root directory").set_default(std::string("out/cookie_latte"));

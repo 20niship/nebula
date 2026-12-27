@@ -2,10 +2,12 @@
 #include <cstdint>
 #include <string>
 
+namespace nebula {
+
 // MPM シェーダ (mpm_p2g / mpm_g2p / mpm_grid_update) の機能フラグ。各ビットは同名の GLSL マクロ (MPM_FEAT_* / MPM_FLUID_J_CLAMP) に対応し、
 // 立っている機能だけがシェーダへコンパイルされる (使わない機能の分岐とレジスタ消費を除いて速くする)。
 // ParticleGridEngine が材料・コライダー・エンジン設定から自動で決める。上書きは featuresForceOn / featuresForceOff。
-namespace MPMFeature {
+struct MPMFeature {
 enum : uint32_t {
   TWO_PHASE          = 1u << 0, // MPM_FEAT_TWO_PHASE          二相 (MPMEngine::solidMask != 0)
   CONCENTRATION      = 1u << 1, // MPM_FEAT_CONCENTRATION      流体の濃度 (dissolveRate / diffuseRate / settleRate。TWO_PHASE が前提)
@@ -25,10 +27,10 @@ enum : uint32_t {
   MODEL_MUD          = 1u << 14, // MPM_MODEL_MUD       VISCOPLASTIC_MUD
   MODEL_FLUID        = 1u << 15, // MPM_MODEL_FLUID     FLUID
 };
-constexpr uint32_t kModels      = 0x1Fu << 11;
-constexpr uint32_t kAll         = (1u << 16) - 1u;
-constexpr uint32_t kDefaultOn   = FLUID_J_CLAMP; // 使っていなくても常に有効な機能 (従来の挙動を保つ)
-} // namespace MPMFeature
+static constexpr uint32_t kModels      = 0x1Fu << 11;
+static constexpr uint32_t kAll         = (1u << 16) - 1u;
+static constexpr uint32_t kDefaultOn   = FLUID_J_CLAMP; // 使っていなくても常に有効な機能 (従来の挙動を保つ)
+};
 
 inline std::string mpmFeatureNames(uint32_t f) {
   static const char* names[] = {"TWO_PHASE", "CONCENTRATION", "NACC", "BREAK", "SURFACE_TENSION", "SOFTBAND", "FLUID_DENSITY_ONLY", "MAT_FLIP", "MAT_SETTLE", "FLUID_J_CLAMP", "G2P_COLLIDER", "MODEL_ELASTIC", "MODEL_VON_MISES", "MODEL_DP", "MODEL_MUD", "MODEL_FLUID"};
@@ -37,3 +39,5 @@ inline std::string mpmFeatureNames(uint32_t f) {
     if(f & (1u << i)) s += (s.empty() ? "" : "|") + std::string(names[i]);
   return s.empty() ? "(none)" : s;
 }
+
+} // namespace nebula

@@ -10,13 +10,15 @@
 
 #include "engine/lbm/LBMOutput.h"
 
+namespace nebula {
+
 namespace {
 
 bool isFiniteVal(double v) { return std::isfinite(v); }
 bool isFiniteVal3(const std::array<double, 3>& v) { return isFiniteVal(v[0]) && isFiniteVal(v[1]) && isFiniteVal(v[2]); }
 
-void normalizeConfig(lbm::Config& cfg) {
-  const lbm::LatticeInfo& info = lbm::latticeInfo(cfg.lattice);
+void normalizeConfig(LBMConfig& cfg) {
+  const LBMLatticeInfo& info = lbmLatticeInfo(cfg.lattice);
   if(info.dim == 2) {
     cfg.nz          = 1;
     cfg.tiles[2]    = 1;
@@ -24,7 +26,7 @@ void normalizeConfig(lbm::Config& cfg) {
   }
 }
 
-std::array<int, 3> haloVec(const lbm::LatticeInfo& info) {
+std::array<int, 3> haloVec(const LBMLatticeInfo& info) {
   return {info.maxSpeed, info.maxSpeed, info.dim == 3 ? info.maxSpeed : 0};
 }
 
@@ -98,20 +100,20 @@ bool colliderWorldAABB(const ColliderPrimitive& c, glm::vec3& mn, glm::vec3& mx)
   }
 }
 
-const char* latticeDefine(lbm::Lattice lattice) {
+const char* latticeDefine(LBMLattice lattice) {
   switch(lattice) {
-    case lbm::Lattice::D2Q5: return "LBM_LATTICE_D2Q5";
-    case lbm::Lattice::D2Q9: return "LBM_LATTICE_D2Q9";
-    case lbm::Lattice::D2Q13: return "LBM_LATTICE_D2Q13";
-    case lbm::Lattice::D2Q17: return "LBM_LATTICE_D2Q17";
-    case lbm::Lattice::D2Q21: return "LBM_LATTICE_D2Q21";
-    case lbm::Lattice::D3Q7: return "LBM_LATTICE_D3Q7";
-    case lbm::Lattice::D3Q13: return "LBM_LATTICE_D3Q13";
-    case lbm::Lattice::D3Q15: return "LBM_LATTICE_D3Q15";
-    case lbm::Lattice::D3Q19: return "LBM_LATTICE_D3Q19";
-    case lbm::Lattice::D3Q27: return "LBM_LATTICE_D3Q27";
-    case lbm::Lattice::D3Q33: return "LBM_LATTICE_D3Q33";
-    case lbm::Lattice::D3Q39: return "LBM_LATTICE_D3Q39";
+    case LBMLattice::D2Q5: return "LBM_LATTICE_D2Q5";
+    case LBMLattice::D2Q9: return "LBM_LATTICE_D2Q9";
+    case LBMLattice::D2Q13: return "LBM_LATTICE_D2Q13";
+    case LBMLattice::D2Q17: return "LBM_LATTICE_D2Q17";
+    case LBMLattice::D2Q21: return "LBM_LATTICE_D2Q21";
+    case LBMLattice::D3Q7: return "LBM_LATTICE_D3Q7";
+    case LBMLattice::D3Q13: return "LBM_LATTICE_D3Q13";
+    case LBMLattice::D3Q15: return "LBM_LATTICE_D3Q15";
+    case LBMLattice::D3Q19: return "LBM_LATTICE_D3Q19";
+    case LBMLattice::D3Q27: return "LBM_LATTICE_D3Q27";
+    case LBMLattice::D3Q33: return "LBM_LATTICE_D3Q33";
+    case LBMLattice::D3Q39: return "LBM_LATTICE_D3Q39";
   }
   return "LBM_LATTICE_D3Q19";
 }
@@ -159,11 +161,11 @@ struct BufferLayout {
   size_t distElem = 4;
   size_t auxElem  = 4;
 };
-BufferLayout bufferLayout(const lbm::Config& cfg, const lbm::LatticeInfo& info,
+BufferLayout bufferLayout(const LBMConfig& cfg, const LBMLatticeInfo& info,
                           bool native16) {
   BufferLayout layout;
-  const bool native = native16 && cfg.storage == lbm::Storage::FP16;
-  layout.planes     = (cfg.storage == lbm::Storage::FP32 || native)
+  const bool native = native16 && cfg.storage == LBMStorage::FP16;
+  layout.planes     = (cfg.storage == LBMStorage::FP32 || native)
                           ? static_cast<size_t>(info.q)
                           : static_cast<size_t>((info.q + 1) / 2);
   layout.distElem   = native ? 2 : 4;
@@ -171,8 +173,8 @@ BufferLayout bufferLayout(const lbm::Config& cfg, const lbm::LatticeInfo& info,
   return layout;
 }
 
-std::vector<size_t> tileInternalCells(const lbm::Config& cfg,
-                                      const lbm::LatticeInfo& info) {
+std::vector<size_t> tileInternalCells(const LBMConfig& cfg,
+                                      const LBMLatticeInfo& info) {
   const auto hv = haloVec(info);
   std::vector<size_t> out;
   for(const auto& sz : splitAxis(cfg.nz, cfg.tiles[2]))
@@ -184,7 +186,7 @@ std::vector<size_t> tileInternalCells(const lbm::Config& cfg,
   return out;
 }
 
-size_t totalBrickCount(const lbm::Config& cfg) {
+size_t totalBrickCount(const LBMConfig& cfg) {
   const int bs = cfg.brickSize;
   return static_cast<size_t>((cfg.nx + bs - 1) / bs) *
          static_cast<size_t>((cfg.ny + bs - 1) / bs) *
@@ -196,7 +198,7 @@ size_t totalBrickCount(const lbm::Config& cfg) {
 // 初期場 / Collider バッファ。後から追加されるバッファ (Collider を
 // init 後に有効化、メッシュ SDF、初期場を init 後に設定) が単一上限を
 // 超える場合は、確保時に理由付きエラーにする。
-SplitPlan planSplit(const lbm::Config& cfg, const lbm::LatticeInfo& info, size_t cells,
+SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cells,
                     const std::vector<size_t>& internals, bool native16,
                     bool includeCollider, bool includeInitField) {
   SplitPlan plan;
@@ -234,12 +236,12 @@ size_t linearChunkCount(size_t bytes, size_t elem, const SplitPlan& plan) {
 // bindless 本数の総数。macro は遅延確保だが予約して数える。初期場は
 // 必要なことが分かっている場合だけ数える (init 後に設定されて予算を
 // 超える場合はその時点で理由付きエラー)。
-size_t countBindless(const lbm::Config& cfg, const lbm::LatticeInfo& info, size_t cells,
+size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cells,
                      const std::vector<size_t>& internals, bool native16,
                      const SplitPlan& plan, bool colliders, bool includeInitField,
                      size_t extraChunks) {
   const BufferLayout layout = bufferLayout(cfg, info, native16);
-  const size_t nDistBuf     = (cfg.streaming == lbm::Streaming::AB) ? 2 : 1;
+  const size_t nDistBuf     = (cfg.streaming == LBMStreaming::AB) ? 2 : 1;
   size_t total              = extraChunks;
   for(size_t internal : internals) {
     size_t distChunks = 1;
@@ -277,10 +279,10 @@ std::string bindlessBudgetMessage(size_t buffers) {
 
 } // namespace
 
-void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
-  lbm::Config cfg = cfgIn;
+void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
+  LBMConfig cfg = cfgIn;
   normalizeConfig(cfg);
-  const lbm::LatticeInfo& info = lbm::latticeInfo(cfg.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(cfg.lattice);
   const std::string name       = info.name;
   auto fail = [](const std::string& msg) { throw std::runtime_error("LBMEngine: " + msg); };
 
@@ -292,7 +294,7 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   for(int f = 0; f < 6; ++f) {
     const auto& face = cfg.faces[f];
     if(!isFiniteVal3(face.velocity)) fail("face velocity must be finite");
-    if(face.type == lbm::FaceBC::ZouHeDensity && (!isFiniteVal(face.density) || face.density <= 0.0))
+    if(face.type == LBMFaceBC::ZouHeDensity && (!isFiniteVal(face.density) || face.density <= 0.0))
       fail("Zou-He density must be finite and > 0");
     if(face.spongeWidth < 0) fail("spongeWidth must be >= 0");
     if(!isFiniteVal(face.spongeStrength) || face.spongeStrength < 0.0 ||
@@ -311,7 +313,7 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
         fail("sponge reference density (face density) must be finite and > 0");
     }
   }
-  if(cfg.collision == lbm::Collision::Regularized && !info.isotropy4)
+  if(cfg.collision == LBMCollision::Regularized && !info.isotropy4)
     fail(name + " lacks 4th-order isotropy; regularized collision is not valid "
                 "(use BGK/TRT, or a lattice with 4th-order isotropy)");
   if(cfg.les && !info.isotropy4)
@@ -319,7 +321,7 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   for(int axis = 0; axis < info.dim; ++axis) {
     if(cfg.periodic[axis]) continue;
     for(int side = 0; side < 2; ++side) {
-      if(cfg.faces[axis * 2 + side].type == lbm::FaceBC::Wall) continue;
+      if(cfg.faces[axis * 2 + side].type == LBMFaceBC::Wall) continue;
       if(!info.zouHeOk)
         fail(name + " does not support Zou-He boundaries (diffusion lattice or "
                     "multi-speed lattice with max speed > 1; unknown populations "
@@ -382,7 +384,7 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   // デバイスの native 対応を知らない)。両 variant とも分割する場合だけ
   // 内部セル数の旧上限 ((2^32-1)/Q、plane offset の溢れ防止) を外す。
   const bool variants[2] = {false, true};
-  const int nVariants    = (cfg.storage == lbm::Storage::FP16) ? 2 : 1;
+  const int nVariants    = (cfg.storage == LBMStorage::FP16) ? 2 : 1;
   bool splitCertain      = true;
   size_t minBuffers      = std::numeric_limits<size_t>::max();
   for(int v = 0; v < nVariants; ++v) {
@@ -409,16 +411,16 @@ ShaderDefines LBMEngine::baseDefines() const {
   ShaderDefines defines;
   defines.push_back({latticeDefine(config.lattice), "1"});
   switch(config.collision) {
-    case lbm::Collision::BGK: defines.push_back({"LBM_COLLISION_BGK", "1"}); break;
-    case lbm::Collision::TRT: defines.push_back({"LBM_COLLISION_TRT", "1"}); break;
-    case lbm::Collision::Regularized:
+    case LBMCollision::BGK: defines.push_back({"LBM_COLLISION_BGK", "1"}); break;
+    case LBMCollision::TRT: defines.push_back({"LBM_COLLISION_TRT", "1"}); break;
+    case LBMCollision::Regularized:
       defines.push_back({"LBM_COLLISION_REGULARIZED", "1"});
       break;
   }
-  defines.push_back({config.streaming == lbm::Streaming::AA ? "LBM_STREAMING_AA"
+  defines.push_back({config.streaming == LBMStreaming::AA ? "LBM_STREAMING_AA"
                                                             : "LBM_STREAMING_AB",
                      "1"});
-  if(config.storage == lbm::Storage::FP16) {
+  if(config.storage == LBMStorage::FP16) {
     defines.push_back({"LBM_STORAGE_FP16", "1"});
     if(fp16Native_) defines.push_back({"LBM_FP16_NATIVE", "1"});
   } else {
@@ -502,7 +504,7 @@ void LBMEngine::createPipelines() {
   load(set.init, "lbm/lbm_init.comp", base);
   if(decomposed_) {
     load(set.halo, "lbm/lbm_halo.comp", base);
-    if(config.streaming == lbm::Streaming::AA) {
+    if(config.streaming == LBMStreaming::AA) {
       // AA 偶相後の pre-exchange (隣接タイル担当セルの opp スロットを
       // halo へ)。奇相後の post-exchange は通常版 (AB と同型) を使う。
       ShaderDefines preDefines = base;
@@ -781,7 +783,7 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   validateUnits();
   if(hasBenchDefine("LBM_BENCH_WALL_LEAN")) {
     // lean slow path の周期巻き戻し補正は 1 回の加減前提
-    const lbm::LatticeInfo& info0 = lbm::latticeInfo(config.lattice);
+    const LBMLatticeInfo& info0 = lbmLatticeInfo(config.lattice);
     const int dims0[3]            = {config.nx, config.ny, config.nz};
     for(int axis = 0; axis < info0.dim; ++axis)
       if(config.periodic[axis] && dims0[axis] < info0.maxSpeed)
@@ -790,16 +792,16 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
             "axis size >= lattice max speed");
   }
   for(const auto& e : emitters_) validateEmitter(*e);
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   shaderDir_  = shaderDir;
-  fp16Native_ = fp16NativeSupported && config.storage == lbm::Storage::FP16;
+  fp16Native_ = fp16NativeSupported && config.storage == LBMStorage::FP16;
   decomposed_ = config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1;
   hasZouHe_   = false;
   hasSponge_  = false;
   for(int axis = 0; axis < info.dim; ++axis) {
     if(config.periodic[axis]) continue;
-    if(config.faces[axis * 2].type != lbm::FaceBC::Wall ||
-       config.faces[axis * 2 + 1].type != lbm::FaceBC::Wall)
+    if(config.faces[axis * 2].type != LBMFaceBC::Wall ||
+       config.faces[axis * 2 + 1].type != LBMFaceBC::Wall)
       hasZouHe_ = true;
     if(config.faces[axis * 2].spongeWidth > 0 ||
        config.faces[axis * 2 + 1].spongeWidth > 0)
@@ -879,7 +881,7 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
         };
         tile.distName[0] = "lbmDistA" + suffix;
         tile.distIdx[0]  = allocDist(tile.distName[0], tile.distChunkNames[0]);
-        if(config.streaming == lbm::Streaming::AB) {
+        if(config.streaming == LBMStreaming::AB) {
           tile.distName[1] = "lbmDistB" + suffix;
           tile.distIdx[1]  = allocDist(tile.distName[1], tile.distChunkNames[1]);
         } else {
@@ -1285,7 +1287,7 @@ void LBMEngine::runSync(const std::function<void(VkCommandBuffer)>& record) {
 }
 
 void LBMEngine::uploadFlagsAndInitial() {
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const auto hv                = haloVec(info);
   const int dims[3]            = {config.nx, config.ny, config.nz};
   auto nominalIndex = [&](int x, int y, int z) {
@@ -1358,29 +1360,29 @@ void LBMEngine::uploadFlagsAndInitial() {
     }
     if(inside) {
       const size_t nidx = nominalIndex(global[0], global[1], global[2]);
-      return solidAt(nidx) ? static_cast<uint8_t>(lbm::CellFlag::Solid)
+      return solidAt(nidx) ? static_cast<uint8_t>(LBMCellFlag::Solid)
              : inactiveAt(nidx)
-                 ? static_cast<uint8_t>(lbm::CellFlag::Inactive)
-                 : static_cast<uint8_t>(lbm::CellFlag::Fluid);
+                 ? static_cast<uint8_t>(LBMCellFlag::Inactive)
+                 : static_cast<uint8_t>(LBMCellFlag::Fluid);
     }
     if(outsideNonPeriodic == 1) {
       const auto type = config.faces[outsideAxis * 2 + outsideSide].type;
-      return type == lbm::FaceBC::ZouHeVelocity
-                 ? static_cast<uint8_t>(lbm::CellFlag::GhostZouHeVelocity)
-             : type == lbm::FaceBC::ZouHeDensity
-                 ? static_cast<uint8_t>(lbm::CellFlag::GhostZouHeDensity)
-                 : static_cast<uint8_t>(lbm::CellFlag::GhostWall);
+      return type == LBMFaceBC::ZouHeVelocity
+                 ? static_cast<uint8_t>(LBMCellFlag::GhostZouHeVelocity)
+             : type == LBMFaceBC::ZouHeDensity
+                 ? static_cast<uint8_t>(LBMCellFlag::GhostZouHeDensity)
+                 : static_cast<uint8_t>(LBMCellFlag::GhostWall);
     }
     if(outsideNonPeriodic > 1)
-      return static_cast<uint8_t>(lbm::CellFlag::Solid); // 角・辺
+      return static_cast<uint8_t>(LBMCellFlag::Solid); // 角・辺
     int wrapped[3];
     for(int axis = 0; axis < 3; ++axis)
       wrapped[axis] = ((global[axis] % dims[axis]) + dims[axis]) % dims[axis];
     const size_t nidx = nominalIndex(wrapped[0], wrapped[1], wrapped[2]);
-    return solidAt(nidx) ? static_cast<uint8_t>(lbm::CellFlag::Solid)
+    return solidAt(nidx) ? static_cast<uint8_t>(LBMCellFlag::Solid)
            : inactiveAt(nidx)
-               ? static_cast<uint8_t>(lbm::CellFlag::Inactive)
-               : static_cast<uint8_t>(lbm::CellFlag::Fluid);
+               ? static_cast<uint8_t>(LBMCellFlag::Inactive)
+               : static_cast<uint8_t>(LBMCellFlag::Fluid);
   };
   const bool wallLean = hasBenchDefine("LBM_BENCH_WALL_LEAN");
   std::vector<uint8_t> flagBuf(chunkBytes);
@@ -1398,7 +1400,7 @@ void LBMEngine::uploadFlagsAndInitial() {
         const bool owned = local[0] >= 0 && local[0] < tile.size[0] &&
                            local[1] >= 0 && local[1] < tile.size[1] &&
                            local[2] >= 0 && local[2] < tile.size[2];
-        if(owned && flag == static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+        if(owned && flag == static_cast<uint8_t>(LBMCellFlag::Fluid)) {
           // 内部セル印 (0x80): 全近傍が流体セルである担当セルに付け、
           // lbm_step.comp の fast path を有効化する。近傍がタイル外でも
           // ドメイン内なら halo の種別で判定でき、周期境界の外の近傍は
@@ -1414,7 +1416,7 @@ void LBMEngine::uploadFlagsAndInitial() {
               if(!periodicFastAxis(axis)) fast = false;
             }
             if(!fast) break;
-            if(typeAt(ng) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+            if(typeAt(ng) != static_cast<uint8_t>(LBMCellFlag::Fluid)) {
               fast = false;
               break;
             }
@@ -1437,7 +1439,7 @@ void LBMEngine::uploadFlagsAndInitial() {
                    !(axis < info.dim && config.periodic[axis]))
                   outsideNonPeriodic = true;
               if(outsideNonPeriodic) continue;
-              if(typeAt(ng) != static_cast<uint8_t>(lbm::CellFlag::Fluid)) {
+              if(typeAt(ng) != static_cast<uint8_t>(LBMCellFlag::Fluid)) {
                 wallOnly = false;
                 break;
               }
@@ -1511,7 +1513,7 @@ void LBMEngine::uploadFlagsAndInitial() {
   step_ = 0;
   runSync([&](VkCommandBuffer cmd) {
     for(const Tile& tile : tiles_) {
-      LBMSimPC pc = buildPC(tile, static_cast<uint32_t>(tile.internalCells), 0);
+      detail::LBMSimPC pc = buildPC(tile, static_cast<uint32_t>(tile.internalCells), 0);
       pc.distIdxA = tile.distIdx[0];
       pc.distIdxB = tile.distIdx[1];
       if(initialField_) {
@@ -1538,9 +1540,9 @@ void LBMEngine::uploadFlagsAndInitial() {
   });
 }
 
-LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const {
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
-  LBMSimPC pc{};
+detail::LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const {
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
+  detail::LBMSimPC pc{};
   pc.distIdxA   = tile.distIdx[cur_];
   pc.distIdxB   = tile.distIdx[1 - cur_];
   pc.flagsIdx   = tile.flagsIdx;
@@ -1565,8 +1567,8 @@ LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint32_t pari
   pc.faceTypes = 0;
   for(int face = 0; face < 6; ++face) {
     uint32_t type = 0;
-    if(config.faces[face].type == lbm::FaceBC::ZouHeVelocity) type = 1;
-    else if(config.faces[face].type == lbm::FaceBC::ZouHeDensity) type = 2;
+    if(config.faces[face].type == LBMFaceBC::ZouHeVelocity) type = 1;
+    else if(config.faces[face].type == LBMFaceBC::ZouHeDensity) type = 2;
     pc.faceTypes |= (type << (face * 3));
     pc.faceParam[face * 4 + 0] = static_cast<float>(config.faces[face].velocity[0]);
     pc.faceParam[face * 4 + 1] = static_cast<float>(config.faces[face].velocity[1]);
@@ -1598,15 +1600,15 @@ void LBMEngine::computeBarrier(VkCommandBuffer cmd) {
                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
-void LBMEngine::dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc,
+void LBMEngine::dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const detail::LBMSimPC& pc,
                                uint32_t groups) {
   if(groups == 0) return;
   const uint32_t groupsX = std::min(groups, 65535u); // Vulkan の dispatch 上限回避
   const uint32_t groupsY = (groups + groupsX - 1) / groupsX;
-  k.dispatchRaw(cmd, attrBuf_.descriptorSet, &pc, sizeof(LBMSimPC), groupsX, groupsY);
+  k.dispatchRaw(cmd, attrBuf_.descriptorSet, &pc, sizeof(detail::LBMSimPC), groupsX, groupsY);
 }
 
-void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc,
+void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const detail::LBMSimPC& pc,
                          uint32_t count) {
   // 既定は 256。LBM_WORKGROUP (Phase 1 ベンチ) 指定時のみ変わる。
   uint32_t wg = 256u;
@@ -1617,7 +1619,7 @@ void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC
 }
 
 void LBMEngine::recordHaloExchange(VkCommandBuffer cmd, bool aaPre) {
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const int h                  = info.maxSpeed;
   const int tileDims[3]        = {config.tiles[0], config.tiles[1], config.tiles[2]};
   auto tileAt = [&](int tx, int ty, int tz) -> const Tile& {
@@ -1670,7 +1672,7 @@ void LBMEngine::recordHaloExchange(VkCommandBuffer cmd, bool aaPre) {
               const uint32_t slabCells = static_cast<uint32_t>(slabSize[0]) *
                                          static_cast<uint32_t>(slabSize[1]) *
                                          static_cast<uint32_t>(slabSize[2]);
-              LBMSimPC pc   = buildPC(dest, slabCells, 0);
+              detail::LBMSimPC pc   = buildPC(dest, slabCells, 0);
               pc.distIdxA   = dest.distIdx[cur_];
               pc.distIdxB   = src.distIdx[cur_];
               pc.nx         = static_cast<uint32_t>(slabSize[0]);
@@ -1701,7 +1703,7 @@ void LBMEngine::recordHaloExchange(VkCommandBuffer cmd, bool aaPre) {
 bool LBMEngine::periodicFastAxis(int axis) const {
   // 周期端セルを fast path に入れてよい軸か。低側・高側の端層が重なる
   // 極小ドメインでは巻き戻しが一意でないため従来動作 (slow path) にする。
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   if(axis >= info.dim || !config.periodic[axis]) return false;
   if(hasBenchDefine("LBM_BENCH_NO_PERIODIC_FAST")) return false;
   const int dims[3] = {config.nx, config.ny, config.nz};
@@ -1711,14 +1713,14 @@ bool LBMEngine::periodicFastAxis(int axis) const {
 void LBMEngine::recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre) {
   if(decomposed_ || tiles_.size() != 1) return; // decomposition は halo exchange が担う
   if(hasBenchDefine("LBM_BENCH_NO_FASTPATH")) return; // 全セル slow は直接書く
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const int ms = info.maxSpeed;
   const int dims[3] = {config.nx, config.ny, config.nz};
   bool any = false;
   for(int axis = 0; axis < info.dim; ++axis) any = any || periodicFastAxis(axis);
   if(!any) return;
   const Tile& tile = tiles_[0];
-  const bool aa = (config.streaming == lbm::Streaming::AA);
+  const bool aa = (config.streaming == LBMStreaming::AA);
   for(int axis = 0; axis < info.dim; ++axis) {
     if(!periodicFastAxis(axis)) continue;
     for(int side = 0; side < 2; ++side) {
@@ -1729,7 +1731,7 @@ void LBMEngine::recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pr
       const uint32_t count = static_cast<uint32_t>(slabSize[0]) *
                              static_cast<uint32_t>(slabSize[1]) *
                              static_cast<uint32_t>(slabSize[2]);
-      LBMSimPC pc = buildPC(tile, count, parity);
+      detail::LBMSimPC pc = buildPC(tile, count, parity);
       // AB の post コピーは step が書いた側 (swap 前の distIdxB) を読む
       pc.distIdxA = aa ? tile.distIdx[0] : tile.distIdx[1 - cur_];
       pc.nx = static_cast<uint32_t>(slabSize[0]);
@@ -1763,7 +1765,7 @@ void LBMEngine::setViscosityPhysical(double nuPhys) {
   if(!isFiniteVal(nuPhys) || nuPhys <= 0.0)
     throw std::runtime_error("LBMEngine::setViscosityPhysical: nu must be finite and > 0 [m^2/s]");
   const double nuLattice = nuPhys * dt / (static_cast<double>(cellSize) * cellSize);
-  config.tau = 0.5 + nuLattice / lbm::latticeInfo(config.lattice).cs2;
+  config.tau = 0.5 + nuLattice / lbmLatticeInfo(config.lattice).cs2;
 }
 
 double LBMEngine::viscosityPhysical() const {
@@ -1873,7 +1875,7 @@ void LBMEngine::recordEmitters(VkCommandBuffer cmd, uint32_t parity) {
       const uint32_t boxCells = static_cast<uint32_t>(hi[0] - lo[0]) *
                                 static_cast<uint32_t>(hi[1] - lo[1]) *
                                 static_cast<uint32_t>(hi[2] - lo[2]);
-      LBMSimPC pc = buildPC(tile, boxCells, parity);
+      detail::LBMSimPC pc = buildPC(tile, boxCells, parity);
       pc.faceParam[0] = center.x;
       pc.faceParam[1] = center.y;
       pc.faceParam[2] = center.z;
@@ -1907,7 +1909,7 @@ void LBMEngine::recordEmitters(VkCommandBuffer cmd, uint32_t parity) {
 // ── Collider ────────────────────────────────────────────────────────────────
 
 void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const {
-  lbm::Config cfg = config;
+  LBMConfig cfg = config;
   normalizeConfig(cfg);
   // init 前に不正な config で呼ばれた場合は、init() の validateConfig に
   // 理由付きエラーを任せる (ここでは割算の安全だけ確保する)
@@ -1919,7 +1921,7 @@ void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const 
         "LBMEngine: maxBufferBytes must be 0 (automatic, ~4 GiB threshold) "
         "or >= " +
         std::to_string(kMinMaxBufferBytes) + " bytes");
-  const lbm::LatticeInfo& info = lbm::latticeInfo(cfg.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(cfg.lattice);
   const size_t cellCount       = static_cast<size_t>(cfg.nx) * cfg.ny * cfg.nz;
   std::vector<size_t> internals;
   if(!tiles_.empty()) {
@@ -1943,7 +1945,7 @@ void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const 
     // init 前は FP16 native 対応が未定のため両 variant の小さい方で判定し、
     // 実 variant の最終判定は init() で行う
     const bool variants[2] = {false, true};
-    const int nVariants    = (cfg.storage == lbm::Storage::FP16) ? 2 : 1;
+    const int nVariants    = (cfg.storage == LBMStorage::FP16) ? 2 : 1;
     buffers                = std::numeric_limits<size_t>::max();
     for(int v = 0; v < nVariants; ++v) {
       const SplitPlan plan = planSplit(cfg, info, cellCount, internals,
@@ -2131,7 +2133,7 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
         mx = glm::max(mx, cmx);
       }
     if(useAABB) {
-      const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+      const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
       const int margin = info.maxSpeed + 2;
       const int globalN[3] = {config.nx, config.ny, config.nz};
       for(int axis = 0; axis < 3; ++axis) {
@@ -2155,9 +2157,9 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
     for(const Tile& tile : tiles_)
       if(tile.internal[0] % 2 != 0) useAABB = false;
 
-  const auto hv = haloVec(lbm::latticeInfo(config.lattice));
+  const auto hv = haloVec(lbmLatticeInfo(config.lattice));
   for(const Tile& tile : tiles_) {
-    LBMSimPC pc;
+    detail::LBMSimPC pc;
     uint32_t count;
     if(useAABB) {
       // タイル内部領域 (halo 込み全体座標) との交差を内部座標へ変換する
@@ -2210,8 +2212,8 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
                         sizeof(ColliderPrimitive) * pendingColliders_.size());
     collidersDirty_ = false;
   }
-  const bool aa = (config.streaming == lbm::Streaming::AA);
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const bool aa = (config.streaming == LBMStreaming::AA);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   for(int s = 0; s < nSteps; ++s) {
     if(config.computeSolidForce) {
       fillChunked(cmd, forceScratchChunkNames_);
@@ -2239,7 +2241,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
         count = static_cast<uint32_t>(tile.size[0]) * static_cast<uint32_t>(tile.size[1]) *
                 static_cast<uint32_t>(tile.size[2]);
       }
-      LBMSimPC pc = buildPC(tile, count, parity);
+      detail::LBMSimPC pc = buildPC(tile, count, parity);
       if(config.brickSize > 0) pc.auxIdx = brickListIdx_;
       if(config.computeSolidForce) pc.macroIdx = forceScratchIdx_;
       if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
@@ -2282,7 +2284,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     }
     if(config.computeSolidForce) {
       const uint32_t groups = static_cast<uint32_t>((cells() + 255) / 256);
-      LBMSimPC pc = buildPC(tiles_[0], static_cast<uint32_t>(cells()), 0);
+      detail::LBMSimPC pc = buildPC(tiles_[0], static_cast<uint32_t>(cells()), 0);
       pc.macroIdx = forceScratchIdx_;
       pc.auxIdx   = forcePartialsIdx_;
       dispatchGroups(cmd, pipelines().reduce, pc, groups);
@@ -2305,14 +2307,14 @@ void LBMEngine::ensureMacroBuffer() {
 void LBMEngine::runMacroKernel() {
   if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
   ensureMacroBuffer();
-  const bool aa        = (config.streaming == lbm::Streaming::AA);
+  const bool aa        = (config.streaming == LBMStreaming::AA);
   const uint32_t phase = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
   runSync([&](VkCommandBuffer cmd) {
     for(const Tile& tile : tiles_) {
       const uint32_t count = static_cast<uint32_t>(tile.size[0]) *
                              static_cast<uint32_t>(tile.size[1]) *
                              static_cast<uint32_t>(tile.size[2]);
-      LBMSimPC pc = buildPC(tile, count, phase);
+      detail::LBMSimPC pc = buildPC(tile, count, phase);
       pc.macroIdx = macroIdx_;
       dispatch(cmd, pipelines().macro, pc, count);
     }
@@ -2350,10 +2352,10 @@ void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
 
 void LBMEngine::readPopulations(std::vector<float>& out) {
   if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
-  const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const auto hv                = haloVec(info);
   out.assign(static_cast<size_t>(info.q) * cells(), 0.0f);
-  const bool aaOdd = (config.streaming == lbm::Streaming::AA) && (step_ % 2 == 1);
+  const bool aaOdd = (config.streaming == LBMStreaming::AA) && (step_ % 2 == 1);
   const BufferLayout layout = bufferLayout(config, info, fp16Native_);
   const size_t chunkBytes   = transferChunkBytes();
   std::vector<uint8_t> raw(chunkBytes);
@@ -2427,7 +2429,7 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
                                          static_cast<size_t>(tile.internal[1])));
         for(size_t k = 0; k < n; ++k) {
           const int local[3] = {ix - hv[0], iy - hv[1], iz - hv[2]};
-          if(config.storage == lbm::Storage::FP32) {
+          if(config.storage == LBMStorage::FP32) {
             float v;
             std::memcpy(&v, raw.data() + k * sizeof(float), sizeof(float));
             scatter(static_cast<int>(plane), local, v);
@@ -2460,9 +2462,9 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
   }
 }
 
-lbm::Stats LBMEngine::computeStats() {
+LBMStats LBMEngine::computeStats() {
   runMacroKernel();
-  lbm::Stats s;
+  LBMStats s;
   s.step = step_;
   size_t fluidCells = 0;
   streamMacroChunks([&](size_t idx, const float* macro, size_t n) {
@@ -2514,7 +2516,7 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
   validateUnits();
   if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
   // .vti を配列ごとに固定 chunk でストリーミング書き出しする。
-  // フォーマット・配列順・値は lbm::writeVTI (LBMOutput) と同一で、
+  // フォーマット・配列順・値は writeVTI (LBMOutput) と同一で、
   // 密度・速度・渦度・speed・mask の全体配列をホストに持たない。
   // spacing <= 0 なら cellSize [m] を使い、速度は物理速度 [m/s] で
   // 書き出す。spacing 明示時は格子間隔だけが変わり、速度は
@@ -2528,11 +2530,11 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
   runMacroKernel();
 
   std::ofstream out(path, std::ios::binary);
-  if(!out) throw std::runtime_error("lbm::writeVTI: cannot open " + path);
+  if(!out) throw std::runtime_error("writeVTI: cannot open " + path);
   auto writeRaw = [&](const void* data, size_t bytes) {
     out.write(reinterpret_cast<const char*>(data),
               static_cast<std::streamsize>(bytes));
-    if(!out) throw std::runtime_error("lbm::writeVTI: write failed for " + path);
+    if(!out) throw std::runtime_error("writeVTI: write failed for " + path);
   };
   auto writeArrayHeader = [&](size_t bytes) {
     const uint64_t nbytes = bytes;
@@ -2584,7 +2586,7 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
         fbuf[k * 3 + c] = static_cast<float>(macro[k * 4 + c] * velScale);
     writeRaw(fbuf.data(), n * 3 * sizeof(float));
   });
-  // vorticity (中心差分、境界はクランプ。lbm::computeVorticity と同一式)
+  // vorticity (中心差分、境界はクランプ。computeVorticity と同一式)
   writeArrayHeader(arrays[2].bytes);
   {
     const double inv = 1.0 / fieldSpacing;
@@ -2718,7 +2720,7 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
     }
   }
   out << "\n</AppendedData>\n</VTKFile>\n";
-  if(!out) throw std::runtime_error("lbm::writeVTI: write failed for " + path);
+  if(!out) throw std::runtime_error("writeVTI: write failed for " + path);
 }
 
 VkBuffer LBMEngine::getDistBuffer() const {
@@ -2726,10 +2728,10 @@ VkBuffer LBMEngine::getDistBuffer() const {
   return attrBuf_.getBuffer(tiles_[0].distChunkNames[cur_][0]);
 }
 
-lbm::MemoryReport LBMEngine::memoryReport() const {
-  lbm::MemoryReport r;
+LBMMemoryReport LBMEngine::memoryReport() const {
+  LBMMemoryReport r;
   r.cells = cells();
-  const int nbuf = (config.streaming == lbm::Streaming::AB) ? 2 : 1;
+  const int nbuf = (config.streaming == LBMStreaming::AB) ? 2 : 1;
   for(const Tile& tile : tiles_) {
     r.internalCells += tile.internalCells;
     r.distributionBytes += static_cast<size_t>(nbuf) * tile.distBytes;
@@ -2741,9 +2743,11 @@ lbm::MemoryReport LBMEngine::memoryReport() const {
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;
-  r.bytesPerCell = lbm::theoreticalBytesPerCell(config.lattice, config.streaming,
+  r.bytesPerCell = lbmTheoreticalBytesPerCell(config.lattice, config.streaming,
                                                 config.storage);
   r.allocatedBytesPerCell =
       r.cells ? static_cast<double>(r.totalBytes) / static_cast<double>(r.cells) : 0.0;
   return r;
 }
+
+} // namespace nebula

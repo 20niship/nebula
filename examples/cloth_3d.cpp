@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
@@ -139,7 +141,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     const uint32_t clothN = sim_.totalParticleCount();
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx           = sim_.posIdx;
     pc.velIdx           = sim_.velIdx;
     pc.particleCount    = clothN;

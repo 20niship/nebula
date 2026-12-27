@@ -4,6 +4,8 @@
 #include <glm/gtc/packing.hpp>
 #include <stdexcept>
 
+namespace nebula {
+
 namespace {
 std::vector<uint32_t> packVec4Array(const glm::vec4* data, size_t n) {
   std::vector<uint32_t> out(n * 2);
@@ -489,3 +491,5 @@ void AttributeBuffer::registerBuffer(uint32_t index, VkBuffer buffer) {
 
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 }
+
+} // namespace nebula

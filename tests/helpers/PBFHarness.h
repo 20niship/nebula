@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 // GPU PBF fluid test harness (headless GPU).
 // typeFlag=1 fluid + optional typeFlag=3 boundary particles.
 class PBFHarness {
@@ -82,3 +84,5 @@ private:
   void copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName, VkDeviceSize bytes);
   void recordSubstep(VkCommandBuffer cmd, float subDt);
 };
+
+} // namespace nebula

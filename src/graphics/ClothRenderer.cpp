@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace nebula {
+
 VkShaderModule ClothRenderer::loadShader(const std::string& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if(!file.is_open()) throw std::runtime_error("Cannot open shader: " + path);
@@ -31,7 +33,7 @@ void ClothRenderer::init(VkDevice device, VmaAllocator allocator, VkRenderPass r
   VkPushConstantRange pcRange{};
   pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
   pcRange.offset     = 0;
-  pcRange.size       = sizeof(SimPC);
+  pcRange.size       = sizeof(detail::SimPC);
 
   VkPipelineLayoutCreateInfo layoutInfo{};
   layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -173,11 +175,11 @@ void ClothRenderer::uploadIndices(const std::vector<uint32_t>& triIndices, VkCom
   vmaDestroyBuffer(allocator_, stageBuf, stageAlloc);
 }
 
-void ClothRenderer::draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const SimPC& pc, uint32_t /*vertexCount*/, int32_t vertexOffset) {
+void ClothRenderer::draw(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t /*vertexCount*/, int32_t vertexOffset) {
   if(indexCount_ == 0) return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &bindlessSet, 0, nullptr);
-  vkCmdPushConstants(cmd, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimPC), &pc);
+  vkCmdPushConstants(cmd, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(detail::SimPC), &pc);
   vkCmdBindIndexBuffer(cmd, indexBuf_, 0, VK_INDEX_TYPE_UINT32);
   vkCmdDrawIndexed(cmd, indexCount_, 1, 0, vertexOffset, 0);
 }
@@ -187,3 +189,5 @@ void ClothRenderer::cleanup() {
   if(pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
   if(pipelineLayout_) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
 }
+
+} // namespace nebula

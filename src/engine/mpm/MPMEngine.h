@@ -2,6 +2,8 @@
 
 #include "engine/mpm/ParticleGridEngine.h"
 
+namespace nebula {
+
 // MLS-MPM: 変形勾配 F + 構成則 (弾性/塑性/弱圧縮流体) による固体・粉体・流体。粒子-格子転写は ParticleGridEngine。
 class MPMEngine : public ParticleGridEngine {
 public:
@@ -46,8 +48,8 @@ protected:
   MaterialParams defaultMaterial() const override;
   void onInitParticles(const std::string& shaderDir) override;
   void initNewParticleExtras(uint32_t first, uint32_t count) override;
-  void fillPC(MPMSimPC& pc) const override;
-  void afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) override;
+  void fillPC(detail::MPMSimPC& pc) const override;
+  void afterG2P(VkCommandBuffer cmd, const detail::MPMSimPC& pc) override;
   void cleanupDerived() override;
   // 二相 (init() 時に solidMask != 0)・濃度 (init() 時に dissolve/diffuse/settleRate > 0)・表面張力 (surfaceTension > 0。後から変えても次の step() で反映) を判定する
   uint32_t configFeatures() const override;
@@ -62,3 +64,5 @@ private:
   uint32_t substepCount_    = 0;
   uint32_t phaseIdx_        = 0;
 };
+
+} // namespace nebula

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+namespace nebula {
+
 std::vector<std::pair<std::string, std::string>> FLIPEngine::shaderDefines() const {
   return {{"NO_DEFORMATION", "1"}, {"GRID_VMAX", std::to_string(maxGridSpeed)}};
 }
@@ -81,24 +83,24 @@ void FLIPEngine::setFoamParams(const FoamParams& p) {
   attrBuf_.upload("foamParams", w.data(), w.size() * sizeof(uint32_t), cmdPool_, queue_);
 }
 
-void FLIPEngine::fillPC(MPMSimPC& pc) const { pc.xi_hard = densityCorrection; }
+void FLIPEngine::fillPC(detail::MPMSimPC& pc) const { pc.xi_hard = densityCorrection; }
 
-void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
+void FLIPEngine::projectGrid(VkCommandBuffer cmd, const detail::MPMSimPC& pc) {
   const uint32_t NC = pc.hashCells;
   // アクティブ領域があればその 3D indirect dispatch、なければ全セルの 1D dispatch (flip_common.glsl)
-  auto run = [&](ComputePipeline& k, const MPMSimPC& p) {
+  auto run = [&](ComputePipeline& k, const detail::MPMSimPC& p) {
     if(p.boxIdx != 0) dispatchMPMIndirect(cmd, k, p);
     else dispatchMPM(cmd, k, p, NC);
     computeBarrier(cmd);
   };
   run(kClassify_, pc);
-  MPMSimPC pcd = pc;
+  detail::MPMSimPC pcd = pc;
   pcd.pass     = pressureWarmStart ? 1u : 0u;
   run(kDivergence_, pcd);
   gpuStamp(cmd, 6);
   for(int it = 0; it < pressureIterations; ++it) {
     for(uint32_t color = 0; color < 2; ++color) {
-      MPMSimPC pcc = pc;
+      detail::MPMSimPC pcc = pc;
       pcc.pass     = color;
       run(kPressure_, pcc);
     }
@@ -110,14 +112,14 @@ void FLIPEngine::projectGrid(VkCommandBuffer cmd, const MPMSimPC& pc) {
 }
 
 // 泡パスは flipGridIdx に foamParams を、pass に乱数ソルトを渡す (圧力グリッドは不要なため)
-void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
+void FLIPEngine::afterG2P(VkCommandBuffer cmd, const detail::MPMSimPC& pc) {
   if(!foamEnabled || maxDiffuseParticles == 0) return;
-  MPMSimPC pcf = pc;
+  detail::MPMSimPC pcf = pc;
   pcf.flipGridIdx = foamParamsIdx_;
   pcf.pass        = ++foamSalt_;
   const uint32_t interval = std::max(1u, foamGenerateInterval);
   if(foamStep_++ % interval == 0) {
-    MPMSimPC pcg = pcf;
+    detail::MPMSimPC pcg = pcf;
     pcg.dt       = pc.dt * float(interval); // 間引いた分の生成量をまとめて出す
     pcg.xi_hard  = float(interval);         // 1 回の放出数の上限も同じ倍率にする (flip_foam_generate.comp)
     dispatchMPM(cmd, kFoamGenerate_, pcg, pc.particleCount);
@@ -126,7 +128,7 @@ void FLIPEngine::afterG2P(VkCommandBuffer cmd, const MPMSimPC& pc) {
   gpuStamp(cmd, 10);
   const uint32_t advInterval = std::max(1u, foamAdvectInterval);
   if(foamAdvStep_++ % advInterval == 0) {
-    MPMSimPC pca = pcf;
+    detail::MPMSimPC pca = pcf;
     pca.dt       = pc.dt * float(advInterval);
     pca.pass     = advInterval;
     dispatchMPM(cmd, kFoamAdvect_, pca, maxDiffuseParticles);
@@ -140,3 +142,5 @@ void FLIPEngine::cleanupDerived() {
   foamPosIdx_ = foamVelIdx_ = foamKindIdx_ = foamParamsIdx_ = 0;
   foamStep_ = foamAdvStep_ = foamSalt_ = 0;
 }
+
+} // namespace nebula

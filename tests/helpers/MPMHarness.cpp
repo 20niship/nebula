@@ -5,6 +5,8 @@
 #include <glm/glm.hpp>
 #include <vector>
 
+namespace nebula {
+
 // ── Morton符号 (mpm_common.glslと同一ロジック) ───────────────────────────────
 
 uint32_t mpmMortonExpand(uint32_t v) {
@@ -33,10 +35,10 @@ void MPMHarness::barrier(VkCommandBuffer cmd) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
-void MPMHarness::dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const MPMSimPC& pc, uint32_t count, uint32_t groupSize) {
+void MPMHarness::dispatchMPM(VkCommandBuffer cmd, ComputePipeline& k, const detail::MPMSimPC& pc, uint32_t count, uint32_t groupSize) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipelineLayout, 0, 1, &attrBuf_.descriptorSet, 0, nullptr);
-  vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(MPMSimPC), &pc);
+  vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::MPMSimPC), &pc);
   uint32_t groups = (count + groupSize - 1u) / groupSize;
   vkCmdDispatch(cmd, groups, 1, 1);
 }
@@ -148,7 +150,7 @@ void MPMHarness::uploadGrid(const std::vector<glm::vec4>& gridMom, const std::ve
 
 // ── Push Constants 構築 ───────────────────────────────────────────────────────
 
-MPMSimPC MPMHarness::makePC(float dt, float rho0, float mu, float lam, float gravity) {
+detail::MPMSimPC MPMHarness::makePC(float dt, float rho0, float mu, float lam, float gravity) {
   // デフォルト弾性マテリアル (slot 0) を GPU にアップロード
   // 既存テストが makePC パラメータで材料を指定するパターンに対応するため
   MaterialParams defMat{};
@@ -164,7 +166,7 @@ MPMSimPC MPMHarness::makePC(float dt, float rho0, float mu, float lam, float gra
   ForceGPU forceGpu        = legacyGravity_->pack();
   attrBuf_.upload("forces", &forceGpu, sizeof(ForceGPU), ctx_->commandPool, ctx_->computeQueue);
 
-  MPMSimPC pc{};
+  detail::MPMSimPC pc{};
   pc.posIdx         = posIdx_;
   pc.velIdx         = velIdx_;
   pc.F0Idx          = F0Idx_;
@@ -211,31 +213,31 @@ void MPMHarness::uploadMaterials(const std::vector<MaterialParams>& mats) {
 
 // ── 個別パス実行 ──────────────────────────────────────────────────────────────
 
-void MPMHarness::runZeroGrid(const MPMSimPC& pc) {
+void MPMHarness::runZeroGrid(const detail::MPMSimPC& pc) {
   VkCommandBuffer cmd = ctx_->beginCmd();
   dispatchMPM(cmd, kZeroGrid_, pc, totalCells());
   ctx_->submitCmd(cmd);
 }
 
-void MPMHarness::runP2G(const MPMSimPC& pc) {
+void MPMHarness::runP2G(const detail::MPMSimPC& pc) {
   VkCommandBuffer cmd = ctx_->beginCmd();
-  dispatchMPM(cmd, kP2G_, pc, maxParticles_, kMpmP2GGroupSize);
+  dispatchMPM(cmd, kP2G_, pc, maxParticles_, detail::kMpmP2GGroupSize);
   ctx_->submitCmd(cmd);
 }
 
-void MPMHarness::runGridUpdate(const MPMSimPC& pc) {
+void MPMHarness::runGridUpdate(const detail::MPMSimPC& pc) {
   VkCommandBuffer cmd = ctx_->beginCmd();
   dispatchMPM(cmd, kGridUpdate_, pc, totalCells());
   ctx_->submitCmd(cmd);
 }
 
-void MPMHarness::runG2P(const MPMSimPC& pc) {
+void MPMHarness::runG2P(const detail::MPMSimPC& pc) {
   VkCommandBuffer cmd = ctx_->beginCmd();
   dispatchMPM(cmd, kG2P_, pc, maxParticles_);
   ctx_->submitCmd(cmd);
 }
 
-void MPMHarness::runFullStep(const MPMSimPC& pc) {
+void MPMHarness::runFullStep(const detail::MPMSimPC& pc) {
   const uint32_t N  = maxParticles_;
   const uint32_t NC = totalCells();
 
@@ -246,7 +248,7 @@ void MPMHarness::runFullStep(const MPMSimPC& pc) {
   barrier(cmd);
 
   // ② P2G (MLS-MPM scatter、空間ハッシュ不要)
-  dispatchMPM(cmd, kP2G_, pc, N, kMpmP2GGroupSize);
+  dispatchMPM(cmd, kP2G_, pc, N, detail::kMpmP2GGroupSize);
   barrier(cmd);
 
   // ③ GridUpdate
@@ -339,3 +341,5 @@ void MPMHarness::cleanup() {
   for(auto* k : {&kZeroGrid_, &kP2G_, &kGridUpdate_, &kG2P_}) k->cleanup();
   attrBuf_.cleanup();
 }
+
+} // namespace nebula

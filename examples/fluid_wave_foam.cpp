@@ -22,6 +22,8 @@
 #include <vector>
 #include <vk_mem_alloc.h>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
 
@@ -354,7 +356,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     if(flip_) {
-      SimPC fpc{};
+      detail::SimPC fpc{};
       fpc.posIdx        = flipEngine_.posIdx;
       fpc.velIdx        = flipEngine_.velIdx;
       fpc.worldMin      = glm::vec3(0.0f);
@@ -363,7 +365,7 @@ private:
       fpc.particleCount = flipEngine_.liveParticleCount();
       graphicsPipe_.draw(cmd, flipEngine_.descriptorSet, fpc, fpc.particleCount);
       if(flipEngine_.foamEnabled) {
-        SimPC foamPc{};
+        detail::SimPC foamPc{};
         foamPc.posIdx        = flipEngine_.foamPosIdx();
         foamPc.velIdx        = flipEngine_.foamVelIdx();
         foamPc.typeFlagIdx   = flipEngine_.foamKindIdx();
@@ -378,7 +380,7 @@ private:
       return;
     }
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx   = engine_.posIdx();
     pc.velIdx   = engine_.velIdx();
     pc.worldMin = glm::vec3(0.0f);
@@ -396,7 +398,7 @@ private:
 
     // 泡 (spray/foam/bubble)
     if(engine_.config().maxDiffuseParticles > 0) {
-      SimPC foamPc{};
+      detail::SimPC foamPc{};
       foamPc.posIdx        = engine_.foamPosIdx();
       foamPc.velIdx        = engine_.foamVelIdx();
       foamPc.typeFlagIdx   = engine_.foamKindIdx();

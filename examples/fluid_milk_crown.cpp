@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 
+using namespace nebula;
+
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
 // ── シナリオ定数: 通常モード (水たまりエミッタ + 一発水滴エミッタ) ────────────────
@@ -234,7 +236,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx        = engine_.posIdx();
     pc.velIdx        = engine_.velIdx();
     pc.particleCount = engine_.nFluid();

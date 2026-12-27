@@ -4,6 +4,8 @@
 #include <glm/glm.hpp>
 #include <vector>
 
+namespace nebula {
+
 // N×N グリッド布メッシュ。エッジをグラフ彩色して GPU 拘束ソルバー用データを生成する。
 class ClothMesh {
 public:
@@ -46,3 +48,5 @@ private:
   // color → エッジリスト (一時バッファ、build後は edgeData/colorBatch に統合)
   std::vector<std::vector<uint32_t>> coloredEdges_; // per-color raw edge data
 };
+
+} // namespace nebula

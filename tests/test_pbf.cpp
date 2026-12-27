@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+using namespace nebula;
+
 static const std::string SHADER = SHADER_DIR;
 
 // TC1: 16 particles (4x4x1), pbfIterations=6, 1 second.
@@ -229,7 +231,7 @@ struct PbfRaceHarness {
   HeadlessCtx* ctx = nullptr;
   AttributeBuffer ab;
   ComputePipeline kDeltaSorted, kDeltaFb, kViscFb;
-  SimPC pc{};
+  detail::SimPC pc{};
   std::vector<glm::vec4> initPos, initVel;
   std::vector<uint32_t> sortedId, sortedFb;
 
@@ -314,7 +316,7 @@ struct PbfRaceHarness {
     up("invSorted", invSorted.data(), N * 4);
 
     // fallback 経路の hash 構造 (adaptive Morton, 割当順は CPU で固定)
-    const auto morton = domain::computeAdaptiveMortonParams(glm::uvec3(GR));
+    const auto morton = detail::computeAdaptiveMortonParams(glm::uvec3(GR));
     auto expand       = [](uint32_t v) {
       v = (v | (v << 16)) & 0x030000FFu;
       v = (v | (v << 8)) & 0x0300F00Fu;
@@ -386,7 +388,7 @@ struct PbfRaceHarness {
   // sorted delta_p を FluidEngine と同じダブルバッファ手順で 2 回 dispatch
   uint64_t runDeltaSorted(std::vector<glm::vec4>& out) {
     ab.upload("sorted", sortedId.data(), N * 4, ctx->commandPool, ctx->computeQueue);
-    SimPC p = pc;
+    detail::SimPC p = pc;
     VkCommandBuffer cmd = ctx->beginCmd();
     copyBuf(cmd, "masterPos", "predPSorted");
     copyBuf(cmd, "masterPos", "predP");

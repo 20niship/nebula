@@ -4,6 +4,8 @@
 #include <glm/glm.hpp>
 #include "core/SimPC.h"
 
+namespace nebula::detail {
+
 // PyroEngine の格子全体を回すパス (curl, forces, divergence, pressure, project, obstacle_bc, rotate_sdf, advect) の push constant。
 // shaders/pyro/pyro_common.glsl と同じ並び。glm::vec3/uvec3 は GLSL の vec3 の 16byte アライメントに合わせ、直後にスカラーを置く。
 struct PyroSimPC {
@@ -32,3 +34,5 @@ static_assert(offsetof(PyroSimPC, worldMin) == 80, "vec3 alignment offset");
 
 // push constant range は全パイプライン共通で sizeof(SimPC) (ComputePipeline::buildPipeline)
 static_assert(sizeof(PyroSimPC) <= sizeof(SimPC), "PyroSimPC must fit within the shared push constant range (sizeof(SimPC))");
+
+} // namespace nebula::detail

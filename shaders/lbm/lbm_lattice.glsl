@@ -2,12 +2,12 @@
 #define LBM_LATTICE_GLSL
 
 // ── LBM 格子テーブル (shader macro で切替) ─────────────────────────────────
-// ホスト側 src/core/LBMLattice.h/.cpp と同一内容。defines:
+// ホスト側 src/engine/lbm/LBMLattice.h/.cpp と同一内容。defines:
 //   LBM_LATTICE_D2Q5 / D2Q9 / D2Q13 / D2Q17 / D2Q21 /
 //   LBM_LATTICE_D3Q7 / D3Q13 / D3Q15 / D3Q19 / D3Q27 / D3Q33 / D3Q39
 // のいずれか 1 つを定義する (既定 D3Q19)。Q・方向・重み・対向方向は
 // 全てコンパイル時定数で、ループは静的に展開できる。
-// 出典は src/core/LBMLattice.h のコメント参照。
+// 出典は src/engine/lbm/LBMLattice.h のコメント参照。
 
 #if defined(LBM_LATTICE_D2Q5)
 #define LBM_Q 5

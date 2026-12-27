@@ -21,6 +21,8 @@
 #include <filesystem>
 #include <random>
 
+using namespace nebula;
+
 struct Args : public argparse::Args {
   std::string& out   = kwarg("out", "output directory").set_default(std::string("out/cookie_crush"));
   int& frames        = kwarg("frames", "output frames").set_default(216);

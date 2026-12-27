@@ -6,6 +6,8 @@
 #include <glm/glm.hpp>
 #include <vector>
 
+using namespace nebula;
+
 TEST_CASE("AttributeBuffer - resizeAttribute preserves existing data and grows capacity") {
     HeadlessCtx ctx; ctx.init();
 

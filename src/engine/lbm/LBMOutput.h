@@ -2,7 +2,7 @@
 
 // ── LBM の VTK (.vti) / CSV 出力 (ホスト側の書き出しのみ。物理演算は Vulkan) ────────────────────────────────────────────────────
 // 可視化は自作せず PyVista 等に任せる方針のため、場は VTK XML ImageData
-// (.vti、appended binary) で書き出す。tools/lbm_view.py が pv.read() で読む。
+// (.vti、appended binary) で書き出す。examples/lbm_view.py が pv.read() で読む。
 // 配列は x 最速 (index = x + nx*(y + ny*z)) で、VTK の並びと一致する。
 
 #include <array>

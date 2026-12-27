@@ -11,16 +11,16 @@ nebula の LBM は可視化を自作せず、物理演算 + VTK (.vti) / CSV 出
 
 使い方:
   # 対話表示 (2D はそのまま、3D は中央 z スライス)
-  uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
+  uv run examples/lbm_view.py cavity2d.vti --scalar vorticity
   # PNG 出力 (オフスクリーン。表示のない環境では xvfb-run を前置する)
-  xvfb-run -a python tools/lbm_view.py cavity3d.vti --screenshot out.png \
+  xvfb-run -a python examples/lbm_view.py cavity3d.vti --screenshot out.png \
       --scalar speed --slice z --slice-pos 0.5 --streamlines --glyphs
   # 3D ボリュームレンダリング / 速度ベクトル glyph のみ等
-  python tools/lbm_view.py cavity3d.vti --volume --screenshot vol.png
-  python tools/lbm_view.py cylinder2d.vti --glyphs --glyph-stride 4 \
+  python examples/lbm_view.py cavity3d.vti --volume --screenshot vol.png
+  python examples/lbm_view.py cylinder2d.vti --glyphs --glyph-stride 4 \
       --screenshot glyph.png
 
-依存: tools/requirements-lbm-view.txt (pyvista, numpy)。
+依存: pyvista, numpy (uv run なら先頭の記述から自動で入る)。
 ヘッドレス環境では Xvfb + ソフトウェア GL (llvmpipe) でオフスクリーン描画できる。
 """
 import argparse
@@ -141,8 +141,8 @@ def main() -> int:
     try:
         import pyvista as pv
     except ImportError:
-        print("pyvista is not installed. Run: uv run tools/lbm_view.py ... "
-              "or pip install -r tools/requirements-lbm-view.txt", file=sys.stderr)
+        print("pyvista is not installed. Run: uv run examples/lbm_view.py ... "
+              "or pip install pyvista numpy", file=sys.stderr)
         return 1
 
     grid = pv.read(args.vti)

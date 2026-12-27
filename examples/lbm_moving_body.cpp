@@ -3,7 +3,7 @@
 // 球コライダーが流れを横切り、箱コライダーが yaw 回転し、球 Emitter が
 // 流入速度を注入する。位置・姿勢は毎チャンク setColliders() で与え直す
 // (ParticleGridEngine と同じ書き方)。headless Vulkan 実行で .vti + 統計
-// .csv を出力する。可視化は tools/lbm_view.py (PyVista)。
+// .csv を出力する。可視化は examples/lbm_view.py (PyVista)。
 #include "LbmExampleCommon.h"
 #include "core/Collider.h"
 #include "core/Emitter.h"

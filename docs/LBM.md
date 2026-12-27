@@ -5,7 +5,7 @@ Vulkan compute** (`shaders/lbm/*.comp`) で行い、CPU solver / OpenMP は持�
 ホスト側に残るのは初期条件・境界マスクの構築とアップロード、dispatch 制御、
 readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も GPU の
 `lbm_init.comp` で行う。可視化レンダラは持たず、PyVista
-(`tools/lbm_view.py`) に任せる。
+(`examples/lbm_view.py`) に任せる。
 
 ## 構成 (既存 core / Pyro の作法)
 
@@ -18,7 +18,7 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 | シェーダー | `shaders/lbm/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 |
 | examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
 | テスト | `tests/test_lbm.cpp` (`vulkan_tests` 内、doctest) | 解析解・文献値・自己一致 |
-| 可視化 | `tools/lbm_view.py` | PyVista で `.vti` を描画 |
+| 可視化 | `examples/lbm_view.py` | PyVista で `.vti` を描画 |
 
 バッファは `AttributeBuffer` の bindless descriptor に登録し、dispatch は
 `local_size_x=256`、pass ごとに compute barrier を入れる既存作法に沿う。
@@ -453,7 +453,7 @@ examples (格子は `--lattice` で切替):
 ./build/lbm_cylinder2d --steps 20000 --out cylinder2d
 ./build/lbm_cavity3d --n 64 --lattice d3q15 --storage fp16 --out cavity3d
 ./build/lbm_moving_body --steps 2000 --out moving_body  # 移動球 + 回転箱 + Emitter (m/s 指定)
-uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
+uv run examples/lbm_view.py cavity2d.vti --scalar vorticity
 ```
 
 ## 検証・ベンチ

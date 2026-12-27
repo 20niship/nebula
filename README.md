@@ -161,7 +161,7 @@ One GIF per example in `examples/`. Every example takes its parameters on the co
 
 Headless examples (no built-in renderer): physics only, writing VTK `.vti`
 (density / velocity / vorticity / solid mask) plus a statistics `.csv`.
-Render with PyVista: `uv run tools/lbm_view.py lbm_cavity2d.vti`.
+Render with PyVista: `uv run examples/lbm_view.py lbm_cavity2d.vti`.
 
 - `lbm_cavity2d` — 2D lid-driven cavity
 - `lbm_cylinder2d` — channel flow around a cylinder (Zou-He inlet/outlet,
@@ -279,7 +279,7 @@ equilibrium populations are built by a GPU init kernel.
   39 bytes/cell theoretical (FluidX3D nominal is 55, including resident
   rho/u). See `docs/LBM.md` for the full bytes/cell table.
 - **Output**: VTK `.vti` (appended binary) + statistics CSV; visualization is
-  left to PyVista (`tools/lbm_view.py`). There is no built-in LBM renderer.
+  left to PyVista (`examples/lbm_view.py`). There is no built-in LBM renderer.
 
 Validation (all-lattice equilibrium moments / mass conservation / smoke,
 Poiseuille/Couette analytic profiles, Taylor-Green decay, lid-driven cavity

@@ -1,6 +1,6 @@
 #pragma once
 // LBM headless examples 共通部。物理演算は Vulkan (LBMEngine) のみで、
-// .vti (VTK) + 統計 .csv を出力する。可視化は tools/lbm_view.py (PyVista)。
+// .vti (VTK) + 統計 .csv を出力する。可視化は examples/lbm_view.py (PyVista)。
 #include "engine/lbm/LBMEngine.h"
 #include "engine/lbm/LBMOutput.h"
 #include "helpers/HeadlessCtx.h"

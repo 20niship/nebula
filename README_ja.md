@@ -161,7 +161,7 @@ Warp 側（`benchmarks/warp/warp_bench.py`）は、同じシーンを `newton.Mo
 
 headless サンプル (内蔵レンダラなし): 物理演算のみで、VTK `.vti`
 (密度 / 速度 / 渦度 / 固体マスク) と統計 `.csv` を出力する。
-描画は PyVista で: `uv run tools/lbm_view.py lbm_cavity2d.vti`。
+描画は PyVista で: `uv run examples/lbm_view.py lbm_cavity2d.vti`。
 
 - `lbm_cavity2d` — 2D lid-driven cavity
 - `lbm_cylinder2d` — チャネル内円柱まわり流れ (Zou-He 入口/出口、
@@ -273,7 +273,7 @@ XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPU�
   D3Q19 + AA + FP16 で理論 39 bytes/cell (FluidX3D 公称 55 は rho/u 常駐を含む)。
   全格子の bytes/cell 表は `docs/LBM.md`。
 - **出力**: VTK `.vti` (appended binary) + 統計 CSV。可視化は PyVista
-  (`tools/lbm_view.py`) に任せ、内蔵レンダラは持たない。
+  (`examples/lbm_view.py`) に任せ、内蔵レンダラは持たない。
 
 検証 (全格子の平衡モーメント・質量保存・スモーク、Poiseuille/Couette 解析解、
 Taylor-Green 減衰、lid-driven cavity vs Ghia et al. 1982、AA vs AB、

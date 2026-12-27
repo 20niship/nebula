@@ -120,6 +120,8 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/pyro_maccormack.comp
     ${SHADER_SRC_DIR}/pyro_post.comp
     ${SHADER_SRC_DIR}/pyro_mg.comp
+    ${SHADER_SRC_DIR}/pyro_mg_fused.comp
+    ${SHADER_SRC_DIR}/pyro_solid_mask.comp
     ${SHADER_SRC_DIR}/pyro_upres.comp
 )
 

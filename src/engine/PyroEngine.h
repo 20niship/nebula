@@ -40,6 +40,13 @@ public:
   // ── GPUパス単位プロファイリング(診断用) ──────────────────────────────
   void enableGpuProfiling(VkPhysicalDevice physicalDevice);
   void printGpuProfile();
+  // 直近の step() の pass 別時間 [ms] (ラベルごとの合計と dispatch 回数)。呼び出し側で submit 済みであること。
+  struct GpuPassTime {
+    std::string label;
+    double ms;
+    int count;
+  };
+  std::vector<GpuPassTime> gpuProfilePasses();
 #endif
 
   // ── 障害物 SDF (任意形状、MeshSDF.h で構築) ──────
@@ -122,7 +129,7 @@ private:
   std::vector<MGLevel> mgLevels_; // [0] は fine (offset 未使用)
 
   // 障害物
-  uint32_t colliderSDFIdx_ = 0, rotSdfIdx_ = 0, rotResPacked_ = 0;
+  uint32_t colliderSDFIdx_ = 0, rotSdfIdx_ = 0, rotResPacked_ = 0, solidMaskIdx_ = 0;
   float rotCell_ = 0.0f;
   glm::vec3 rotMin_{0.0f};
   bool hasCollider_ = false, moving_ = false, solidDirty_ = false;
@@ -155,7 +162,15 @@ private:
   PyroSimPC buildPC(float dt) const;
   void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, glm::uvec3 groups, const char* label);
   void dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc, const char* label);
+  void dispatchGrid3D(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, const char* label); // local (32,2,4) の 3D dispatch 用
+  // step() 内の冗長 bind 省略用 (step() の先頭でリセットする。全 pipeline が同じ bindless layout)
+  ComputePipeline* lastPipeline_ = nullptr;
+  bool descBound_                = false;
   void computeBarrier(VkCommandBuffer cmd);
+  // 近傍セルを読む in-place パス (combustion の mixing / post の radEscape) 用に、
+  // 現在の場を反対側バッファ (次の移流で上書きされる側) へコピーしてスナップショットを作る。
+  // 同一 dispatch 内で他スレッドが書いた近傍値を読む競合 (実行ごとに結果が変わる) を避けるため。
+  void copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName);
 
   // ステージングバッファ経由の GPU→CPU 同期読み戻し (dumpFrame 専用)
   void readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const;
@@ -165,7 +180,7 @@ private:
   VkQueryPool profPool_ = VK_NULL_HANDLE;
   bool profEnabled_     = false;
   double profTsPeriodNs_ = 1.0;
-  static constexpr uint32_t kProfMaxQueries = 256;
+  static constexpr uint32_t kProfMaxQueries = 8192; // multigrid の粗レベル反復まで含めると 1 step で数百 dispatch になる
   std::vector<std::string> profLabels_;
   uint32_t profQueryIndex_ = 0;
 #endif

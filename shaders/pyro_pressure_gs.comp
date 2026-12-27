@@ -30,10 +30,13 @@ void main() {
     const uint own   = pc.gsColor * S + row * halfN + g.x;      // 色 = gsColor (ix の偶奇は gsColor, y, z から決まる)
     const uint other = (pc.gsColor ^ 1u) * S;                   // 反対色の配列の先頭
 
-    if (CELL_IS_SOLID(ijk.x, ijk.y, ijk.z)) {
+#ifdef COLLIDER
+    const uint solidMask = readUint(pc.solidMaskIdx, own); // pyro_solid_mask.comp が事前計算
+    if ((solidMask & 1u) != 0u) {
         writeFloat(pc.pressureIdxA, own, 0.0);
         return;
     }
+#endif
 
     float pSelf = readFloat(pc.pressureIdxA, own);
     float pXp, pXm, pYp, pYm, pZp, pZm;
@@ -52,16 +55,12 @@ void main() {
         pZp = readFloat(pc.pressureIdxA, rowBase + zs + g.x);
         pZm = readFloat(pc.pressureIdxA, rowBase - zs + g.x);
 #ifdef COLLIDER
-        {
-            const uint gid = pyroCellIndex(ijk);
-            const uint sy = pc.gridRes.x, sz = pc.gridRes.x * pc.gridRes.y;
-            if (readFloat(pc.colliderSDFIdx, gid + 1u) < 0.0) pXp = pSelf;
-            if (readFloat(pc.colliderSDFIdx, gid - 1u) < 0.0) pXm = pSelf;
-            if (readFloat(pc.colliderSDFIdx, gid + sy) < 0.0) pYp = pSelf;
-            if (readFloat(pc.colliderSDFIdx, gid - sy) < 0.0) pYm = pSelf;
-            if (readFloat(pc.colliderSDFIdx, gid + sz) < 0.0) pZp = pSelf;
-            if (readFloat(pc.colliderSDFIdx, gid - sz) < 0.0) pZm = pSelf;
-        }
+        if ((solidMask & 2u) != 0u) pXp = pSelf;
+        if ((solidMask & 4u) != 0u) pXm = pSelf;
+        if ((solidMask & 8u) != 0u) pYp = pSelf;
+        if ((solidMask & 16u) != 0u) pYm = pSelf;
+        if ((solidMask & 32u) != 0u) pZp = pSelf;
+        if ((solidMask & 64u) != 0u) pZm = pSelf;
 #endif
     } else {
         pXp = PRESSURE_NEIGHBOR(ijk.x + 1, ijk.y, ijk.z, pSelf);

@@ -222,15 +222,11 @@ void main() {
         lbmWriteWallVel(idx, wallVel);
         packed |= (newFlag & 0xffu) << (k * 8u);
     }
-#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
-    buffers[pc.flagsIdx].data[wordIdx] = uint16_t(packed & 0xffffu);
-#elif defined(LBM_COLLIDER_AABB)
+#if defined(LBM_COLLIDER_AABB) && !(defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE))
     // 1 セル/スレッド: 自分のバイトだけ atomic で差し替える (他バイトの
-    // And/Or と干渉しない)
-    uint shift = (idxs[0] & 3u) * 8u;
-    atomicAnd(buffers[pc.flagsIdx].data[idxs[0] >> 2], ~(0xffu << shift));
-    atomicOr(buffers[pc.flagsIdx].data[idxs[0] >> 2], (packed & 0xffu) << shift);
+    // And/Or と干渉しない)。チャンク選択は lbm_common.glsl 内に閉じる。
+    lbmAtomicWriteFlagByte(pc.flagsIdx, idxs[0], packed & 0xffu);
 #else
-    buffers[pc.flagsIdx].data[wordIdx] = packed;
+    lbmWriteFlagWord(pc.flagsIdx, wordIdx, packed);
 #endif
 }

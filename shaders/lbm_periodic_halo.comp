@@ -25,28 +25,6 @@
 // (FP16 の偏差形変換を挟まないため結果はビット一致する)。
 layout(local_size_x = LBM_WORKGROUP) in;
 
-void copyDistRaw(uint bufIdx, int dir, uint srcIdx, uint dstIdx) {
-    uint icells = lbmInternalCells();
-#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
-    buffers[bufIdx].data[uint(dir) * icells + dstIdx] =
-        buffers[bufIdx].data[uint(dir) * icells + srcIdx];
-#elif defined(LBM_STORAGE_FP16)
-    uint srcWord = buffers[bufIdx].data[uint(dir >> 1) * icells + srcIdx];
-    uint h = (dir & 1) == 0 ? (srcWord & 0xffffu) : (srcWord >> 16u);
-    uint dstWordIdx = uint(dir >> 1) * icells + dstIdx;
-    if ((dir & 1) == 0) {
-        atomicAnd(buffers[bufIdx].data[dstWordIdx], 0xffff0000u);
-        atomicOr(buffers[bufIdx].data[dstWordIdx], h);
-    } else {
-        atomicAnd(buffers[bufIdx].data[dstWordIdx], 0x0000ffffu);
-        atomicOr(buffers[bufIdx].data[dstWordIdx], h << 16u);
-    }
-#else
-    buffers[bufIdx].data[uint(dir) * icells + dstIdx] =
-        buffers[bufIdx].data[uint(dir) * icells + srcIdx];
-#endif
-}
-
 void main() {
     uint gid = lbmGid();
     if (gid >= pc.totalCells) return;
@@ -89,7 +67,7 @@ void main() {
         uint srcFlag = lbmFlagRaw(srcIdx);
         if ((srcFlag & 0x7fu) != LBM_FLUID) continue;
 #ifdef LBM_PERIODIC_HALO_PRE
-        copyDistRaw(pc.distIdxA, LBM_OPP[i], srcIdx, lbmInternalIndex(srcRaw));
+        lbmCopyDistRaw(pc.distIdxA, LBM_OPP[i], srcIdx, lbmInternalIndex(srcRaw));
 #else
         // 送り側が fast のときだけ halo へ書かれている。slow の送り側は
         // 受け側スロットへ直接書いているので触らない。
@@ -105,7 +83,7 @@ void main() {
             else if (a == 1) halo.y = h;
             else halo.z = h;
         }
-        copyDistRaw(pc.distIdxA, i, lbmInternalIndex(halo), destIdx);
+        lbmCopyDistRaw(pc.distIdxA, i, lbmInternalIndex(halo), destIdx);
 #endif
     }
 }

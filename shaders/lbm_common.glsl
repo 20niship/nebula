@@ -29,6 +29,16 @@
 //               COLLIDER_FULL (Collider pass を全領域 dispatch に戻す。
 //               既定は物体 AABB だけ dispatch) / NO_PERIODIC_FAST
 //               (周期端セルを fast path に入れない従来動作)
+//   分割      : LBM_SPLIT_BUFFERS + LBM_CHUNK_BYTES_LOG2 (チャンクバイト数の
+//               log2、最大 30 = 1 GiB)。論理バッファが単一 SSBO 上限
+//               (config.maxBufferBytes、自動時は約 4 GiB) を超える場合だけ
+//               ホストが付ける。分布関数は plane ごとにチャンク化し
+//               (buffers[base + plane*nChunks + (idx>>s)]、
+//               nChunks = ceil(internalCells / 2^s))、補助バッファ・flags は
+//               線形にチャンク化する。pc.*Idx は先頭チャンクの bindless
+//               index。未定義時は従来どおり単一バッファで、アクセス式も
+//               同一になる。チャンク選択は全てこのファイル内に閉じる
+//               (周期 halo コピーの lbmCopyDistRaw もここ)。
 //   Collider  : LBM_COLLIDERS (lbm_step.comp がセルごとの壁速度を読む。
 //               flags 再構築は lbm_collider.comp、Emitter 注入は
 //               lbm_emit.comp + LBM_EMIT_SHAPE。どちらも未使用時は
@@ -155,20 +165,36 @@ ivec3 lbmWrapGlobal(ivec3 g) {
 
 // ── バッファアクセス (格納形式を吸収する) ───────────────────────────────────
 // 補助バッファ (macro / brick / 力) は uint32 ワード単位で読み書きする。
+// LBM_SPLIT_BUFFERS 時はワード添字の上位ビットでチャンクを選ぶ
+// (チャンクあたりワード数 = 2^(LBM_CHUNK_BYTES_LOG2-2))。
 uint lbmBufReadU32(uint bufIdx, uint wordIdx) {
-#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
-    return uint(buffers[bufIdx].data[wordIdx * 2u]) |
-           (uint(buffers[bufIdx].data[wordIdx * 2u + 1u]) << 16u);
+#ifdef LBM_SPLIT_BUFFERS
+    uint buf = bufIdx + (wordIdx >> (LBM_CHUNK_BYTES_LOG2 - 2));
+    uint off = wordIdx & ((1u << (LBM_CHUNK_BYTES_LOG2 - 2)) - 1u);
 #else
-    return buffers[bufIdx].data[wordIdx];
+    uint buf = bufIdx;
+    uint off = wordIdx;
+#endif
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    return uint(buffers[buf].data[off * 2u]) |
+           (uint(buffers[buf].data[off * 2u + 1u]) << 16u);
+#else
+    return buffers[buf].data[off];
 #endif
 }
 void lbmBufWriteU32(uint bufIdx, uint wordIdx, uint v) {
-#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
-    buffers[bufIdx].data[wordIdx * 2u]      = uint16_t(v & 0xffffu);
-    buffers[bufIdx].data[wordIdx * 2u + 1u] = uint16_t(v >> 16u);
+#ifdef LBM_SPLIT_BUFFERS
+    uint buf = bufIdx + (wordIdx >> (LBM_CHUNK_BYTES_LOG2 - 2));
+    uint off = wordIdx & ((1u << (LBM_CHUNK_BYTES_LOG2 - 2)) - 1u);
 #else
-    buffers[bufIdx].data[wordIdx] = v;
+    uint buf = bufIdx;
+    uint off = wordIdx;
+#endif
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    buffers[buf].data[off * 2u]      = uint16_t(v & 0xffffu);
+    buffers[buf].data[off * 2u + 1u] = uint16_t(v >> 16u);
+#else
+    buffers[buf].data[off] = v;
 #endif
 }
 float lbmBufReadF32(uint bufIdx, uint wordIdx) {
@@ -179,12 +205,62 @@ void lbmBufWriteF32(uint bufIdx, uint wordIdx, float v) {
 }
 
 uint lbmFlagFrom(uint bufIdx, uint internalIdx) {
+#ifdef LBM_SPLIT_BUFFERS
+    uint buf = bufIdx + (internalIdx >> LBM_CHUNK_BYTES_LOG2);
+    uint within = internalIdx & ((1u << LBM_CHUNK_BYTES_LOG2) - 1u);
+#else
+    uint buf = bufIdx;
+    uint within = internalIdx;
+#endif
 #if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
-    uint word = uint(buffers[bufIdx].data[internalIdx >> 1]);
+    uint word = uint(buffers[buf].data[within >> 1]);
     return (word >> ((internalIdx & 1u) * 8u)) & 0xffu;
 #else
-    uint word = buffers[bufIdx].data[internalIdx >> 2];
+    uint word = buffers[buf].data[within >> 2];
     return (word >> ((internalIdx & 3u) * 8u)) & 0xffu;
+#endif
+}
+// flags の格納ワード単位書き込み (lbm_collider.comp 用)。wordIdx は
+// FP16 native で 2 セル、その他で 4 セル単位。packed の下位バイトが
+// 先頭セルの flag。
+void lbmWriteFlagWord(uint bufIdx, uint wordIdx, uint packed) {
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    uint byteIdx = wordIdx << 1;
+#else
+    uint byteIdx = wordIdx << 2;
+#endif
+#ifdef LBM_SPLIT_BUFFERS
+    uint buf = bufIdx + (byteIdx >> LBM_CHUNK_BYTES_LOG2);
+    uint within = byteIdx & ((1u << LBM_CHUNK_BYTES_LOG2) - 1u);
+#else
+    uint buf = bufIdx;
+    uint within = byteIdx;
+#endif
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    buffers[buf].data[within >> 1] = uint16_t(packed & 0xffffu);
+#else
+    buffers[buf].data[within >> 2] = packed;
+#endif
+}
+// flags の 1 バイト atomic 差し替え (lbm_collider.comp の AABB 経路用。
+// FP16 native では使われないため、そちらは通常の読み書きで代用する)。
+void lbmAtomicWriteFlagByte(uint bufIdx, uint internalIdx, uint byteVal) {
+#ifdef LBM_SPLIT_BUFFERS
+    uint buf = bufIdx + (internalIdx >> LBM_CHUNK_BYTES_LOG2);
+    uint within = internalIdx & ((1u << LBM_CHUNK_BYTES_LOG2) - 1u);
+#else
+    uint buf = bufIdx;
+    uint within = internalIdx;
+#endif
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    uint word = uint(buffers[buf].data[within >> 1]);
+    uint shift = (internalIdx & 1u) * 8u;
+    word = (word & ~(0xffu << shift)) | ((byteVal & 0xffu) << shift);
+    buffers[buf].data[within >> 1] = uint16_t(word & 0xffffu);
+#else
+    uint shift = (internalIdx & 3u) * 8u;
+    atomicAnd(buffers[buf].data[within >> 2], ~(0xffu << shift));
+    atomicOr(buffers[buf].data[within >> 2], (byteVal & 0xffu) << shift);
 #endif
 }
 uint lbmFlag(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx) & 0x7fu; }
@@ -205,54 +281,85 @@ void lbmWriteWallVel(uint internalIdx, vec3 v) {
 }
 
 // 分布関数の読み書き。FP16 は偏差形 f_i - w_i で格納する。
+// アドレス計算: 非分割時は plane * internalCells + internalIdx。
+// LBM_SPLIT_BUFFERS 時は plane ごとにチャンク化し、
+// buffers[base + plane * nChunks + (internalIdx >> s)] の
+// internalIdx & (2^s - 1) を指す (s = チャンクあたり要素数の log2、
+// nChunks = ceil(internalCells / 2^s))。plane offset の uint32 溢れが
+// 消えるため、タイル内部セル数の (2^32-1)/Q 上限を外せる。
+void lbmDistAddr(uint bufIdx, int dir, uint internalIdx, uint internalCells,
+                 out uint buf, out uint off) {
+#if defined(LBM_STORAGE_FP16) && !defined(LBM_FP16_NATIVE)
+    uint plane = uint(dir >> 1); // 方向ペア詰め
+#else
+    uint plane = uint(dir);
+#endif
+#ifdef LBM_SPLIT_BUFFERS
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    const uint s = uint(LBM_CHUNK_BYTES_LOG2 - 1); // 要素 2 bytes
+#else
+    const uint s = uint(LBM_CHUNK_BYTES_LOG2 - 2); // 要素 4 bytes
+#endif
+    uint mask = (1u << s) - 1u;
+    uint nChunks = (internalCells >> s) + ((internalCells & mask) != 0u ? 1u : 0u);
+    buf = bufIdx + plane * nChunks + (internalIdx >> s);
+    off = internalIdx & mask;
+#else
+    buf = bufIdx;
+    off = plane * internalCells + internalIdx;
+#endif
+}
 float lbmReadDistCells(uint bufIdx, int dir, uint internalIdx, uint internalCells) {
+    uint buf, off;
+    lbmDistAddr(bufIdx, dir, internalIdx, internalCells, buf, off);
 #if defined(LBM_BENCH_NO_FP16_CONVERT) && defined(LBM_STORAGE_FP16)
     // Phase 1 ベンチ専用: half 変換を省き、格納ビット列をそのまま数値化する。
     // メモリアクセス量・粒度は同じで、変換命令のコストだけを分離する。
     // 物理結果は正しくない。
 #if defined(LBM_FP16_NATIVE)
-    return float(buffers[bufIdx].data[uint(dir) * internalCells + internalIdx]) * 1e-5;
+    return float(buffers[buf].data[off]) * 1e-5;
 #else
-    return float(buffers[bufIdx].data[uint(dir >> 1) * internalCells + internalIdx] & 0xffffu) * 1e-5;
+    return float(buffers[buf].data[off] & 0xffffu) * 1e-5;
 #endif
 #elif defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
-    uint h = uint(buffers[bufIdx].data[uint(dir) * internalCells + internalIdx]);
+    uint h = uint(buffers[buf].data[off]);
     return unpackHalf2x16(h).x + LBM_W[dir];
 #elif defined(LBM_STORAGE_FP16)
     // 方向ペア詰め: plane = dir/2、half = dir%2
-    uint word = buffers[bufIdx].data[uint(dir >> 1) * internalCells + internalIdx];
+    uint word = buffers[buf].data[off];
     vec2 halves = unpackHalf2x16(word);
     return ((dir & 1) == 0 ? halves.x : halves.y) + LBM_W[dir];
 #else
-    return uintBitsToFloat(buffers[bufIdx].data[uint(dir) * internalCells + internalIdx]);
+    return uintBitsToFloat(buffers[buf].data[off]);
 #endif
 }
 void lbmWriteDistCells(uint bufIdx, int dir, uint internalIdx, float v, uint internalCells) {
+    uint buf, off;
+    lbmDistAddr(bufIdx, dir, internalIdx, internalCells, buf, off);
 #if defined(LBM_BENCH_NO_FP16_CONVERT) && defined(LBM_STORAGE_FP16)
     // Phase 1 ベンチ専用 (読み側の注記参照)。atomic 半ワード更新も含めて
     // 変換・競合回避のコストを分離するため、packed 経路でも素の書き込みにする。
 #if defined(LBM_FP16_NATIVE)
-    buffers[bufIdx].data[uint(dir) * internalCells + internalIdx] = uint16_t(v * 1e5);
+    buffers[buf].data[off] = uint16_t(v * 1e5);
 #else
-    buffers[bufIdx].data[uint(dir >> 1) * internalCells + internalIdx] = uint(v * 1e5);
+    buffers[buf].data[off] = uint(v * 1e5);
 #endif
 #elif defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
     uint h = packHalf2x16(vec2(v - LBM_W[dir], 0.0)) & 0xffffu;
-    buffers[bufIdx].data[uint(dir) * internalCells + internalIdx] = uint16_t(h);
+    buffers[buf].data[off] = uint16_t(h);
 #elif defined(LBM_STORAGE_FP16)
     // もう一方の half を壊さないよう atomic で半ワードだけ差し替える。
     // AA 奇相では同じワードの 2 half を別スレッドが書くため必須。
-    uint wordIdx = uint(dir >> 1) * internalCells + internalIdx;
     uint h = packHalf2x16(vec2(v - LBM_W[dir], 0.0)) & 0xffffu;
     if ((dir & 1) == 0) {
-        atomicAnd(buffers[bufIdx].data[wordIdx], 0xffff0000u);
-        atomicOr(buffers[bufIdx].data[wordIdx], h);
+        atomicAnd(buffers[buf].data[off], 0xffff0000u);
+        atomicOr(buffers[buf].data[off], h);
     } else {
-        atomicAnd(buffers[bufIdx].data[wordIdx], 0x0000ffffu);
-        atomicOr(buffers[bufIdx].data[wordIdx], h << 16u);
+        atomicAnd(buffers[buf].data[off], 0x0000ffffu);
+        atomicOr(buffers[buf].data[off], h << 16u);
     }
 #else
-    buffers[bufIdx].data[uint(dir) * internalCells + internalIdx] = floatBitsToUint(v);
+    buffers[buf].data[off] = floatBitsToUint(v);
 #endif
 }
 
@@ -261,6 +368,30 @@ float lbmReadDist(uint bufIdx, int dir, uint internalIdx) {
 }
 void lbmWriteDist(uint bufIdx, int dir, uint internalIdx, float v) {
     lbmWriteDistCells(bufIdx, dir, internalIdx, v, lbmInternalCells());
+}
+// 分布関数の格納ビット列のままのコピー (lbm_periodic_halo.comp 用)。
+// FP16 の偏差形変換を挟まないため結果はビット一致する。アドレス計算は
+// lbmDistAddr 経由なので分割バッファ時もチャンク選択が効き、非分割時は
+// 従来の plane * internalCells + internalIdx と同一式になる。
+void lbmCopyDistRaw(uint bufIdx, int dir, uint srcIdx, uint dstIdx) {
+    uint icells = lbmInternalCells();
+    uint srcBuf, srcOff, dstBuf, dstOff;
+    lbmDistAddr(bufIdx, dir, srcIdx, icells, srcBuf, srcOff);
+    lbmDistAddr(bufIdx, dir, dstIdx, icells, dstBuf, dstOff);
+#if defined(LBM_STORAGE_FP16) && !defined(LBM_FP16_NATIVE)
+    // 方向ペア詰め: 自分の half だけ atomic で差し替える
+    uint srcWord = buffers[srcBuf].data[srcOff];
+    uint h = (dir & 1) == 0 ? (srcWord & 0xffffu) : (srcWord >> 16u);
+    if ((dir & 1) == 0) {
+        atomicAnd(buffers[dstBuf].data[dstOff], 0xffff0000u);
+        atomicOr(buffers[dstBuf].data[dstOff], h);
+    } else {
+        atomicAnd(buffers[dstBuf].data[dstOff], 0x0000ffffu);
+        atomicOr(buffers[dstBuf].data[dstOff], h << 16u);
+    }
+#else
+    buffers[dstBuf].data[dstOff] = buffers[srcBuf].data[srcOff];
+#endif
 }
 
 // dispatch 添字 (2D dispatch で 65535 グループ上限を回避する)

@@ -114,6 +114,165 @@ const char* latticeDefine(lbm::Lattice lattice) {
   return "LBM_LATTICE_D3Q19";
 }
 
+
+// ── 分割バッファ計画 (Phase 2 項目1) ────────────────────────────────────────
+// 論理バッファが単一 SSBO 上限 (config.maxBufferBytes、0=自動で約 4 GiB)
+// を超える場合だけ分割 variant を使う。チャンクは上限以下の最大の 2 の冪
+// (最大 1 GiB)。分布関数は plane ごと、他は線形にチャンク化する
+// (シェーダー側は lbm_common.glsl)。既定構成では分割せず従来どおり。
+constexpr size_t kAutoSplitThreshold = (size_t(4) << 30) - 1; // 約 4 GiB
+constexpr size_t kMaxChunkBytes      = size_t(1) << 30;       // 1 GiB
+constexpr size_t kMinMaxBufferBytes  = 64;
+// 全体セル数上限: macro / 初期場の vec4 ワード添字 globalIndex*4 が
+// uint32 に収まる範囲 (分割時も維持。docs/LBM.md 上限表参照)
+constexpr size_t kMaxCells = std::numeric_limits<uint32_t>::max() / 4;
+// タイル内部セル数上限 (分割時): 内部添字 uint32 + dispatch gid の
+// 65535*256 スレッド分の余裕
+constexpr size_t kMaxInternalCells =
+    std::numeric_limits<uint32_t>::max() - size_t(65535) * 256;
+
+size_t ceilDivSize(size_t a, size_t b) { return (a + b - 1) / b; }
+size_t floorPow2Size(size_t v) {
+  size_t p = 1;
+  while(p <= v / 2) p <<= 1;
+  return p;
+}
+int log2Pow2Size(size_t v) { // v は 2 の冪、最大 1 GiB
+  int k = 0;
+  while((size_t(1) << k) < v) ++k;
+  return k;
+}
+
+struct SplitPlan {
+  bool split        = false;
+  size_t threshold  = 0; // 単一バッファ上限
+  size_t chunkBytes = 0; // 2 の冪、最大 1 GiB
+  int chunkLog2     = 0;
+};
+
+// 格納形式ごとの plane 数・要素バイト数。native16 は FP16 native 格納か
+// (FP32 では false 固定)。補助バッファ要素は native16 で 2、それ以外 4。
+struct BufferLayout {
+  size_t planes   = 0;
+  size_t distElem = 4;
+  size_t auxElem  = 4;
+};
+BufferLayout bufferLayout(const lbm::Config& cfg, const lbm::LatticeInfo& info,
+                          bool native16) {
+  BufferLayout layout;
+  const bool native = native16 && cfg.storage == lbm::Storage::FP16;
+  layout.planes     = (cfg.storage == lbm::Storage::FP32 || native)
+                          ? static_cast<size_t>(info.q)
+                          : static_cast<size_t>((info.q + 1) / 2);
+  layout.distElem   = native ? 2 : 4;
+  layout.auxElem    = native ? 2 : 4;
+  return layout;
+}
+
+std::vector<size_t> tileInternalCells(const lbm::Config& cfg,
+                                      const lbm::LatticeInfo& info) {
+  const auto hv = haloVec(info);
+  std::vector<size_t> out;
+  for(const auto& sz : splitAxis(cfg.nz, cfg.tiles[2]))
+    for(const auto& sy : splitAxis(cfg.ny, cfg.tiles[1]))
+      for(const auto& sx : splitAxis(cfg.nx, cfg.tiles[0]))
+        out.push_back(static_cast<size_t>(sx.second + 2 * hv[0]) *
+                      static_cast<size_t>(sy.second + 2 * hv[1]) *
+                      static_cast<size_t>(sz.second + 2 * hv[2]));
+  return out;
+}
+
+size_t totalBrickCount(const lbm::Config& cfg) {
+  const int bs = cfg.brickSize;
+  return static_cast<size_t>((cfg.nx + bs - 1) / bs) *
+         static_cast<size_t>((cfg.ny + bs - 1) / bs) *
+         static_cast<size_t>((cfg.nz + bs - 1) / bs);
+}
+
+// 分割するか決める。判定対象は init() 時点で分かる論理バッファ
+// (分布関数・flags・macro 予約分・brick・固体力) と、引数で渡された
+// 初期場 / Collider バッファ。後から追加されるバッファ (Collider を
+// init 後に有効化、メッシュ SDF、初期場を init 後に設定) が単一上限を
+// 超える場合は、確保時に理由付きエラーにする。
+SplitPlan planSplit(const lbm::Config& cfg, const lbm::LatticeInfo& info, size_t cells,
+                    const std::vector<size_t>& internals, bool native16,
+                    bool includeCollider, bool includeInitField) {
+  SplitPlan plan;
+  plan.threshold  = cfg.maxBufferBytes != 0 ? cfg.maxBufferBytes : kAutoSplitThreshold;
+  plan.chunkBytes = std::min(floorPow2Size(plan.threshold), kMaxChunkBytes);
+  plan.chunkLog2  = log2Pow2Size(plan.chunkBytes);
+  const BufferLayout layout = bufferLayout(cfg, info, native16);
+  auto exceeds = [&](size_t bytes) { return bytes > plan.threshold; };
+  for(size_t internal : internals) {
+    if(exceeds(layout.planes * internal * layout.distElem)) plan.split = true;
+    if(exceeds(ceilDivSize(internal, layout.auxElem) * layout.auxElem)) plan.split = true;
+    if(includeCollider) {
+      if(exceeds(internal * 12)) plan.split = true; // wallVel
+      if(exceeds(ceilDivSize(internal, layout.auxElem) * layout.auxElem))
+        plan.split = true; // baseFlags
+    }
+  }
+  if(exceeds(cells * 16)) plan.split = true; // macro (遅延確保だが予約する)
+  if(includeInitField && exceeds(cells * 16)) plan.split = true;
+  if(cfg.brickSize > 0 && exceeds(totalBrickCount(cfg) * 12)) plan.split = true;
+  if(cfg.computeSolidForce) {
+    if(exceeds(cells * 12)) plan.split = true; // force scratch
+    if(exceeds(ceilDivSize(cells, 256) * 16)) plan.split = true; // partials
+  }
+  if(includeCollider && exceeds(64 * sizeof(ColliderPrimitive))) plan.split = true;
+  return plan;
+}
+
+// 線形チャンク化する論理バッファの bindless 本数
+size_t linearChunkCount(size_t bytes, size_t elem, const SplitPlan& plan) {
+  const size_t actual = ceilDivSize(std::max(bytes, elem), elem) * elem;
+  return plan.split ? ceilDivSize(actual, plan.chunkBytes) : 1;
+}
+
+// bindless 本数の総数。macro は遅延確保だが予約して数える。初期場は
+// 必要なことが分かっている場合だけ数える (init 後に設定されて予算を
+// 超える場合はその時点で理由付きエラー)。
+size_t countBindless(const lbm::Config& cfg, const lbm::LatticeInfo& info, size_t cells,
+                     const std::vector<size_t>& internals, bool native16,
+                     const SplitPlan& plan, bool colliders, bool includeInitField,
+                     size_t extraChunks) {
+  const BufferLayout layout = bufferLayout(cfg, info, native16);
+  const size_t nDistBuf     = (cfg.streaming == lbm::Streaming::AB) ? 2 : 1;
+  size_t total              = extraChunks;
+  for(size_t internal : internals) {
+    size_t distChunks = 1;
+    if(plan.split) {
+      const size_t chunkElems = plan.chunkBytes / layout.distElem;
+      distChunks              = layout.planes * ceilDivSize(internal, chunkElems);
+    }
+    total += nDistBuf * distChunks;
+    total += linearChunkCount(internal, layout.auxElem, plan); // flags
+    if(colliders) {
+      total += linearChunkCount(internal, layout.auxElem, plan);      // baseFlags
+      total += linearChunkCount(internal * 12, layout.auxElem, plan); // wallVel
+    }
+  }
+  total += linearChunkCount(cells * 16, layout.auxElem, plan); // macro 予約
+  if(includeInitField) total += linearChunkCount(cells * 16, layout.auxElem, plan);
+  if(cfg.brickSize > 0)
+    total += linearChunkCount(totalBrickCount(cfg) * 12, layout.auxElem, plan);
+  if(cfg.computeSolidForce) {
+    total += linearChunkCount(cells * 12, layout.auxElem, plan);
+    total += linearChunkCount(ceilDivSize(cells, 256) * 16, layout.auxElem, plan);
+  }
+  if(colliders)
+    total += linearChunkCount(64 * sizeof(ColliderPrimitive), layout.auxElem, plan);
+  return total;
+}
+
+std::string bindlessBudgetMessage(size_t buffers) {
+  return "bindless buffer count would be " + std::to_string(buffers) +
+         ", exceeding MAX_BINDLESS_BUFFERS (" +
+         std::to_string(MAX_BINDLESS_BUFFERS) +
+         "); increase config.maxBufferBytes (larger chunks), reduce tiles, "
+         "or disable auxiliary features (colliders / solid force / sparse)";
+}
+
 } // namespace
 
 void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
@@ -164,32 +323,67 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   if(decomposed && cfg.streaming == lbm::Streaming::AA)
     fail("domain decomposition requires AB streaming (AA slot ownership is "
          "phase-dependent across tile boundaries)");
-  const size_t cells = static_cast<size_t>(cfg.nx) * cfg.ny * cfg.nz;
-  if(cells > std::numeric_limits<uint32_t>::max() / 4)
-    fail("grid too large for uint32 shader indexing");
-  const auto hv = haloVec(info);
+  if(cfg.maxBufferBytes != 0 && cfg.maxBufferBytes < kMinMaxBufferBytes)
+    fail("maxBufferBytes must be 0 (automatic, ~4 GiB threshold) or >= " +
+         std::to_string(kMinMaxBufferBytes) + " bytes (got " +
+         std::to_string(cfg.maxBufferBytes) + ")");
+  // 全体セル数上限 (分割時も維持): macro / 初期場の vec4 ワード添字
+  // globalIndex*4 が uint32 に収まる範囲。積の溢れを避けて判定する。
+  const size_t unx = static_cast<size_t>(cfg.nx);
+  const size_t uny = static_cast<size_t>(cfg.ny);
+  const size_t unz = static_cast<size_t>(cfg.nz);
+  if(unx > kMaxCells / uny || unx * uny > kMaxCells / unz)
+    fail("grid too large: total cells would exceed (2^32-1)/4 = " +
+         std::to_string(kMaxCells) +
+         " (macro / initial-field vec4 word indexing is uint32; "
+         "split buffers do not lift this limit)");
+  const size_t cells = unx * uny * unz;
+  const auto hv      = haloVec(info);
+  std::vector<size_t> internals;
   for(const auto& sx : splitAxis(cfg.nx, cfg.tiles[0]))
     for(const auto& sy : splitAxis(cfg.ny, cfg.tiles[1]))
       for(const auto& sz : splitAxis(cfg.nz, cfg.tiles[2])) {
-        const size_t internal = static_cast<size_t>(sx.second + 2 * hv[0]) *
-                                static_cast<size_t>(sy.second + 2 * hv[1]) *
-                                static_cast<size_t>(sz.second + 2 * hv[2]);
-        const size_t planes =
-            (cfg.storage == lbm::Storage::FP16) ? static_cast<size_t>((info.q + 1) / 2)
-                                                : static_cast<size_t>(info.q);
-        if(internal > std::numeric_limits<uint32_t>::max() / std::max<size_t>(planes, 1) ||
-           internal > std::numeric_limits<uint32_t>::max() / static_cast<size_t>(info.q))
-          fail("tile internal cell count too large for uint32 shader indexing");
+        const size_t ix = static_cast<size_t>(sx.second + 2 * hv[0]);
+        const size_t iy = static_cast<size_t>(sy.second + 2 * hv[1]);
+        const size_t iz = static_cast<size_t>(sz.second + 2 * hv[2]);
+        // 軸長異常: 座標は int、fast path の strideZ = ix*iy は int32
+        if(ix > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+           iy > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+           iz > static_cast<size_t>(std::numeric_limits<int>::max()))
+          fail("tile internal axis length exceeds int32 coordinate range");
+        if(ix > static_cast<size_t>(std::numeric_limits<int>::max()) / iy)
+          fail("tile internal ix*iy exceeds int32 range (fast-path strideZ); "
+               "use domain decomposition along x/y or a less extreme aspect ratio");
+        if(iz > kMaxInternalCells / (ix * iy))
+          fail("tile internal cell count exceeds uint32 shader indexing "
+               "(split-buffer limit is 2^32-1 minus dispatch headroom)");
+        internals.push_back(ix * iy * iz);
       }
-  const size_t nTiles = static_cast<size_t>(cfg.tiles[0]) * cfg.tiles[1] * cfg.tiles[2];
-  const size_t perTile = (cfg.streaming == lbm::Streaming::AB) ? 3 : 2;
-  size_t buffers = nTiles * perTile + 2; // + macro / init-field の遅延確保分
-  if(cfg.brickSize > 0) buffers += 1;
-  if(cfg.computeSolidForce) buffers += 2;
-  if(buffers > MAX_BINDLESS_BUFFERS)
-    fail("bindless buffer count would exceed MAX_BINDLESS_BUFFERS (" +
-         std::to_string(MAX_BINDLESS_BUFFERS) +
-         "); reduce tiles or disable auxiliary features");
+  // 分割判定は FP16 native / packed の両 variant で行う (validateConfig は
+  // デバイスの native 対応を知らない)。両 variant とも分割する場合だけ
+  // 内部セル数の旧上限 ((2^32-1)/Q、plane offset の溢れ防止) を外す。
+  const bool variants[2] = {false, true};
+  const int nVariants    = (cfg.storage == lbm::Storage::FP16) ? 2 : 1;
+  bool splitCertain      = true;
+  size_t minBuffers      = std::numeric_limits<size_t>::max();
+  for(int v = 0; v < nVariants; ++v) {
+    const SplitPlan plan =
+        planSplit(cfg, info, cells, internals, variants[v], false, false);
+    if(!plan.split) splitCertain = false;
+    minBuffers = std::min(minBuffers, countBindless(cfg, info, cells, internals,
+                                                    variants[v], plan, false,
+                                                    false, 0));
+  }
+  if(!splitCertain) {
+    for(size_t internal : internals)
+      if(internal > std::numeric_limits<uint32_t>::max() /
+                        static_cast<size_t>(info.q))
+        fail("tile internal cell count too large for uint32 plane-offset "
+             "indexing without split buffers; set config.maxBufferBytes "
+             "small enough to force split buffers (or use domain "
+             "decomposition with AB streaming)");
+  }
+  if(minBuffers > MAX_BINDLESS_BUFFERS) fail(bindlessBudgetMessage(minBuffers));
 }
 
 ShaderDefines LBMEngine::baseDefines() const {
@@ -212,6 +406,11 @@ ShaderDefines LBMEngine::baseDefines() const {
     defines.push_back({"LBM_STORAGE_FP32", "1"});
   }
   if(config.les) defines.push_back({"LBM_LES", "1"});
+  // 分割バッファ (init() で確定。既定構成では付かず従来と同一 define 集合)
+  if(split_) {
+    defines.push_back({"LBM_SPLIT_BUFFERS", "1"});
+    defines.push_back({"LBM_CHUNK_BYTES_LOG2", std::to_string(chunkLog2_)});
+  }
   // Phase 1 切り分けベンチ専用 define (既定は空 = 従来どおり)
   for(const std::string& d : benchDefines) {
     const size_t eq = d.find('=');
@@ -286,11 +485,112 @@ void LBMEngine::createPipelines() {
   }
 }
 
-uint32_t LBMEngine::addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes) {
+uint32_t LBMEngine::addAuxBuffer(const std::string& name, size_t bytes,
+                                 size_t& actualBytes,
+                                 std::vector<std::string>& chunkNames) {
   const VkDeviceSize elem = fp16Native_ ? 2 : 4;
-  const uint32_t count    = static_cast<uint32_t>((bytes + elem - 1) / elem);
-  actualBytes             = static_cast<size_t>(count) * elem;
-  return attrBuf_.addAttribute(name, elem, count);
+  actualBytes = ceilDivSize(std::max(bytes, static_cast<size_t>(elem)),
+                            static_cast<size_t>(elem)) *
+                static_cast<size_t>(elem);
+  chunkNames.clear();
+  if(!split_) {
+    if(actualBytes / static_cast<size_t>(elem) >
+       std::numeric_limits<uint32_t>::max())
+      throw std::runtime_error(
+          "LBMEngine: buffer '" + name +
+          "' element count exceeds uint32 without split buffers; set "
+          "config.maxBufferBytes to force split buffers");
+    chunkNames.push_back(name);
+    return attrBuf_.addAttribute(
+        name, elem, static_cast<uint32_t>(actualBytes / static_cast<size_t>(elem)));
+  }
+  const size_t nChunks = ceilDivSize(actualBytes, chunkBytes_);
+  uint32_t base        = 0;
+  for(size_t i = 0; i < nChunks; ++i) {
+    const size_t chunkActual =
+        std::min(chunkBytes_, actualBytes - i * chunkBytes_);
+    const std::string chunkName =
+        (i == 0) ? name : name + "_c" + std::to_string(i);
+    const uint32_t idx = attrBuf_.addAttribute(
+        chunkName, elem,
+        static_cast<uint32_t>(chunkActual / static_cast<size_t>(elem)));
+    if(i == 0) base = idx;
+    if(idx != base + i)
+      throw std::runtime_error("LBMEngine: split buffer chunks are not "
+                               "consecutive bindless slots (internal error)");
+    chunkNames.push_back(chunkName);
+  }
+  return base;
+}
+
+namespace {
+// チャンク i の担当バイト数 (線形チャンク化。分割なしは全体)
+size_t chunkSliceBytes(const std::vector<std::string>& chunkNames, size_t i,
+                       size_t totalBytes, size_t chunkBytes) {
+  if(chunkNames.size() == 1) return totalBytes;
+  const size_t offset = i * chunkBytes;
+  if(offset >= totalBytes) return 0;
+  return std::min(chunkBytes, totalBytes - offset);
+}
+} // namespace
+
+void LBMEngine::uploadChunked(const std::vector<std::string>& chunkNames,
+                              const void* data, size_t bytes) {
+  const auto* src = static_cast<const uint8_t*>(data);
+  size_t offset   = 0;
+  for(size_t i = 0; i < chunkNames.size() && offset < bytes; ++i) {
+    const size_t n = chunkSliceBytes(chunkNames, i, bytes, chunkBytes_);
+    attrBuf_.upload(chunkNames[i], src + offset, n, cmdPool_, queue_);
+    offset += n;
+  }
+}
+
+void LBMEngine::readChunked(const std::vector<std::string>& chunkNames, void* dst,
+                            size_t bytes) const {
+  auto* out     = static_cast<uint8_t*>(dst);
+  size_t offset = 0;
+  for(size_t i = 0; i < chunkNames.size() && offset < bytes; ++i) {
+    const size_t n = chunkSliceBytes(chunkNames, i, bytes, chunkBytes_);
+    readBufferToCPU(attrBuf_.getBuffer(chunkNames[i]), out + offset, n);
+    offset += n;
+  }
+}
+
+void LBMEngine::fillChunked(VkCommandBuffer cmd,
+                            const std::vector<std::string>& chunkNames) const {
+  for(const std::string& name : chunkNames)
+    vkCmdFillBuffer(cmd, attrBuf_.getBuffer(name), 0, VK_WHOLE_SIZE, 0);
+}
+
+void LBMEngine::copyChunked(VkCommandBuffer cmd,
+                            const std::vector<std::string>& srcNames,
+                            const std::vector<std::string>& dstNames,
+                            size_t bytes) const {
+  size_t offset = 0;
+  for(size_t i = 0; i < srcNames.size() && offset < bytes; ++i) {
+    const size_t n = chunkSliceBytes(srcNames, i, bytes, chunkBytes_);
+    VkBufferCopy region{0, 0, n};
+    vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(srcNames[i]),
+                    attrBuf_.getBuffer(dstNames[i]), 1, &region);
+    offset += n;
+  }
+}
+
+void LBMEngine::recordUploadChunked(VkCommandBuffer cmd,
+                                    const std::vector<std::string>& chunkNames,
+                                    const void* data, size_t bytes) {
+  // recordUpload は vkCmdUpdateBuffer (64 KiB 以下) 前提。Collider
+  // プリミティブ配列 (最大 64 個) 専用。
+  const auto* src = static_cast<const uint8_t*>(data);
+  size_t offset   = 0;
+  for(size_t i = 0; i < chunkNames.size() && offset < bytes; ++i) {
+    const size_t n = chunkSliceBytes(chunkNames, i, bytes, chunkBytes_);
+    if(n > 65536)
+      throw std::runtime_error("LBMEngine: recordUploadChunked slice exceeds "
+                               "vkCmdUpdateBuffer limit (internal error)");
+    recordUpload(cmd, chunkNames[i], src + offset, n);
+    offset += n;
+  }
 }
 
 void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool,
@@ -314,12 +614,30 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   if(solidMask_.size() != cells()) solidMask_.assign(cells(), 0);
   if(inactiveMask_.size() != cells()) inactiveMask_.assign(cells(), 0);
 
+  // 分割バッファ計画を確定し、bindless 予算を実 variant で検査する
+  // (validateConfig は native/packed 両 variant の保守的判定のみ)。
+  const std::vector<size_t> internals = tileInternalCells(config, info);
+  const SplitPlan plan = planSplit(config, info, cells(), internals, fp16Native_,
+                                   collidersEnabled_, initialField_ != nullptr);
+  split_          = plan.split;
+  chunkBytes_     = plan.chunkBytes;
+  chunkLog2_      = plan.chunkLog2;
+  splitThreshold_ = plan.threshold;
+  {
+    const size_t buffers = countBindless(config, info, cells(), internals,
+                                         fp16Native_, plan, collidersEnabled_,
+                                         initialField_ != nullptr, 0);
+    if(buffers > MAX_BINDLESS_BUFFERS)
+      throw std::runtime_error("LBMEngine: " + bindlessBudgetMessage(buffers));
+  }
+
   initEngineBase(device, allocator, descriptorPool, cmdPool, queue);
 
-  const auto hv    = haloVec(info);
+  const auto hv     = haloVec(info);
   const auto splitX = splitAxis(config.nx, config.tiles[0]);
   const auto splitY = splitAxis(config.ny, config.tiles[1]);
   const auto splitZ = splitAxis(config.nz, config.tiles[2]);
+  const BufferLayout layout = bufferLayout(config, info, fp16Native_);
   tiles_.clear();
   int tileIndex = 0;
   for(const auto& sz : splitZ)
@@ -332,53 +650,70 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
         tile.internalCells = static_cast<size_t>(tile.internal[0]) * tile.internal[1] *
                              tile.internal[2];
         const std::string suffix = "_t" + std::to_string(tileIndex++);
-        VkDeviceSize elem;
-        uint32_t count;
-        if(config.storage == lbm::Storage::FP16 && fp16Native_) {
-          elem  = 2;
-          count = static_cast<uint32_t>(static_cast<size_t>(info.q) * tile.internalCells);
-        } else if(config.storage == lbm::Storage::FP16) {
-          elem  = 4;
-          count = static_cast<uint32_t>(static_cast<size_t>((info.q + 1) / 2) *
-                                        tile.internalCells);
-        } else {
-          elem  = 4;
-          count = static_cast<uint32_t>(static_cast<size_t>(info.q) * tile.internalCells);
-        }
-        tile.distBytes   = static_cast<size_t>(elem) * count;
+        const VkDeviceSize elem  = static_cast<VkDeviceSize>(layout.distElem);
+        tile.distBytes = layout.planes * tile.internalCells * layout.distElem;
+        auto allocDist = [&](const std::string& name,
+                             std::vector<std::string>& chunkNames) {
+          chunkNames.clear();
+          if(!split_) {
+            chunkNames.push_back(name);
+            return attrBuf_.addAttribute(
+                name, elem,
+                static_cast<uint32_t>(layout.planes * tile.internalCells));
+          }
+          // plane ごとにチャンク化 (lbm_common.glsl の lbmDistAddr と対応)
+          const size_t chunkElems  = chunkBytes_ / layout.distElem;
+          const size_t nChunks     = ceilDivSize(tile.internalCells, chunkElems);
+          uint32_t base            = 0;
+          size_t slot              = 0;
+          for(size_t plane = 0; plane < layout.planes; ++plane)
+            for(size_t c = 0; c < nChunks; ++c, ++slot) {
+              const size_t elems =
+                  std::min(chunkElems, tile.internalCells - c * chunkElems);
+              const std::string chunkName = name + "_p" + std::to_string(plane) +
+                                            "_c" + std::to_string(c);
+              const uint32_t idx = attrBuf_.addAttribute(
+                  chunkName, elem, static_cast<uint32_t>(elems));
+              if(slot == 0) base = idx;
+              if(idx != base + slot)
+                throw std::runtime_error(
+                    "LBMEngine: split buffer chunks are not consecutive "
+                    "bindless slots (internal error)");
+              chunkNames.push_back(chunkName);
+            }
+          return base;
+        };
         tile.distName[0] = "lbmDistA" + suffix;
-        tile.distIdx[0]  = attrBuf_.addAttribute(tile.distName[0], elem, count);
+        tile.distIdx[0]  = allocDist(tile.distName[0], tile.distChunkNames[0]);
         if(config.streaming == lbm::Streaming::AB) {
           tile.distName[1] = "lbmDistB" + suffix;
-          tile.distIdx[1]  = attrBuf_.addAttribute(tile.distName[1], elem, count);
+          tile.distIdx[1]  = allocDist(tile.distName[1], tile.distChunkNames[1]);
         } else {
-          tile.distName[1] = tile.distName[0];
-          tile.distIdx[1]  = tile.distIdx[0];
+          tile.distName[1]       = tile.distName[0];
+          tile.distIdx[1]        = tile.distIdx[0];
+          tile.distChunkNames[1] = tile.distChunkNames[0];
         }
-        const VkDeviceSize flagElem = fp16Native_ ? 2 : 4;
-        const uint32_t flagCount =
-            static_cast<uint32_t>((tile.internalCells + flagElem - 1) / flagElem);
-        tile.flagsBytes = static_cast<size_t>(flagElem) * flagCount;
-        tile.flagsName  = "lbmFlags" + suffix;
-        tile.flagsIdx   = attrBuf_.addAttribute(tile.flagsName, flagElem, flagCount);
+        tile.flagsName = "lbmFlags" + suffix;
+        tile.flagsIdx  = addAuxBuffer(tile.flagsName, tile.internalCells,
+                                      tile.flagsBytes, tile.flagsChunkNames);
         tiles_.push_back(tile);
       }
 
   if(config.brickSize > 0) {
-    const int bs = config.brickSize;
-    totalBricks_ = ((config.nx + bs - 1) / bs) * ((config.ny + bs - 1) / bs) *
-                   ((config.nz + bs - 1) / bs);
-    brickListIdx_ = addAuxBuffer("lbmBrickList", static_cast<size_t>(totalBricks_) * 12,
-                                 brickListBytes_);
+    totalBricks_  = static_cast<int>(totalBrickCount(config));
+    brickListIdx_ = addAuxBuffer("lbmBrickList",
+                                 static_cast<size_t>(totalBricks_) * 12,
+                                 brickListBytes_, brickListChunkNames_);
     hasBrickList_ = true;
   }
   if(config.computeSolidForce) {
-    forceScratchIdx_ =
-        addAuxBuffer("lbmForceScratch", cells() * 12, forceScratchBytes_);
+    forceScratchIdx_ = addAuxBuffer("lbmForceScratch", cells() * 12,
+                                    forceScratchBytes_, forceScratchChunkNames_);
     hasForceScratch_ = true;
     const size_t partials = (cells() + 255) / 256;
     forcePartialsIdx_ =
-        addAuxBuffer("lbmForcePartials", partials * 16, forcePartialsBytes_);
+        addAuxBuffer("lbmForcePartials", partials * 16, forcePartialsBytes_,
+                     forcePartialsChunkNames_);
     hasForcePartials_ = true;
   }
 
@@ -423,6 +758,17 @@ void LBMEngine::cleanup() {
   colliderBytes_      = 0;
   nextMeshSDFId_      = 0;
   meshSDFBytes_       = 0;
+  meshSDFChunks_      = 0;
+  split_              = false;
+  chunkBytes_         = 0;
+  chunkLog2_          = 0;
+  splitThreshold_     = 0;
+  macroChunkNames_.clear();
+  initFieldChunkNames_.clear();
+  brickListChunkNames_.clear();
+  forceScratchChunkNames_.clear();
+  forcePartialsChunkNames_.clear();
+  colliderChunkNames_.clear();
   collidersDirty_     = collidersEnabled_;
   emitterStepsDone_.assign(emitters_.size(), 0);
   descriptorSetLayout = VK_NULL_HANDLE;
@@ -520,11 +866,22 @@ void LBMEngine::uploadFlagsAndInitial() {
           fieldData[base + 3] = static_cast<float>(rho);
         }
     if(!hasInitField_) {
-      initFieldIdx_ = addAuxBuffer("lbmInitField", cells() * 16, initFieldBytes_);
+      if(!split_ && cells() * 16 > splitThreshold_)
+        throw std::runtime_error(
+            "LBMEngine: initial-field buffer (" +
+            std::to_string(cells() * 16) +
+            " bytes) exceeds the single-buffer limit (" +
+            std::to_string(splitThreshold_) +
+            " bytes) and split buffers are not active; set the initial "
+            "field before init() or set config.maxBufferBytes smaller to "
+            "force split buffers");
+      checkBufferBudget(0, collidersEnabled_ || hasColliderBuffers_);
+      initFieldIdx_ = addAuxBuffer("lbmInitField", cells() * 16, initFieldBytes_,
+                                   initFieldChunkNames_);
       hasInitField_ = true;
     }
-    attrBuf_.upload("lbmInitField", fieldData.data(), fieldData.size() * sizeof(float),
-                    cmdPool_, queue_);
+    uploadChunked(initFieldChunkNames_, fieldData.data(),
+                  fieldData.size() * sizeof(float));
   }
 
   // flags 構築 (境界マスク構築であり物理演算ではない)
@@ -619,9 +976,9 @@ void LBMEngine::uploadFlagsAndInitial() {
           }
           if(fast) flags[idx] |= 0x80;
         }
-    attrBuf_.upload(tile.flagsName, flags.data(), flags.size(), cmdPool_, queue_);
+    uploadChunked(tile.flagsChunkNames, flags.data(), flags.size());
     if(hasColliderBuffers_)
-      attrBuf_.upload(tile.baseFlagsName, flags.data(), flags.size(), cmdPool_, queue_);
+      uploadChunked(tile.baseFlagsChunkNames, flags.data(), flags.size());
   }
   emitterStepsDone_.assign(emitters_.size(), 0);
 
@@ -649,8 +1006,8 @@ void LBMEngine::uploadFlagsAndInitial() {
         origins.push_back(b[1]);
         origins.push_back(b[2]);
       }
-      attrBuf_.upload("lbmBrickList", origins.data(), origins.size() * sizeof(int32_t),
-                      cmdPool_, queue_);
+      uploadChunked(brickListChunkNames_, origins.data(),
+                    origins.size() * sizeof(int32_t));
     }
   }
 
@@ -676,12 +1033,12 @@ void LBMEngine::uploadFlagsAndInitial() {
     // AB push 型ではステップは担当セルだけを読むため、初期 halo exchange は不要
     // (境界を跨いだ人口はステップ後の halo exchange で転送する)。
     if(config.computeSolidForce) {
-      vkCmdFillBuffer(cmd, attrBuf_.getBuffer("lbmForceScratch"), 0, VK_WHOLE_SIZE, 0);
-      vkCmdFillBuffer(cmd, attrBuf_.getBuffer("lbmForcePartials"), 0, VK_WHOLE_SIZE, 0);
+      fillChunked(cmd, forceScratchChunkNames_);
+      fillChunked(cmd, forcePartialsChunkNames_);
     }
     if(hasColliderBuffers_)
       for(const Tile& tile : tiles_)
-        vkCmdFillBuffer(cmd, attrBuf_.getBuffer(tile.wallVelName), 0, VK_WHOLE_SIZE, 0);
+        fillChunked(cmd, tile.wallVelChunkNames);
   });
 }
 
@@ -1052,52 +1409,106 @@ void LBMEngine::recordEmitters(VkCommandBuffer cmd, uint32_t parity) {
 
 // ── Collider ────────────────────────────────────────────────────────────────
 
-void LBMEngine::checkBufferBudget(size_t extraBuffers) const {
-  const size_t nTiles = tiles_.empty()
-                            ? static_cast<size_t>(config.tiles[0]) * config.tiles[1] *
-                                  config.tiles[2]
-                            : tiles_.size();
-  const size_t perTile = (config.streaming == lbm::Streaming::AB) ? 3 : 2;
-  size_t buffers       = nTiles * perTile + 2; // + macro / init-field の遅延確保分
-  if(config.brickSize > 0) buffers += 1;
-  if(config.computeSolidForce) buffers += 2;
-  if(collidersEnabled_ || hasColliderBuffers_) buffers += 2 * nTiles + 1;
-  buffers += nextMeshSDFId_;
-  buffers += extraBuffers;
-  if(buffers > MAX_BINDLESS_BUFFERS)
+void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const {
+  lbm::Config cfg = config;
+  normalizeConfig(cfg);
+  // init 前に不正な config で呼ばれた場合は、init() の validateConfig に
+  // 理由付きエラーを任せる (ここでは割算の安全だけ確保する)
+  if(cfg.nx < 1 || cfg.ny < 1 || cfg.nz < 1 || cfg.tiles[0] < 1 ||
+     cfg.tiles[1] < 1 || cfg.tiles[2] < 1)
+    return;
+  if(cfg.maxBufferBytes != 0 && cfg.maxBufferBytes < kMinMaxBufferBytes)
     throw std::runtime_error(
-        "LBMEngine: bindless buffer count would exceed MAX_BINDLESS_BUFFERS (" +
-        std::to_string(MAX_BINDLESS_BUFFERS) +
-        "); reduce tiles or disable auxiliary features (colliders use 2 buffers "
-        "per tile plus 1 primitive array)");
+        "LBMEngine: maxBufferBytes must be 0 (automatic, ~4 GiB threshold) "
+        "or >= " +
+        std::to_string(kMinMaxBufferBytes) + " bytes");
+  const lbm::LatticeInfo& info = lbm::latticeInfo(cfg.lattice);
+  const size_t cellCount       = static_cast<size_t>(cfg.nx) * cfg.ny * cfg.nz;
+  std::vector<size_t> internals;
+  if(!tiles_.empty()) {
+    for(const Tile& tile : tiles_) internals.push_back(tile.internalCells);
+  } else {
+    internals = tileInternalCells(cfg, info);
+  }
+  const bool colliders       = withColliders || hasColliderBuffers_;
+  const bool includeInitField = hasInitField_ || initialField_ != nullptr;
+  const size_t extra          = extraChunks + meshSDFChunks_;
+  size_t buffers;
+  if(initialized_) {
+    SplitPlan plan;
+    plan.split      = split_;
+    plan.threshold  = splitThreshold_;
+    plan.chunkBytes = chunkBytes_;
+    plan.chunkLog2  = chunkLog2_;
+    buffers = countBindless(cfg, info, cellCount, internals, fp16Native_, plan,
+                            colliders, includeInitField, extra);
+  } else {
+    // init 前は FP16 native 対応が未定のため両 variant の小さい方で判定し、
+    // 実 variant の最終判定は init() で行う
+    const bool variants[2] = {false, true};
+    const int nVariants    = (cfg.storage == lbm::Storage::FP16) ? 2 : 1;
+    buffers                = std::numeric_limits<size_t>::max();
+    for(int v = 0; v < nVariants; ++v) {
+      const SplitPlan plan = planSplit(cfg, info, cellCount, internals,
+                                       variants[v], colliders, includeInitField);
+      buffers = std::min(buffers,
+                         countBindless(cfg, info, cellCount, internals,
+                                       variants[v], plan, colliders,
+                                       includeInitField, extra));
+    }
+  }
+  if(buffers > MAX_BINDLESS_BUFFERS)
+    throw std::runtime_error("LBMEngine: " + bindlessBudgetMessage(buffers));
+}
+
+void LBMEngine::checkColliderBufferFit() const {
+  for(const Tile& tile : tiles_) {
+    // wallVel のワード添字 internalIdx*3 が uint32 に収まる範囲
+    if(tile.internalCells >
+       std::numeric_limits<uint32_t>::max() / 3)
+      throw std::runtime_error(
+          "LBMEngine: tile internal cell count too large for Collider "
+          "wall-velocity indexing (limit (2^32-1)/3); use domain "
+          "decomposition with AB streaming to shrink tiles");
+    if(!split_ && (tile.internalCells * 12 > splitThreshold_ ||
+                   tile.flagsBytes > splitThreshold_))
+      throw std::runtime_error(
+          "LBMEngine: Collider buffers (wallVel " +
+          std::to_string(tile.internalCells * 12) + " bytes) exceed the "
+          "single-buffer limit (" + std::to_string(splitThreshold_) +
+          " bytes) and split buffers are not active; call setColliders() "
+          "before init() or set config.maxBufferBytes smaller to force "
+          "split buffers");
+  }
 }
 
 void LBMEngine::ensureColliderBuffers() {
   if(hasColliderBuffers_) return;
-  checkBufferBudget(0);
+  checkColliderBufferFit();
+  checkBufferBudget(0, true);
   const bool copyFromCurrentFlags = initialized_;
   for(size_t ti = 0; ti < tiles_.size(); ++ti) {
-    Tile& tile          = tiles_[ti];
+    Tile& tile               = tiles_[ti];
     const std::string suffix = "_t" + std::to_string(ti);
-    tile.baseFlagsName  = "lbmBaseFlags" + suffix;
-    size_t actual       = 0;
-    tile.baseFlagsIdx   = addAuxBuffer(tile.baseFlagsName, tile.flagsBytes, actual);
-    tile.wallVelName    = "lbmWallVel" + suffix;
-    tile.wallVelIdx     = addAuxBuffer(tile.wallVelName, tile.internalCells * 12,
-                                       tile.wallVelBytes);
+    tile.baseFlagsName       = "lbmBaseFlags" + suffix;
+    size_t actual            = 0;
+    tile.baseFlagsIdx = addAuxBuffer(tile.baseFlagsName, tile.flagsBytes, actual,
+                                     tile.baseFlagsChunkNames);
+    tile.wallVelName  = "lbmWallVel" + suffix;
+    tile.wallVelIdx   = addAuxBuffer(tile.wallVelName, tile.internalCells * 12,
+                                     tile.wallVelBytes, tile.wallVelChunkNames);
   }
   colliderIdx_ = addAuxBuffer("lbmColliders", 64 * sizeof(ColliderPrimitive),
-                              colliderBytes_);
+                              colliderBytes_, colliderChunkNames_);
   hasColliderBuffers_ = true;
   if(copyFromCurrentFlags) {
     // init 後に初めて有効化された場合: 現在の flags は静的分だけなので、
     // そのまま baseFlags の土台にできる (GPU コピー)。
     runSync([&](VkCommandBuffer cmd) {
       for(const Tile& tile : tiles_) {
-        VkBufferCopy region{0, 0, tile.flagsBytes};
-        vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(tile.flagsName),
-                        attrBuf_.getBuffer(tile.baseFlagsName), 1, &region);
-        vkCmdFillBuffer(cmd, attrBuf_.getBuffer(tile.wallVelName), 0, VK_WHOLE_SIZE, 0);
+        copyChunked(cmd, tile.flagsChunkNames, tile.baseFlagsChunkNames,
+                    tile.flagsBytes);
+        fillChunked(cmd, tile.wallVelChunkNames);
       }
     });
   }
@@ -1142,14 +1553,19 @@ void LBMEngine::setColliders(const ColliderSet& cols) {
     return;
   }
   const bool firstEnable = !collidersEnabled_;
-  collidersEnabled_      = true;
-  pendingColliders_      = cols.data();
-  collidersDirty_        = true;
+  // 確保できない場合は状態を変える前に理由付きエラーにする
+  if(initialized_ && !hasColliderBuffers_) {
+    checkColliderBufferFit();
+    checkBufferBudget(0, true);
+  }
+  collidersEnabled_ = true;
+  pendingColliders_ = cols.data();
+  collidersDirty_   = true;
   if(initialized_) {
     ensureColliderBuffers();
     if(firstEnable) createPipelines(); // LBM_COLLIDERS variant へ切り替える
   } else {
-    checkBufferBudget(0);
+    checkBufferBudget(0, true);
   }
 }
 
@@ -1162,12 +1578,30 @@ uint32_t LBMEngine::uploadColliderMeshSDF(const LocalMeshSDF& grid) {
     throw std::runtime_error("LBMEngine::uploadColliderMeshSDF: data size must equal res^3");
   if(!std::isfinite(grid.cellSize) || grid.cellSize <= 0.0f)
     throw std::runtime_error("LBMEngine::uploadColliderMeshSDF: cellSize must be > 0 [m]");
-  checkBufferBudget(1);
+  const size_t bytes = grid.data.size() * sizeof(float);
+  if(grid.data.size() > std::numeric_limits<uint32_t>::max())
+    throw std::runtime_error(
+        "LBMEngine::uploadColliderMeshSDF: SDF element count exceeds "
+        "uint32 shader indexing");
+  if(!split_ && bytes > splitThreshold_)
+    throw std::runtime_error(
+        "LBMEngine::uploadColliderMeshSDF: SDF buffer (" +
+        std::to_string(bytes) + " bytes) exceeds the single-buffer limit (" +
+        std::to_string(splitThreshold_) +
+        " bytes) and split buffers are not active; set "
+        "config.maxBufferBytes smaller to force split buffers");
+  const size_t auxElem = fp16Native_ ? 2 : 4;
+  const size_t chunks =
+      split_ ? ceilDivSize(ceilDivSize(bytes, auxElem) * auxElem, chunkBytes_)
+             : 1;
+  checkBufferBudget(chunks, collidersEnabled_ || hasColliderBuffers_);
   const std::string name = "lbmMeshSDF_" + std::to_string(nextMeshSDFId_++);
   size_t actual          = 0;
-  const uint32_t idx     = addAuxBuffer(name, grid.data.size() * sizeof(float), actual);
+  std::vector<std::string> chunkNames;
+  const uint32_t idx = addAuxBuffer(name, bytes, actual, chunkNames);
   meshSDFBytes_ += actual;
-  attrBuf_.upload(name, grid.data.data(), grid.data.size() * sizeof(float), cmdPool_, queue_);
+  meshSDFChunks_ += chunkNames.size();
+  uploadChunked(chunkNames, grid.data.data(), bytes);
   return idx;
 }
 
@@ -1275,15 +1709,15 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
 void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
   if(!initialized_) throw std::runtime_error("LBMEngine::step: not initialized");
   if(collidersEnabled_ && collidersDirty_ && !pendingColliders_.empty()) {
-    recordUpload(cmd, "lbmColliders", pendingColliders_.data(),
-                 sizeof(ColliderPrimitive) * pendingColliders_.size());
+    recordUploadChunked(cmd, colliderChunkNames_, pendingColliders_.data(),
+                        sizeof(ColliderPrimitive) * pendingColliders_.size());
     collidersDirty_ = false;
   }
   const bool aa = (config.streaming == lbm::Streaming::AA);
   const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
   for(int s = 0; s < nSteps; ++s) {
     if(config.computeSolidForce) {
-      vkCmdFillBuffer(cmd, attrBuf_.getBuffer("lbmForceScratch"), 0, VK_WHOLE_SIZE, 0);
+      fillChunked(cmd, forceScratchChunkNames_);
       VkMemoryBarrier b{};
       b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
       b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1393,7 +1827,8 @@ void LBMEngine::readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const {
 
 void LBMEngine::ensureMacroBuffer() {
   if(hasMacro_) return;
-  macroIdx_ = addAuxBuffer("lbmMacro", cells() * 16, macroBytes_);
+  macroIdx_ = addAuxBuffer("lbmMacro", cells() * 16, macroBytes_,
+                           macroChunkNames_);
   hasMacro_ = true;
 }
 
@@ -1414,7 +1849,7 @@ void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
     }
   });
   std::vector<float> macro(cells() * 4);
-  readBufferToCPU(attrBuf_.getBuffer("lbmMacro"), macro.data(), macro.size() * sizeof(float));
+  readChunked(macroChunkNames_, macro.data(), macro.size() * sizeof(float));
   rho.assign(cells(), 0.0f);
   velocityXYZ.assign(cells() * 3, 0.0f);
   for(size_t i = 0; i < cells(); ++i) {
@@ -1435,7 +1870,25 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
 
   for(const Tile& tile : tiles_) {
     std::vector<uint8_t> raw(tile.distBytes);
-    readBufferToCPU(attrBuf_.getBuffer(tile.distName[cur_]), raw.data(), raw.size());
+    if(!split_) {
+      readBufferToCPU(attrBuf_.getBuffer(tile.distChunkNames[cur_][0]),
+                      raw.data(), raw.size());
+    } else {
+      // plane-major チャンク列を論理レイアウト (plane 連続) へ再構成する
+      const BufferLayout layout = bufferLayout(config, info, fp16Native_);
+      const size_t chunkElems   = chunkBytes_ / layout.distElem;
+      const size_t nChunks      = ceilDivSize(tile.internalCells, chunkElems);
+      for(size_t plane = 0; plane < layout.planes; ++plane)
+        for(size_t c = 0; c < nChunks; ++c) {
+          const size_t elems =
+              std::min(chunkElems, tile.internalCells - c * chunkElems);
+          const size_t offset =
+              (plane * tile.internalCells + c * chunkElems) * layout.distElem;
+          readBufferToCPU(
+              attrBuf_.getBuffer(tile.distChunkNames[cur_][plane * nChunks + c]),
+              raw.data() + offset, elems * layout.distElem);
+        }
+    }
     auto rawPop = [&](int dir, size_t internalIdx) -> float {
       if(config.storage == lbm::Storage::FP32) {
         float v;
@@ -1531,8 +1984,8 @@ std::array<double, 3> LBMEngine::solidForce() {
   if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
   const size_t partials = (cells() + 255) / 256;
   std::vector<float> data(partials * 4);
-  readBufferToCPU(attrBuf_.getBuffer("lbmForcePartials"), data.data(),
-                  data.size() * sizeof(float));
+  readChunked(forcePartialsChunkNames_, data.data(),
+              data.size() * sizeof(float));
   std::array<double, 3> force{0.0, 0.0, 0.0};
   for(size_t i = 0; i < partials; ++i) {
     force[0] += data[i * 4 + 0];
@@ -1565,7 +2018,7 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
 
 VkBuffer LBMEngine::getDistBuffer() const {
   if(tiles_.empty()) return VK_NULL_HANDLE;
-  return attrBuf_.getBuffer(tiles_[0].distName[cur_]);
+  return attrBuf_.getBuffer(tiles_[0].distChunkNames[cur_][0]);
 }
 
 lbm::MemoryReport LBMEngine::memoryReport() const {

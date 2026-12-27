@@ -42,6 +42,15 @@
 // domain decomposition は単一 GPU 上のタイル分割 + halo exchange カーネル
 // (AB streaming のみ、sparse と併用不可)。multi-GPU 実機は未検証。
 //
+// 分割バッファ (Phase 2 項目1): 論理バッファが単一 SSBO 上限
+// (config.maxBufferBytes、0=自動で約 4 GiB) を超える場合だけ
+// LBM_SPLIT_BUFFERS variant を使い、分布関数は plane ごと、flags・
+// macro・初期場・wallVel・baseFlags・固体力スクラッチ等のセル数比例
+// バッファは線形に、2 の冪バイト数 (最大 1 GiB) のチャンクへ割る。
+// pc.*Idx は先頭チャンクの bindless index で、チャンクは連続スロットに
+// 置く。既定構成 (分割なし) は define 集合・結果・速度とも従来どおり。
+// 上限の詳細は docs/LBM.md の上限表を参照。
+//
 // Force システムは使わない: LBM の体積力は分布関数の衝突項 (Guo forcing) に
 // 入るためシェーダー注入方式と合わない。体積力は config.bodyForce で与える。
 //
@@ -192,7 +201,12 @@ public:
   std::pair<int, int> brickStats() const {
     return {totalBricks_, static_cast<int>(activeBricks_.size())};
   }
+  // 分布関数バッファ。分割バッファ時は先頭チャンク (plane 0 の先頭) のみを
+  // 返す (全体は複数 SSBO に分かれるため単一 VkBuffer では表せない)。
   VkBuffer getDistBuffer() const;
+  // 分割バッファ variant が有効か / チャンクバイト数 (分割なしは 0)
+  bool splitBuffers() const { return split_; }
+  size_t chunkBytes() const { return split_ ? chunkBytes_ : 0; }
 
   VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
   VkDescriptorSet descriptorSet             = VK_NULL_HANDLE;
@@ -213,10 +227,14 @@ private:
     std::array<int, 3> size{0, 0, 0};     // 担当セル数
     std::array<int, 3> internal{0, 0, 0}; // halo 込み内部寸法
     size_t internalCells = 0;
-    uint32_t distIdx[2]  = {0, 0};
+    uint32_t distIdx[2]  = {0, 0}; // 先頭チャンクの bindless index
     uint32_t flagsIdx    = 0;
     std::string distName[2];
     std::string flagsName;
+    // チャンク名一覧 (分割なしは要素 1 個で distName/flagsName と同じ。
+    // 分割時の分布関数は plane-major 順、flags は線形順)
+    std::vector<std::string> distChunkNames[2];
+    std::vector<std::string> flagsChunkNames;
     size_t distBytes  = 0; // 1 バッファ分
     size_t flagsBytes = 0;
     // Collider 用 (setColliders() で有効化されたときだけ確保する)
@@ -224,6 +242,8 @@ private:
     uint32_t wallVelIdx   = 0; // セルごとの壁速度 (格子単位 vec3×内部セル数)
     std::string baseFlagsName;
     std::string wallVelName;
+    std::vector<std::string> baseFlagsChunkNames;
+    std::vector<std::string> wallVelChunkNames;
     size_t wallVelBytes = 0;
   };
   struct PipelineSet {
@@ -252,6 +272,11 @@ private:
   bool hasZouHe_       = false;
   bool decomposed_     = false;
   bool fp16Native_     = false;
+  // 分割バッファ計画 (init() で確定。cleanup() で戻す)
+  bool split_          = false;
+  size_t chunkBytes_   = 0; // 2 の冪、最大 1 GiB
+  int chunkLog2_       = 0;
+  size_t splitThreshold_ = 0; // 単一バッファ上限 (自動時は約 4 GiB)
   std::string shaderDir_;
 
   std::vector<uint8_t> solidMask_;
@@ -265,6 +290,9 @@ private:
   bool hasForceScratch_ = false, hasForcePartials_ = false;
   uint32_t macroIdx_ = 0, initFieldIdx_ = 0, brickListIdx_ = 0;
   uint32_t forceScratchIdx_ = 0, forcePartialsIdx_ = 0;
+  std::vector<std::string> macroChunkNames_, initFieldChunkNames_, brickListChunkNames_;
+  std::vector<std::string> forceScratchChunkNames_, forcePartialsChunkNames_;
+  std::vector<std::string> colliderChunkNames_;
   size_t macroBytes_ = 0, initFieldBytes_ = 0, brickListBytes_ = 0;
   size_t forceScratchBytes_ = 0, forcePartialsBytes_ = 0;
   int totalBricks_ = 0;
@@ -284,6 +312,7 @@ private:
   size_t colliderBytes_    = 0;
   uint32_t nextMeshSDFId_  = 0;
   size_t meshSDFBytes_     = 0;
+  size_t meshSDFChunks_    = 0; // アップロード済みメッシュ SDF の bindless 本数
 
   PipelineSet& pipelines();
   ShaderDefines baseDefines() const;
@@ -292,7 +321,10 @@ private:
   void validateUnits() const;
   void validateEmitter(const Emitter& e) const;
   void ensureColliderBuffers(); // init 後でも呼べる (baseFlags は現 flags の写し)
-  void checkBufferBudget(size_t extraBuffers) const;
+  // bindless 本数 (48) の予算検査。extraChunks はこれから追加する分、
+  // withColliders は Collider バッファ分を含めるか。
+  void checkBufferBudget(size_t extraChunks, bool withColliders) const;
+  void checkColliderBufferFit() const; // wallVel 等が単一上限・添字上限に収まるか
   ComputePipeline& emitPipeline(EmitterShape shape);
   void recordColliders(VkCommandBuffer cmd, uint32_t parity);
   void recordEmitters(VkCommandBuffer cmd, uint32_t parity);
@@ -307,7 +339,19 @@ private:
   bool periodicFastAxis(int axis) const;
   void recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre);
   void uploadFlagsAndInitial();
-  uint32_t addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes);
+  // 補助バッファ確保 (分割時は線形チャンク化し、先頭チャンク index を返す。
+  // chunkNames に全チャンク名が入る。分割なしは要素 1 個)
+  uint32_t addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes,
+                        std::vector<std::string>& chunkNames);
+  // チャンク列への upload / readback / fill / copy (分割なしは従来どおり単一)
+  void uploadChunked(const std::vector<std::string>& chunkNames, const void* data,
+                     size_t bytes);
+  void readChunked(const std::vector<std::string>& chunkNames, void* dst, size_t bytes) const;
+  void fillChunked(VkCommandBuffer cmd, const std::vector<std::string>& chunkNames) const;
+  void copyChunked(VkCommandBuffer cmd, const std::vector<std::string>& srcNames,
+                   const std::vector<std::string>& dstNames, size_t bytes) const;
+  void recordUploadChunked(VkCommandBuffer cmd, const std::vector<std::string>& chunkNames,
+                           const void* data, size_t bytes);
   void ensureMacroBuffer();
   void readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const;
   void runSync(const std::function<void(VkCommandBuffer)>& record);

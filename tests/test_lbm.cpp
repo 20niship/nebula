@@ -1092,3 +1092,435 @@ TEST_CASE("LBM collider AABB dispatch keeps the static moving wall velocity") {
   CHECK(full[(24 + N * 5) * 3] > 0.01f); // 壁の隣の流体が引きずられる
   CHECK(maxDiff < 1e-6);
 }
+
+// ── Phase 2 項目1: 分割バッファ ─────────────────────────────────────────────
+// config.maxBufferBytes を小さくして小格子でも分割経路 (LBM_SPLIT_BUFFERS)
+// を強制し、分割なしと結果が一致すること (メモリ配置だけの変更なので
+// ビット一致を期待する) と、上限・予算の理由付きエラーを検証する。
+namespace {
+
+struct SplitResult {
+  std::vector<float> rho, vel, pops;
+  std::array<double, 3> force{0.0, 0.0, 0.0};
+  bool split = false;
+  size_t chunk = 0;
+  lbm::MemoryReport report;
+};
+
+double maxAbsDiff(const std::vector<float>& a, const std::vector<float>& b) {
+  double d = 0.0;
+  for(size_t i = 0; i < a.size(); ++i)
+    d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+  return d;
+}
+
+void checkSplitMatches(const SplitResult& ref, const SplitResult& got,
+                       size_t expectedChunk) {
+  CHECK(!ref.split);
+  CHECK(got.split);
+  CHECK(got.chunk == expectedChunk);
+  CHECK(maxAbsDiff(got.rho, ref.rho) == 0.0);
+  CHECK(maxAbsDiff(got.vel, ref.vel) == 0.0);
+  CHECK(maxAbsDiff(got.pops, ref.pops) == 0.0);
+  CHECK(got.force == ref.force);
+  CHECK(got.report.totalBytes == ref.report.totalBytes);
+  CHECK(got.report.bytesPerCell == ref.report.bytesPerCell);
+}
+
+} // namespace
+
+TEST_CASE("LBM split buffers match single buffer (AA/AB, FP32/FP16)") {
+  Harness h;
+  h.initCtx();
+  struct Combo {
+    lbm::Lattice lattice;
+    int nx, ny, nz;
+    lbm::Streaming streaming;
+    lbm::Storage storage;
+    bool fp16Native;
+    size_t maxBufferBytes;
+  };
+  const Combo combos[] = {
+      // AA FP32 D3Q19: plane 内分割 (nChunks=2) + macro/initField 分割
+      {lbm::Lattice::D3Q19, 24, 24, 24, lbm::Streaming::AA, lbm::Storage::FP32,
+       true, 64 * 1024},
+      // AB FP32 D2Q9: plane 内分割
+      {lbm::Lattice::D2Q9, 64, 64, 1, lbm::Streaming::AB, lbm::Storage::FP32,
+       true, 16 * 1024},
+      // AA FP16 packed D3Q19: 方向ペア plane の分割 + atomic 半ワード更新
+      {lbm::Lattice::D3Q19, 20, 20, 20, lbm::Streaming::AA, lbm::Storage::FP16,
+       false, 32 * 1024},
+      // AB FP16 packed D2Q9
+      {lbm::Lattice::D2Q9, 64, 64, 1, lbm::Streaming::AB, lbm::Storage::FP16,
+       false, 16 * 1024},
+      // AA FP16 native D3Q7 (デバイス対応時のみ)
+      {lbm::Lattice::D3Q7, 24, 24, 24, lbm::Streaming::AA, lbm::Storage::FP16,
+       true, 32 * 1024},
+  };
+  for(const Combo& combo : combos) {
+    const auto& info = lbm::latticeInfo(combo.lattice);
+    CAPTURE(std::string(info.name));
+    CAPTURE(static_cast<int>(combo.streaming));
+    CAPTURE(static_cast<int>(combo.storage));
+    CAPTURE(combo.fp16Native);
+    if(combo.storage == lbm::Storage::FP16 && combo.fp16Native &&
+       !h.ctx.supportsFp16Native) {
+      MESSAGE("FP16 native not supported on this device; skipping native combo");
+      continue;
+    }
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(combo.lattice, combo.nx, combo.ny, combo.nz);
+      cfg.streaming   = combo.streaming;
+      cfg.storage     = combo.storage;
+      if(variant == 1) cfg.maxBufferBytes = combo.maxBufferBytes;
+      LBMEngine engine;
+      engine.config = cfg;
+      // 静的固体マスクで slow path も通す
+      std::vector<uint8_t> mask(engine.cells(), 0);
+      for(int z = 0; z < combo.nz; ++z)
+        for(int y = 0; y < combo.ny; ++y)
+          for(int x = 0; x < combo.nx; ++x) {
+            const int dx = x - combo.nx / 2, dy = y - combo.ny / 2;
+            const int dz = (info.dim == 3) ? z - combo.nz / 2 : 0;
+            if(dx * dx + dy * dy + dz * dz < 16)
+              mask[x + combo.nx * (y + combo.ny * z)] = 1;
+          }
+      engine.setSolidMask(mask);
+      engine.initializeField(
+          [&](int x, int y, int z, double& rho, std::array<double, 3>& u) {
+            rho = 1.0 + 0.01 * std::sin(2.0 * PI * x / combo.nx);
+            u   = {0.03 * std::sin(2.0 * PI * y / combo.ny),
+                   0.02 * std::cos(2.0 * PI * x / combo.nx),
+                   info.dim == 3 ? 0.01 * std::sin(2.0 * PI * z / combo.nz)
+                                 : 0.0};
+          });
+      h.initEngine(engine, combo.fp16Native);
+      h.run(engine, 21); // AA 奇相でも比較する
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], combo.maxBufferBytes);
+  }
+}
+
+TEST_CASE("LBM split buffers with Zou-He, solid force, collider, emitter, "
+          "sparse, decomposition") {
+  Harness h;
+  h.initCtx();
+
+  // Zou-He 入口/出口 + 固体力 (force scratch / partials の分割を含む)
+  {
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 24, 1);
+      cfg.periodic           = {false, false, true};
+      cfg.faces[0].type      = lbm::FaceBC::ZouHeVelocity;
+      cfg.faces[0].velocity  = {0.05, 0.0, 0.0};
+      cfg.faces[1].type      = lbm::FaceBC::ZouHeDensity;
+      cfg.faces[1].density   = 1.0;
+      cfg.computeSolidForce  = true;
+      if(variant == 1) cfg.maxBufferBytes = 4 * 1024;
+      LBMEngine engine;
+      engine.config = cfg;
+      std::vector<uint8_t> mask(engine.cells(), 0);
+      for(int y = 0; y < 24; ++y)
+        for(int x = 0; x < 48; ++x) {
+          const int dx = x - 24, dy = y - 12;
+          if(dx * dx + dy * dy < 16) mask[x + 48 * y] = 1;
+        }
+      engine.setSolidMask(mask);
+      engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+      h.initEngine(engine);
+      h.run(engine, 30);
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.force  = engine.solidForce();
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], 4 * 1024);
+    CHECK(results[0].force[0] != 0.0); // 固体力が実際に働いている
+  }
+
+  // Collider (移動球 + メッシュ SDF) + Emitter
+  // (baseFlags / wallVel / プリミティブ配列 / SDF の分割を含む)
+  {
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 20, 20, 20);
+      if(variant == 1) cfg.maxBufferBytes = 64 * 1024;
+      LBMEngine engine;
+      engine.config   = cfg;
+      engine.cellSize = 0.1f;
+      engine.dt       = 0.1f;
+      engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
+      auto emitter           = std::make_shared<SphereEmitter>();
+      emitter->center        = {0.5f, 1.0f, 1.0f};
+      emitter->radius        = 0.3f;
+      emitter->inflowVelocity = {0.1f, 0.0f, 0.0f};
+      emitter->velRate       = 50.0f;
+      emitter->step_count    = 0;
+      engine.addEmitter(emitter);
+      h.initEngine(engine);
+      LocalMeshSDF grid;
+      grid.res      = 32; // 32^3 * 4B = 128 KiB (分割時は 2 チャンク)
+      grid.cellSize = 0.05f;
+      grid.localMin = {-0.8f, -0.8f, -0.8f};
+      grid.data.resize(32 * 32 * 32);
+      for(int z = 0; z < 32; ++z)
+        for(int y = 0; y < 32; ++y)
+          for(int x = 0; x < 32; ++x) {
+            const glm::vec3 p = grid.localMin + glm::vec3(x, y, z) * grid.cellSize;
+            const glm::vec3 d = glm::abs(p) - glm::vec3(0.3f);
+            grid.data[x + 32 * (y + 32 * z)] =
+                glm::length(glm::max(d, glm::vec3(0.0f))) +
+                std::min(std::max(d.x, std::max(d.y, d.z)), 0.0f);
+          }
+      const uint32_t sdfIdx = engine.uploadColliderMeshSDF(grid);
+      const glm::vec3 start{1.0f, 1.0f, 1.0f};
+      const glm::vec3 vel{0.02f, 0.0f, 0.0f};
+      for(int chunk = 0; chunk < 4; ++chunk) {
+        ColliderSet cols;
+        cols.addSphere(start + vel * (engine.dt * 5.0f * chunk), 0.4f, 0.3f,
+                       0.0f, vel);
+        cols.addMeshSDF(sdfIdx, grid, {1.5f, 1.5f, 1.0f}, glm::quat(1, 0, 0, 0));
+        engine.setColliders(cols);
+        h.run(engine, 5);
+      }
+      engine.clearColliders(); // 静的 flags へ戻す経路も通す
+      h.run(engine, 5);
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], 64 * 1024);
+  }
+
+  // sparse brick (brick リストの分割経路を含む。予算ちょうど 48 本)
+  {
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q19, 24, 24, 24);
+      cfg.brickSize   = 6;
+      if(variant == 1) cfg.maxBufferBytes = 64 * 1024;
+      LBMEngine engine;
+      engine.config = cfg;
+      std::vector<uint8_t> mask(engine.cells(), 0);
+      for(int z = 0; z < 24; ++z)
+        for(int y = 0; y < 24; ++y)
+          for(int x = 12; x < 24; ++x) mask[x + 24 * (y + 24 * z)] = 1;
+      engine.setSolidMask(mask);
+      engine.initializeField(
+          [](int x, int, int, double& rho, std::array<double, 3>& u) {
+            rho = 1.0;
+            u   = {0.03, 0.01 * std::sin(2.0 * PI * x / 24), 0.0};
+          });
+      h.initEngine(engine);
+      h.run(engine, 15);
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], 64 * 1024);
+  }
+
+  // domain decomposition (AB、halo exchange の送り側チャンク参照を含む)
+  {
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 63, 64, 1);
+      cfg.streaming   = lbm::Streaming::AB;
+      cfg.tiles       = {2, 1, 1}; // 不均等タイル (32 + 31)
+      if(variant == 1) cfg.maxBufferBytes = 16 * 1024;
+      LBMEngine engine;
+      engine.config = cfg;
+      engine.initializeField(
+          [](int x, int y, int, double& rho, std::array<double, 3>& u) {
+            rho = 1.0;
+            u   = {0.03 * std::sin(2.0 * PI * y / 64),
+                   0.02 * std::cos(2.0 * PI * x / 64), 0.0};
+          });
+      h.initEngine(engine);
+      h.run(engine, 21);
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], 16 * 1024);
+  }
+
+  // init 後の初期場設定・固体マスク設定 (遅延確保の分割経路)
+  {
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 32, 32, 1);
+      if(variant == 1) cfg.maxBufferBytes = 8 * 1024;
+      LBMEngine engine;
+      engine.config = cfg;
+      engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+      h.initEngine(engine);
+      std::vector<uint8_t> mask(engine.cells(), 0);
+      for(int y = 0; y < 32; ++y)
+        for(int x = 0; x < 32; ++x) {
+          const int dx = x - 16, dy = y - 16;
+          if(dx * dx + dy * dy < 25) mask[x + 32 * y] = 1;
+        }
+      engine.setSolidMask(mask);
+      engine.initializeField(
+          [](int x, int y, int, double& rho, std::array<double, 3>& u) {
+            rho = 1.0;
+            u   = {0.03 * std::sin(2.0 * PI * y / 32),
+                   0.02 * std::cos(2.0 * PI * x / 32), 0.0};
+          });
+      h.run(engine, 11);
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], 8 * 1024);
+  }
+
+  // FP16 native + Collider (flags ワード書きの分割経路、対応時のみ)
+  if(h.ctx.supportsFp16Native) {
+    SplitResult results[2];
+    for(int variant = 0; variant < 2; ++variant) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D3Q7, 16, 16, 16);
+      cfg.storage     = lbm::Storage::FP16;
+      if(variant == 1) cfg.maxBufferBytes = 16 * 1024;
+      LBMEngine engine;
+      engine.config   = cfg;
+      engine.cellSize = 0.1f;
+      engine.dt       = 0.1f;
+      engine.initializeUniform(1.0, {0.04, 0.0, 0.0});
+      ColliderSet cols;
+      cols.addSphere({0.8f, 0.8f, 0.8f}, 0.4f, 0.3f, 0.0f, {0.02f, 0.0f, 0.0f});
+      engine.setColliders(cols); // init 前に有効化する経路
+      h.initEngine(engine, true);
+      h.run(engine, 10);
+      SplitResult& r = results[variant];
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.readPopulations(r.pops);
+      r.split  = engine.splitBuffers();
+      r.chunk  = engine.chunkBytes();
+      r.report = engine.memoryReport();
+      engine.cleanup();
+    }
+    checkSplitMatches(results[0], results[1], 16 * 1024);
+  } else {
+    MESSAGE("FP16 native not supported on this device; skipping native "
+            "collider combo");
+  }
+}
+
+TEST_CASE("LBM split buffer limits and budget errors") {
+  Harness h;
+  // maxBufferBytes が小さすぎる
+  lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 32, 32, 1);
+  cfg.maxBufferBytes = 32;
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  // チャンクが細かすぎて bindless 48 本を超える
+  cfg = baseConfig(lbm::Lattice::D3Q19, 64, 64, 64);
+  cfg.streaming      = lbm::Streaming::AB;
+  cfg.maxBufferBytes = 64 * 1024;
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  // 全体セル数上限 (2^32-1)/4 は分割時も維持
+  cfg = baseConfig(lbm::Lattice::D3Q19, 2000, 2000, 300);
+  cfg.maxBufferBytes = 1024 * 1024;
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  // 軸長異常: ix*iy が int32 を超える薄い大面積ドメイン
+  cfg = baseConfig(lbm::Lattice::D2Q9, 1, 800000000, 1);
+  cfg.maxBufferBytes = 64 * 1024;
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  // タイル内部セル数の旧上限 (2^32-1)/Q: 分割なしでは弾き、
+  // 分割を強制すれば通る (確保はしない validate のみ)
+  cfg = baseConfig(lbm::Lattice::D3Q19, 700, 700, 700);
+  cfg.storage        = lbm::Storage::FP16;
+  cfg.maxBufferBytes = size_t(64) << 30; // 分割しない
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.maxBufferBytes = size_t(1) << 30; // 分割する (チャンク 1 GiB)
+  CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
+
+  // init 後に追加されるバッファが単一上限を超える場合は理由付きエラー。
+  // Collider: D2Q5 FP16 native 4x4 は分布関数 (10 B/内部セル) と macro が
+  // 上限以下だが wallVel (12 B/内部セル) が超える (native 対応時のみ)。
+  h.initCtx();
+  if(h.ctx.supportsFp16Native) {
+    lbm::Config small = baseConfig(lbm::Lattice::D2Q5, 4, 4, 1);
+    small.storage        = lbm::Storage::FP16;
+    small.maxBufferBytes = 400;
+    LBMEngine engine;
+    engine.config = small;
+    engine.initializeUniform(1.0, {0.01, 0.0, 0.0});
+    h.initEngine(engine, true);
+    CHECK(!engine.splitBuffers());
+    ColliderSet cols;
+    cols.addSphere({2.0f, 2.0f, 0.0f}, 1.0f, 0.3f, 0.0f, {0.0f, 0.0f, 0.0f});
+    CHECK_THROWS(engine.setColliders(cols));
+    // エラー後もエンジンは従来どおり動く
+    h.run(engine, 3);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  } else {
+    MESSAGE("FP16 native not supported on this device; skipping collider "
+            "fit error combo");
+  }
+  // メッシュ SDF: 上限以下で init した後に大きい SDF を渡すと弾く
+  {
+    lbm::Config small = baseConfig(lbm::Lattice::D2Q9, 8, 8, 1);
+    small.maxBufferBytes = 4096;
+    LBMEngine engine;
+    engine.config = small;
+    engine.initializeUniform(1.0, {0.01, 0.0, 0.0});
+    h.initEngine(engine);
+    CHECK(!engine.splitBuffers());
+    LocalMeshSDF grid;
+    grid.res      = 16;
+    grid.cellSize = 0.5f;
+    grid.localMin = {-4.0f, -4.0f, -4.0f};
+    grid.data.assign(16 * 16 * 16, 1.0f); // 16 KiB > 上限 4 KiB
+    CHECK_THROWS(engine.uploadColliderMeshSDF(grid));
+    h.run(engine, 3);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  }
+
+  // 上限が十分大きければ分割しない (既定構成と同一)
+  {
+    lbm::Config cfg2 = baseConfig(lbm::Lattice::D2Q9, 16, 16, 1);
+    cfg2.maxBufferBytes = size_t(1) << 30;
+    LBMEngine engine;
+    engine.config = cfg2;
+    engine.initializeUniform(1.0, {0.02, 0.0, 0.0});
+    h.initEngine(engine);
+    CHECK(!engine.splitBuffers());
+    CHECK(engine.chunkBytes() == 0);
+    h.run(engine, 5);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  }
+}

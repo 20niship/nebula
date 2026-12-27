@@ -184,6 +184,69 @@ atomic 半ワード更新するフォールバックになる (奇数 Q では�
 増える。例: D3Q19 packed は分布関数 40 B/cell)。halo 層・macro・brick
 リスト・力集計等の固定費は `memoryReport()` が実確保量として別掲する。
 
+### 分割バッファと上限表 (Phase 2 項目1)
+
+単一 SSBO の上限 (デバイスの `maxStorageBufferRange` / `maxBufferSize`。
+実測例: RTX 3060 で D3Q19 AA FP16 が約 1.1 億セル = 約 4 GiB で頭打ち、
+lavapipe は `maxStorageBufferRange` 128 MiB) を超える大規模格子のため、
+論理バッファを複数 SSBO (チャンク) に割る分割バッファ variant
+(`LBM_SPLIT_BUFFERS`) を持つ。
+
+- 有効化: `config.maxBufferBytes` (0 = 自動) で単一バッファ上限を与え、
+  いずれかの論理バッファが上限を超えた場合だけ分割する。自動時は上限
+  約 4 GiB (4 GiB - 1)、チャンクは上限以下の最大の 2 の冪で最大 1 GiB。
+  正の値を指定すれば物理バッファは全てその値以下になり、小さい値で
+  小格子でも分割経路を強制できる (テストで使用)。デバイス上限が自動
+  閾値より小さい場合は明示指定すること (エンジンはデバイス limits を
+  取得しない)。64 未満は理由付きエラー。
+- 割り方: 分布関数は plane ごとにチャンク化する
+  (`buffers[base + plane*nChunks + (idx>>s)]`、`s` はチャンクあたり
+  要素数の log2、`nChunks = ceil(internalCells / 2^s)`)。flags・
+  baseFlags・wallVel・macro・初期場・固体力スクラッチ/partials・brick
+  リスト・Collider プリミティブ・メッシュ SDF は線形にチャンク化する。
+  チャンク選択は `lbm_common.glsl` 内に閉じ、呼び出し側カーネルは
+  変更しない (周期 halo コピーも共通アクセサ `lbmCopyDistRaw` 経由)。
+  `pc.*Idx` は先頭チャンクの bindless index で、チャンクは
+  連続スロットに置く。`getDistBuffer()` は分割時に先頭チャンクのみ返す。
+- 既定構成 (分割なし) は define 集合・結果・速度とも従来どおり。
+  分割時も論理バイト数・実確保量 (bytes/cell) は変わらない (チャンクは
+  実サイズで確保し、パディングを入れない)。分割 variant の速度は
+  実 GPU 未計測 (アドレス計算が増える)。
+- 判定対象は init 時点で分かるバッファ (分布関数・flags・macro 予約分・
+  brick・固体力と、設定済みの初期場・有効化済み Collider)。init 後に
+  追加されるバッファ (Collider 有効化・メッシュ SDF・初期場設定) が
+  単一上限を超え分割も有効でない場合は、理由付きエラーにする
+  (先に設定して init し直すか、`maxBufferBytes` を小さくして分割を
+  強制すること)。
+- bindless 本数はチャンクが消費する。総数
+  `Σ_tile [ (AA 1 / AB 2) * planes * ceil(internal / chunkElems)
+  + ceil(flagsBytes / chunkBytes) (+ Collider 時 baseFlags + wallVel) ]
+  + ceil(16*cells / chunkBytes) [macro 予約] (+ 初期場・brick・固体力・
+  Collider プリミティブ・メッシュ SDF のチャンク数)` が 48
+  (`MAX_BINDLESS_BUFFERS`) を超える構成は理由付きエラー
+  (対処: `maxBufferBytes` を大きくしてチャンクを太くする、タイル数を
+  減らす、補助機能を切る)。macro は遅延確保だが予約して数え、初期場は
+  必要なことが分かっている場合だけ数える。
+
+上限表 (理論値。実効上限は VRAM と bindless 本数が先に効く):
+
+| 量 | 分割なし | 分割時 | 根拠 |
+|---|---|---|---|
+| 単一物理 SSBO | 上限以下 (自動時 約 4 GiB) | チャンク以下 (最大 1 GiB) | `maxBufferBytes` / チャンク定義 |
+| タイル内部セル数 | `(2^32-1)/Q` (D3Q19: 226,050,910、D2Q9: 477,218,588、D3Q39: 110,127,366) | `2^32-1-65535*256` = 4,278,190,335 | 非分割は plane offset `plane*internal` の uint32 溢れ防止。分割は内部添字 uint32 + dispatch gid の余裕 |
+| 全体セル数 | `(2^32-1)/4` = 1,073,741,823 | 同左 (維持) | macro / 初期場の vec4 ワード添字 `globalIndex*4`。1B セルは AA FP16 でも分布関数+flags で約 39 GB のため単一 GPU では VRAM が先に効く |
+| 軸長 | 内部軸長 `<= 2^31-1` かつ `ix*iy <= 2^31-1` | 同左 | 座標 int、fast path の `strideZ = ix*iy` int32。薄い大面積ドメイン (例: 1 x 800,000,000) は理由付きエラー |
+| Collider 時タイル内部セル数 | `(2^32-1)/3` = 1,431,655,765 | 同左 | wallVel ワード添字 `internalIdx*3` |
+| bindless 本数 | 48 | 48 (チャンク込みで数える) | `MAX_BINDLESS_BUFFERS`。超過は理由付きエラー |
+
+例 (理論): D3Q19 AA FP16 native、チャンク 1 GiB では
+300M セルで分布関数 19 本 + flags 1 本 + macro 5 本 + 初期場 5 本 = 30 本
+(分布関数+flags 11.7 GB)。plane が 1 GiB を超える約 512M セル超では
+分布関数が 38 本になり、初期場なしでも約 600M セル
+(38 + flags 1 + macro 9 = 48 本、分布関数+flags 23.4 GB) が
+bindless 上限になる。AB FP32 D3Q19 は 200M セルで 42 本
+(分布関数+flags 30.6 GB) で、VRAM が先に効く。
+
 ### FluidX3D との比較
 
 | 軸 | 本実装 | FluidX3D |

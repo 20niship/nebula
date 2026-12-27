@@ -118,7 +118,7 @@ The Warp side (`benchmarks/warp/warp_bench.py`) builds the matching scene with `
 
 ## Examples
 
-One GIF per example in `examples/`. Every example takes its parameters on the command line (`--help`: gravity, resolution, solver iterations, …); the `pyro_*` examples are headless and dump `.pvox` voxels rendered by `tools/pyro_raymarch.py`.
+One GIF per example in `examples/`. Every example takes its parameters on the command line (`--help`: gravity, resolution, solver iterations, …); the `pyro_*` examples are headless and dump `.pvox` voxels rendered by `examples/pyro_raymarch.py`.
 
 ### Cloth (XPBD)
 
@@ -239,7 +239,7 @@ Unlike the particle-based MPM/PBF solvers, this is an **Eulerian grid method** i
 6. **Pressure projection** (incompressibility): computes divergence and solves the Poisson equation with **Jacobi iteration** (`numJacobiIters` iterations) to remove divergence from the velocity field
 7. **Advection**: semi-Lagrangian advection of every channel from buffer A to buffer B
 
-It runs headless — with no particles or mesh to render — dumping every channel (density/temperature/fuel/flame/velocity/sdf) to a custom `.pvox` binary format, which is ray-marched and rendered offline in Python (`tools/pyro_raymarch.py`). Obstacle STLs can be rebuilt into an SDF at any interval via `MeshSDF.h`'s `buildMeshSDF()`, supporting moving/rotating obstacles (`pyro_basic`).
+It runs headless — with no particles or mesh to render — dumping every channel (density/temperature/fuel/flame/velocity/sdf) to a custom `.pvox` binary format, which is ray-marched and rendered offline in Python (`examples/pyro_raymarch.py`). Obstacle STLs can be rebuilt into an SDF at any interval via `MeshSDF.h`'s `buildMeshSDF()`, supporting moving/rotating obstacles (`pyro_basic`).
 
 ### 6. Bidirectional cloth↔fluid coupling (`MultiPhysicsEngine`)
 
@@ -334,7 +334,7 @@ tools/           .sb soft-body generation, STL terrain/cow/sphere generation, Py
 | Vulkan SDK | 1.3.280.1 (LunarG or Homebrew) |
 | Task | latest |
 | GLFW, GLM | via Homebrew or apt install |
-| Python 3 | for the `tools/` scripts, `pyro_raymarch.py`, and `tools/capture_sim.py` |
+| Python 3 | for the `tools/` scripts, `examples/pyro_raymarch.py`, and `tools/capture_sim.py` |
 
 Developed on macOS (MoltenVK) and Linux (Ubuntu 24.04; CI uses Mesa lavapipe, benchmarks on an NVIDIA GPU). Windows is untested.
 

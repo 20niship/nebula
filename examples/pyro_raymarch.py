@@ -15,8 +15,8 @@ C++側 (PyroEngine) はボクセルデータの出力のみを行い、可視化
   (バイト数は不変)。軸の物理長は dims[axis] * cellSize で求める。
 
 使い方:
-  python3 tools/pyro_raymarch.py frame_0100.pvox out.png
-  python3 tools/pyro_raymarch.py sim_captures/pyro/*.pvox --out-dir renders/
+  python3 examples/pyro_raymarch.py frame_0100.pvox out.png
+  python3 examples/pyro_raymarch.py sim_captures/pyro/*.pvox --out-dir renders/
 """
 
 import argparse

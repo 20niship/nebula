@@ -1,7 +1,7 @@
 /**
  * pyro_cow_blast — 超高密度の爆風煙を静的な牛オブジェクトに浴びせるシミュレーション
  *
- * ヘッドレス実行 (可視化は tools/pyro_raymarch.py --mode heatmap 側で行う想定)。
+ * ヘッドレス実行 (可視化は examples/pyro_raymarch.py --mode heatmap 側で行う想定)。
  * assets/cow_obstacle.stl (tools/gen_cow_stl.py で生成した低ポリ牛) を静的障害物
  * として一度だけ SDF 化し、-X 側から超高密度・高速の smoke バースト (fuel/fire なし、
  * 純粋な運動量による "爆風") を短時間だけ放出して牛にぶつける。

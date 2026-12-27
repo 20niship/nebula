@@ -118,7 +118,7 @@ Warp 側（`benchmarks/warp/warp_bench.py`）は、同じシーンを `newton.Mo
 
 ## サンプル
 
-`examples/` の 1 サンプルにつき 1 つの GIF を載せています。各サンプルは重力・解像度・反復回数などをコマンドライン引数 (`--help`) で指定できます。`pyro_*` は headless 実行で `.pvox` を書き出し、`tools/pyro_raymarch.py` でレンダリングします。
+`examples/` の 1 サンプルにつき 1 つの GIF を載せています。各サンプルは重力・解像度・反復回数などをコマンドライン引数 (`--help`) で指定できます。`pyro_*` は headless 実行で `.pvox` を書き出し、`examples/pyro_raymarch.py` でレンダリングします。
 
 ### 布 (XPBD)
 
@@ -239,7 +239,7 @@ MPM/PBFのような粒子ベースではなく、Houdini Pyroに近い **Euleria
 6. **圧力投影**（非圧縮化）: 発散を計算し、**Jacobi反復**（`numJacobiIters`回）でポアソン方程式を解いて速度場から発散を除去
 7. **移流**: semi-Lagrangian法でA→Bバッファへ全チャンネルを移流
 
-可視化用のパーティクル/メッシュを持たないヘッドレス実行で、`.pvox` 独自バイナリ形式へ density/temperature/fuel/flame/velocity/sdf の全チャンネルをダンプし、Python側 (`tools/pyro_raymarch.py`) でレイマーチングレンダリングする。障害物STLは `MeshSDF.h` の `buildMeshSDF()` で任意タイミングに再構築でき、移動・回転する障害物にも対応（`pyro_basic`）。
+可視化用のパーティクル/メッシュを持たないヘッドレス実行で、`.pvox` 独自バイナリ形式へ density/temperature/fuel/flame/velocity/sdf の全チャンネルをダンプし、Python側 (`examples/pyro_raymarch.py`) でレイマーチングレンダリングする。障害物STLは `MeshSDF.h` の `buildMeshSDF()` で任意タイミングに再構築でき、移動・回転する障害物にも対応（`pyro_basic`）。
 
 ### 6. 布↔流体 双方向連成（`MultiPhysicsEngine`）
 
@@ -327,7 +327,7 @@ tools/           .sb ソフトボディ生成、STL地形/牛/球体生成、Pyr
 | Vulkan SDK | 1.3.280.1（LunarG または Homebrew） |
 | Task | 最新版 |
 | GLFW, GLM | Homebrew または apt 経由 |
-| Python 3 | `tools/` スクリプト・`pyro_raymarch.py`・`tools/capture_sim.py` 用 |
+| Python 3 | `tools/` スクリプト・`examples/pyro_raymarch.py`・`tools/capture_sim.py` 用 |
 
 **現状 macOS のみ対応**（MoltenVK / Metal 使用）。Linux 対応は可能ですが未検証です。
 

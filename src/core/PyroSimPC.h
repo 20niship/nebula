@@ -23,7 +23,8 @@ struct PyroSimPC {
   uint32_t rotSdfIdx, rotResPacked;                              // 176 ローカル SDF と節点数 (x | y<<10 | z<<20)
   float rotCell;                                                 // 184
   float rotMin[3];                                               // 188
+  uint32_t solidMaskIdx;                                         // 200 圧力 GS 用 solid マスク (uint×NRB, 色優先レイアウト)
 };
-static_assert(sizeof(PyroSimPC) == 200, "PyroSimPC must be 200 bytes");
+static_assert(sizeof(PyroSimPC) == 204, "PyroSimPC must be 204 bytes");
 static_assert(offsetof(PyroSimPC, gridRes) == 64, "vec3 alignment offset");
 static_assert(offsetof(PyroSimPC, worldMin) == 80, "vec3 alignment offset");

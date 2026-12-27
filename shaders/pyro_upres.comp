@@ -30,30 +30,51 @@ uint hiId(ivec3 c, ivec3 n) { return CELL(clamp(c, ivec3(0), n - 1), uvec3(n)); 
 vec3 noiseAt(vec3 p) {
     ivec3 i = ivec3(floor(p));
     vec3 f = p - vec3(i);
+    // 軸成分を先に stride 乗算しておき、コーナー添字は和で作る
+    uint xa = uint(i.x & (NN - 1)), xb = uint((i.x + 1) & (NN - 1));
+    uint ya = uint(NN * (i.y & (NN - 1))), yb = uint(NN * ((i.y + 1) & (NN - 1)));
+    uint za = uint(NN * NN * (i.z & (NN - 1))), zb = uint(NN * NN * ((i.z + 1) & (NN - 1)));
     vec3 c[8];
-    for (int k = 0; k < 8; k++) {
-        ivec3 q = (i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1)) & (NN - 1);
-        c[k] = readVec4(pc.noiseIdx, uint(q.x + NN * (q.y + NN * q.z))).xyz;
-    }
+    c[0] = readVec4(pc.noiseIdx, xa + ya + za).xyz; c[1] = readVec4(pc.noiseIdx, xb + ya + za).xyz;
+    c[2] = readVec4(pc.noiseIdx, xa + yb + za).xyz; c[3] = readVec4(pc.noiseIdx, xb + yb + za).xyz;
+    c[4] = readVec4(pc.noiseIdx, xa + ya + zb).xyz; c[5] = readVec4(pc.noiseIdx, xb + ya + zb).xyz;
+    c[6] = readVec4(pc.noiseIdx, xa + yb + zb).xyz; c[7] = readVec4(pc.noiseIdx, xb + yb + zb).xyz;
     return mix(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), mix(mix(c[4], c[5], f.x), mix(c[6], c[7], f.x), f.y), f.z);
 }
 
 vec3 velCoarse(ivec3 c) { return readVec4(pc.velIdx, hiId(c, ivec3(pc.res.xyz))).xyz; }
 
-// g: 粗い格子の添字座標
-vec3 velAt(vec3 g) {
-    ivec3 i = ivec3(floor(g));
-    vec3 f = g - vec3(i), c[8];
-    for (int k = 0; k < 8; k++) c[k] = velCoarse(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1));
-    return mix(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), mix(mix(c[4], c[5], f.x), mix(c[6], c[7], f.x), f.y), f.z);
+// 粗い格子の三線形補間の 8 コーナー添字。場の間で共有する (mix の順序は従来と同一)。
+struct Tri { uint i[8]; vec3 f; };
+Tri coarseTri(vec3 g) {
+    Tri t;
+    ivec3 i0 = ivec3(floor(g)), n = ivec3(pc.res.xyz);
+    t.f = g - vec3(i0);
+    ivec3 a = clamp(i0, ivec3(0), n - 1), b = clamp(i0 + 1, ivec3(0), n - 1);
+    uint xa = uint(a.x), xb = uint(b.x);
+    uint ya = pc.res.x * uint(a.y), yb = pc.res.x * uint(b.y);
+    uint za = pc.res.x * pc.res.y * uint(a.z), zb = pc.res.x * pc.res.y * uint(b.z);
+    t.i[0] = xa + ya + za; t.i[1] = xb + ya + za;
+    t.i[2] = xa + yb + za; t.i[3] = xb + yb + za;
+    t.i[4] = xa + ya + zb; t.i[5] = xb + ya + zb;
+    t.i[6] = xa + yb + zb; t.i[7] = xb + yb + zb;
+    return t;
 }
 
-float coarseAt(uint b, vec3 g) {
-    ivec3 i = ivec3(floor(g)), n = ivec3(pc.res.xyz);
-    vec3 f = g - vec3(i);
+float sampleCoarse(uint b, Tri t) {
     float c[8];
-    for (int k = 0; k < 8; k++) c[k] = readFloat(b, hiId(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), n));
-    return mix(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), mix(mix(c[4], c[5], f.x), mix(c[6], c[7], f.x), f.y), f.z);
+    for (int k = 0; k < 8; k++) c[k] = readFloat(b, t.i[k]);
+    return mix(mix(mix(c[0], c[1], t.f.x), mix(c[2], c[3], t.f.x), t.f.y),
+               mix(mix(c[4], c[5], t.f.x), mix(c[6], c[7], t.f.x), t.f.y), t.f.z);
+}
+
+// g: 粗い格子の添字座標
+vec3 velAt(vec3 g) {
+    Tri t = coarseTri(g);
+    vec3 c[8];
+    for (int k = 0; k < 8; k++) c[k] = readVec4(pc.velIdx, t.i[k]).xyz;
+    return mix(mix(mix(c[0], c[1], t.f.x), mix(c[2], c[3], t.f.x), t.f.y),
+               mix(mix(c[4], c[5], t.f.x), mix(c[6], c[7], t.f.x), t.f.y), t.f.z);
 }
 
 vec4 catmull(float t) {
@@ -62,15 +83,25 @@ vec4 catmull(float t) {
 }
 
 // 高解像度場の tricubic (周囲 8 点の範囲に制限して振動を防ぐ)
+// 軸ごとの clamp 済み座標と重みを先に計算し、タップ添字は和で作る (加算順序は従来と同一)。
 vec3 sampleHi(ivec3 i, vec3 f, ivec3 n) {
     vec4 wx = catmull(f.x), wy = catmull(f.y), wz = catmull(f.z);
+    uint cx[4], cy[4], cz[4];
+    float wxy[16];
+    for (int k = 0; k < 4; k++) {
+        cx[k] = uint(clamp(i.x + k - 1, 0, n.x - 1));
+        cy[k] = uint(n.x) * uint(clamp(i.y + k - 1, 0, n.y - 1));
+        cz[k] = uint(n.x * n.y) * uint(clamp(i.z + k - 1, 0, n.z - 1));
+    }
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) wxy[x + 4 * y] = wx[x] * wy[y];
     vec3 acc = vec3(0.0), lo = vec3(1e30), hi = vec3(-1e30);
     for (int z = 0; z < 4; z++)
         for (int y = 0; y < 4; y++)
             for (int x = 0; x < 4; x++) {
-                uint id = hiId(i + ivec3(x, y, z) - 1, n);
+                uint id = cx[x] + cy[y] + cz[z];
                 vec3 v = vec3(readFloat(pc.densA, id), readFloat(pc.tempA, id), readFloat(pc.flameA, id));
-                acc += v * (wx[x] * wy[y] * wz[z]);
+                acc += v * (wxy[x + 4 * y] * wz[z]);
                 if (x >= 1 && x <= 2 && y >= 1 && y <= 2 && z >= 1 && z <= 2) { lo = min(lo, v); hi = max(hi, v); }
             }
     return clamp(acc, lo, hi);
@@ -85,7 +116,8 @@ void main() {
         // 粗いセルごとの印: そのセル・隣・移流の出発点のどこかに物があれば 1。空の所の高解像度セルは何もしない
         if (any(greaterThanEqual(c, n))) return;
         vec3 gd = vec3(c) - velCoarse(c) * (dt / h);
-        bool a = coarseAt(pc.densC, gd) > 1e-4 || coarseAt(pc.tempC, gd) > 1.0;
+        Tri tg = coarseTri(gd);
+        bool a = sampleCoarse(pc.densC, tg) > 1e-4 || sampleCoarse(pc.tempC, tg) > 1.0;
         for (int k = 0; k < 7 && !a; k++) {
             ivec3 o = ivec3(0);
             if (k > 0) o[(k - 1) >> 1] = ((k - 1) & 1) != 0 ? 2 : -2;
@@ -104,8 +136,11 @@ void main() {
             return;
         }
         vec3 sum = vec3(0.0);
+        // c < n なので 2c+1 < 2n で clamp は不要。子セルの添字は基底 + オフセット。
+        uint base = CELL(c * 2, uvec3(nh)), sx = 1u, sy = uint(nh.x), sz = uint(nh.x * nh.y);
+        uint off[8] = uint[8](0u, sx, sy, sx + sy, sz, sx + sz, sy + sz, sx + sy + sz);
         for (int k = 0; k < 8; k++) {
-            uint id = hiId(c * 2 + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), nh);
+            uint id = base + off[k];
             sum += vec3(readFloat(pc.densB, id), readFloat(pc.tempB, id), readFloat(pc.flameB, id));
         }
         sum *= 0.125;
@@ -124,8 +159,9 @@ void main() {
 
     if (UPRES_MODE == 2) {
         vec3 v = vec3(readFloat(pc.densB, id), readFloat(pc.tempB, id), readFloat(pc.flameB, id));
-        vec3 C = vec3(coarseAt(pc.densC, g), coarseAt(pc.tempC, g), coarseAt(pc.flameC, g));
-        vec3 L = vec3(coarseAt(pc.lowD, g), coarseAt(pc.lowT, g), coarseAt(pc.lowF, g));
+        Tri tg = coarseTri(g);
+        vec3 C = vec3(sampleCoarse(pc.densC, tg), sampleCoarse(pc.tempC, tg), sampleCoarse(pc.flameC, tg));
+        vec3 L = vec3(sampleCoarse(pc.lowD, tg), sampleCoarse(pc.lowT, tg), sampleCoarse(pc.lowF, tg));
         vec3 eps = vec3(1e-4, 0.5, 1e-4);
         float base = 1.0 - exp(-pc.p0.w * dt);
         for (int j = 0; j < 3; j++) {

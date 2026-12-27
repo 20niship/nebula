@@ -85,6 +85,13 @@ struct MGPC {
   glm::vec4 params;
 };
 
+// pyro_mg_fused.comp 用。粗いレベル群 (最大 4 レベル、総セル数 <= 3072) を 1 dispatch で処理する
+struct MGFusedPC {
+  uint32_t mgP, mgRhs, mgSolid, openMask, nLevels, mgSmooth, mgCoarse, pad;
+  glm::uvec4 res[4]; // xyz: 解像度, w: mgP/mgRhs/mgSolid 内のオフセット
+  glm::vec4 openK;
+};
+
 uint32_t grp(uint32_t n, uint32_t local) { return (n + local - 1u) / local; }
 
 glm::uvec3 grp3(glm::uvec3 r) { return {grp(r.x, 8), grp(r.y, 8), grp(r.z, 4)}; }
@@ -125,8 +132,16 @@ void PyroEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* p
 #else
   (void)label;
 #endif
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipelineLayout, 0, 1, &attrBuf_.descriptorSet, 0, nullptr);
+  // 全 pipeline が同じ bindless descriptor layout なので、step() 内では
+  // descriptor set の bind は最初の 1 回、pipeline の bind は切り替わるときだけでよい
+  if(lastPipeline_ != &k) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
+    lastPipeline_ = &k;
+  }
+  if(!descBound_) {
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipelineLayout, 0, 1, &attrBuf_.descriptorSet, 0, nullptr);
+    descBound_ = true;
+  }
   vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize, pcData);
   vkCmdDispatch(cmd, groups.x, groups.y, groups.z);
   computeBarrier(cmd);
@@ -141,6 +156,11 @@ void PyroEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* p
 
 void PyroEngine::dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const PyroSimPC& pc, const char* label) {
   dispatch(cmd, k, &pc, sizeof(pc), {nGroups(), 1u, 1u}, label);
+}
+
+void PyroEngine::dispatchGrid3D(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, const char* label) {
+  const glm::uvec3 r = gridRes();
+  dispatch(cmd, k, pc, pcSize, {(r.x + 31u) / 32u, (r.y + 1u) / 2u, (r.z + 3u) / 4u}, label);
 }
 
 // ── 初期化 ────────────────────────────────────────────────────────────────
@@ -233,7 +253,7 @@ void PyroEngine::cleanup() {
 #endif
   cleanupEngineBase();
   // 次の init() のために戻す
-  colliderSDFIdx_ = rotSdfIdx_ = 0;
+  colliderSDFIdx_ = rotSdfIdx_ = solidMaskIdx_ = 0;
   hasCollider_ = moving_ = solidDirty_ = false;
   extraForceDefines_.clear();
   time_ = upresDt_ = 0.0f;
@@ -247,6 +267,7 @@ void PyroEngine::setColliderSDF(const std::vector<float>& linearSDF) {
   if(linearSDF.size() != totalCells())
     throw std::runtime_error("PyroEngine::setColliderSDF: linearSDF size (" + std::to_string(linearSDF.size()) + ") must equal totalCells() (" + std::to_string(totalCells()) + ")");
   if(colliderSDFIdx_ == 0) colliderSDFIdx_ = attrBuf_.addAttribute("colliderSDF", sizeof(float), totalCells());
+  if(solidMaskIdx_ == 0) { const glm::uvec3 r = gridRes(); solidMaskIdx_ = attrBuf_.addAttribute("solidMask", sizeof(uint32_t), 2u * ((r.x + 1u) / 2u) * r.y * r.z); }
   attrBuf_.upload("colliderSDF", linearSDF.data(), linearSDF.size() * sizeof(float), cmdPool_, queue_);
   hasCollider_ = true;
   solidDirty_  = true;
@@ -258,6 +279,7 @@ void PyroEngine::setMovingCollider(const std::vector<float>& localSDF, glm::uvec
   if(localSDF.size() != size_t(res.x) * res.y * res.z) throw std::runtime_error("PyroEngine::setMovingCollider: localSDF size must equal res.x*res.y*res.z");
   if(res.x == 0 || res.y == 0 || res.z == 0 || res.x > 1023 || res.y > 1023 || res.z > 1023) throw std::runtime_error("PyroEngine::setMovingCollider: local SDF resolution per axis must be 1..1023");
   if(colliderSDFIdx_ == 0) colliderSDFIdx_ = attrBuf_.addAttribute("colliderSDF", sizeof(float), totalCells());
+  if(solidMaskIdx_ == 0) { const glm::uvec3 r = gridRes(); solidMaskIdx_ = attrBuf_.addAttribute("solidMask", sizeof(uint32_t), 2u * ((r.x + 1u) / 2u) * r.y * r.z); }
   rotSdfIdx_ = attrBuf_.addAttribute("rotSDF", sizeof(float), uint32_t(localSDF.size()));
   attrBuf_.upload("rotSDF", localSDF.data(), localSDF.size() * sizeof(float), cmdPool_, queue_);
   rotResPacked_    = res.x | (res.y << 10u) | (res.z << 20u);
@@ -359,7 +381,15 @@ void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
     return;
   }
   auto openK = [](size_t l) { return float(2u << l) / float((1u << l) + 1u); };
-  auto mg    = [&](int mode, size_t lf, size_t lc, uint32_t color) {
+  // mode ごとの pipeline を先に解決する (dispatch ごとの文字列キー構築と map 検索を避ける)
+  ComputePipeline* mgPipe[6] = {};
+  for(int mode = 1; mode <= 5; mode++) {
+    ShaderDefines d = solidDefines();
+    d.push_back({"MG_MODE", std::to_string(mode)});
+    mgPipe[mode] = &pipeline("pyro_mg.comp", d);
+  }
+  static const char* kMgLabels[6] = {"mg_solid", "mg_restrict_fine", "mg_smooth", "mg_restrict", "mg_prolong", "mg_prolong_fine"};
+  auto mg                         = [&](int mode, size_t lf, size_t lc, uint32_t color) {
     MGPC m{};
     m.presIdx = pressureIdx_, m.divIdx = divergenceIdx_, m.sdfIdx = colliderSDFIdx_;
     m.mgP = mgPIdx_, m.mgRhs = mgRhsIdx_, m.mgSolid = mgSolidIdx_;
@@ -369,25 +399,64 @@ void PyroEngine::solvePressure(VkCommandBuffer cmd, const PyroSimPC& pc) {
     m.params = glm::vec4(openK(lf), cellSize * cellSize, openK(lc), 0.0f);
     glm::uvec3 r = mode == 1 || mode == 3 ? mgLevels_[lc].res : mgLevels_[lf].res;
     if(mode == 2) r.x = (r.x + 1u) / 2u;
-    ShaderDefines d = solidDefines();
-    d.push_back({"MG_MODE", std::to_string(mode)});
-    dispatch(cmd, pipeline("pyro_mg.comp", d), &m, sizeof(m), grp3(r), "multigrid");
+    dispatch(cmd, *mgPipe[mode], &m, sizeof(m), grp3(r), kMgLabels[mode]);
   };
   auto coarseSmooth = [&](size_t l, int sweeps) {
     for(int s = 0; s < sweeps; s++)
       for(uint32_t color = 0; color < 2; color++) mg(2, l, l, color);
   };
+  // 粗いレベル群はセル数が少なく dispatch の固定費が支配的なので、総セル数が
+  // shared memory に収まる範囲 (最大 4 レベル) を 1 workgroup の融合 kernel で処理する。
+  // 演算は pyro_mg.comp の mode 2/3/4 と同一で結果は変わらない。収まらなければ従来経路。
+  size_t fusedFrom = nl; // 融合する最上位レベル (nl = 融合なし)
+  {
+    uint64_t cells = 0;
+    for(size_t l = nl - 1; l >= 1 && nl - l <= 4; l--) {
+      cells += uint64_t(mgLevels_[l].res.x) * mgLevels_[l].res.y * mgLevels_[l].res.z;
+      if(cells > 1984) break; // pyro_mg_fused.comp の MAX_CELLS
+      fusedFrom = l;
+    }
+  }
+  ComputePipeline* fusedPipe = nullptr;
+  if(fusedFrom < nl) {
+    ShaderDefines d;
+    if(hasCollider_) d.push_back({"COLLIDER", "1"});
+    fusedPipe = &pipeline("pyro_mg_fused.comp", d);
+  }
+  auto fused = [&] {
+    MGFusedPC f{};
+    f.mgP = mgPIdx_, f.mgRhs = mgRhsIdx_, f.mgSolid = mgSolidIdx_, f.openMask = config.openBoundaryMask;
+    f.nLevels  = uint32_t(nl - fusedFrom);
+    f.mgSmooth = uint32_t(config.mgSmooth), f.mgCoarse = uint32_t(config.mgCoarse);
+    for(size_t i = 0; i < f.nLevels; i++) {
+      f.res[i]   = glm::uvec4(mgLevels_[fusedFrom + i].res, mgLevels_[fusedFrom + i].offset);
+      f.openK[int(i)] = openK(fusedFrom + i);
+    }
+    dispatch(cmd, *fusedPipe, &f, sizeof(f), {1u, 1u, 1u}, "mg_fused");
+  };
   for(int cycle = 0; cycle < config.mgCycles; cycle++) {
     fineSmooth(config.mgSmooth);
     mg(1, 0, 1, 0);
-    for(size_t l = 1; l + 1 < nl; l++) {
-      coarseSmooth(l, config.mgSmooth);
-      mg(3, l, l + 1, 0);
-    }
-    coarseSmooth(nl - 1, config.mgCoarse);
-    for(size_t l = nl - 2; l >= 1; l--) {
-      mg(4, l, l + 1, 0);
-      coarseSmooth(l, config.mgSmooth);
+    if(fusedFrom < nl) {
+      for(size_t l = 1; l < fusedFrom; l++) {
+        coarseSmooth(l, config.mgSmooth);
+        mg(3, l, l + 1, 0);
+      }
+      fused();
+      for(size_t l = fusedFrom - 1; l >= 1; l--) {
+        mg(4, l, l + 1, 0);
+        coarseSmooth(l, config.mgSmooth);
+      }
+    } else {
+      for(size_t l = 1; l + 1 < nl; l++) {
+        coarseSmooth(l, config.mgSmooth);
+        mg(3, l, l + 1, 0);
+      }
+      coarseSmooth(nl - 1, config.mgCoarse);
+      for(size_t l = nl - 2; l >= 1; l--) {
+        mg(4, l, l + 1, 0);
+        coarseSmooth(l, config.mgSmooth);
+      }
     }
     mg(5, 0, 1, 0);
     fineSmooth(config.mgSmooth);
@@ -426,8 +495,9 @@ void PyroEngine::upres(VkCommandBuffer cmd, float dt) {
   const glm::uvec3 r = gridRes();
   UpresPC p{velIdx_[cur_], densityIdx_[cur_], temperatureIdx_[cur_], flameIdx_, hiDens_[0], hiTemp_[0], hiFlame_[0], hiDens_[1], hiTemp_[1], hiFlame_[1], lowD_, lowT_, lowF_, noiseIdx_, 0u, upresMask_,
             glm::uvec4(r, 0u), glm::vec4(dt, cellSize, config.upresTurb, config.upresRate), glm::vec4(config.upresShell, config.radEscape ? config.radOpacity : 0.0f, config.radLength, time_)};
+  static const char* kUpresLabels[4] = {"upres_advect", "upres_low", "upres_correct", "upres_mask"};
   for(int mode : {3, 0, 1, 2}) // 3: 物がある粗いセルの印
-    dispatch(cmd, pipeline("pyro_upres.comp", {{"UPRES_MODE", std::to_string(mode)}}), &p, sizeof(p), grp3(mode == 1 || mode == 3 ? r : r * 2u), "upres");
+    dispatch(cmd, pipeline("pyro_upres.comp", {{"UPRES_MODE", std::to_string(mode)}}), &p, sizeof(p), grp3(mode == 1 || mode == 3 ? r : r * 2u), kUpresLabels[mode]);
 }
 
 // ── GPUパス単位プロファイリング ──────────────────────────────────────────
@@ -445,26 +515,32 @@ void PyroEngine::enableGpuProfiling(VkPhysicalDevice physicalDevice) {
   profEnabled_ = true;
 }
 
-void PyroEngine::printGpuProfile() {
-  if(!profEnabled_ || profLabels_.empty()) return;
+std::vector<PyroEngine::GpuPassTime> PyroEngine::gpuProfilePasses() {
+  std::vector<GpuPassTime> out;
+  if(!profEnabled_ || profLabels_.empty()) return out;
   uint32_t n = uint32_t(profLabels_.size()) * 2;
   std::vector<uint64_t> ts(n);
   vkGetQueryPoolResults(device_, profPool_, 0, n, ts.size() * sizeof(uint64_t), ts.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-
-  std::map<std::string, double> sumMs;
-  std::map<std::string, int> counts;
-  double total = 0.0;
+  std::map<std::string, size_t> index;
   for(size_t i = 0; i < profLabels_.size(); i++) {
     double ms = double(ts[i * 2 + 1] - ts[i * 2]) * profTsPeriodNs_ / 1e6;
-    sumMs[profLabels_[i]] += ms;
-    counts[profLabels_[i]] += 1;
-    total += ms;
+    auto [it, added] = index.try_emplace(profLabels_[i], out.size());
+    if(added) out.push_back({profLabels_[i], 0.0, 0});
+    out[it->second].ms += ms;
+    out[it->second].count += 1;
   }
-  std::vector<std::pair<std::string, double>> sorted(sumMs.begin(), sumMs.end());
-  std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+  std::sort(out.begin(), out.end(), [](const GpuPassTime& a, const GpuPassTime& b) { return a.ms > b.ms; });
+  return out;
+}
+
+void PyroEngine::printGpuProfile() {
+  const auto passes = gpuProfilePasses();
+  if(passes.empty()) return;
+  double total = 0.0;
+  for(const auto& p : passes) total += p.ms;
   std::fprintf(stderr, "=== [PyroEngine GPU profile] total=%.4f ms ===\n", total);
-  for(const auto& [label, ms] : sorted) {
-    std::fprintf(stderr, "  %-26s %9.4f ms  (%5.1f%%, x%d)\n", label.c_str(), ms, ms / total * 100.0, counts[label]);
+  for(const auto& p : passes) {
+    std::fprintf(stderr, "  %-26s %9.4f ms  (%5.1f%%, x%d)\n", p.label.c_str(), p.ms, p.ms / total * 100.0, p.count);
   }
 }
 
@@ -514,6 +590,7 @@ PyroSimPC PyroEngine::buildPC(float dt) const {
   pc.rotSdfIdx    = rotSdfIdx_;
   pc.rotResPacked = rotResPacked_;
   pc.rotCell      = rotCell_;
+  pc.solidMaskIdx = solidMaskIdx_;
   return pc;
 }
 
@@ -539,6 +616,8 @@ void PyroEngine::step(VkCommandBuffer cmd, float dt) {
   if(c.scalars != l.scalars || c.vorticity != l.vorticity || c.expansion != l.expansion || c.macCormack != l.macCormack || c.multigrid != l.multigrid || c.upres != l.upres)
     throw std::runtime_error("PyroEngine: scalars / vorticity / expansion / macCormack / multigrid / upres cannot change after init()");
   updateForceDefines();
+  lastPipeline_ = nullptr;
+  descBound_    = false;
 
 #ifdef NEBULA_GPU_PROFILING
   if(profEnabled_) {
@@ -574,6 +653,7 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
   if(moving_) dispatchGrid(cmd, pipeline("pyro_rotate_sdf.comp", solid), pc, "rotate_sdf");
   if(hasCollider_ && (moving_ || solidDirty_)) {
     coarsenSolid(cmd);
+    dispatchGrid3D(cmd, pipeline("pyro_solid_mask.comp"), &pc, sizeof(pc), "solid_mask");
     solidDirty_ = false;
   }
 
@@ -599,12 +679,12 @@ void PyroEngine::subStep(VkCommandBuffer cmd, float dt) {
   if(hasCollider_) dispatchGrid(cmd, pipeline("pyro_obstacle_bc.comp", solid), pc, "obstacle_bc");
 
   // ⑤ 移流 (A→B)。MacCormack は補正結果を作業用 C に書いて B と入れ替える
-  dispatchGrid(cmd, pipeline("pyro_advect.comp", with(solid, "SCALARS", locked_.scalars)), pc, "advect");
+  dispatchGrid3D(cmd, pipeline("pyro_advect.comp", with(solid, "SCALARS", locked_.scalars)), &pc, sizeof(pc), "advect");
   const int next = 1 - cur_;
   if(locked_.macCormack) {
     AdvectPC p{pc.velIdxA, pc.velIdxB, velC_, pc.densityIdxA, pc.densityIdxB, densityC_, pc.temperatureIdxA, pc.temperatureIdxB, temperatureC_,
                pc.fuelIdxA, pc.fuelIdxB, fuelC_, pc.cells, dt, cellSize, pc.colliderSDFIdx, glm::uvec4(pc.gridRes, 0u)};
-    dispatch(cmd, pipeline("pyro_maccormack.comp", with(solid, "SCALARS", locked_.scalars)), &p, sizeof(p), {nGroups(), 1u, 1u}, "maccormack");
+    dispatchGrid3D(cmd, pipeline("pyro_maccormack.comp", with(solid, "SCALARS", locked_.scalars)), &p, sizeof(p), "maccormack");
     std::swap(velIdx_[next], velC_), std::swap(velName_[next], velCName_);
     std::swap(densityIdx_[next], densityC_), std::swap(densityName_[next], densityCName_);
     std::swap(temperatureIdx_[next], temperatureC_), std::swap(temperatureName_[next], temperatureCName_);

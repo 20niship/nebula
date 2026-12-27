@@ -40,7 +40,11 @@
 // atomic 半ワード更新にフォールバックする (奇数 Q では確保量が増える)。
 //
 // domain decomposition は単一 GPU 上のタイル分割 + halo exchange カーネル
-// (AB streaming のみ、sparse と併用不可)。multi-GPU 実機は未検証。
+// (AA/AB 両対応、sparse と併用不可)。AA は相依存の 2 種 exchange を使う:
+// 偶相後に隣接タイル担当セルの opp スロットを halo へ入れる pre-exchange
+// (Zou-He の前)、奇相後に halo へ書かれた人口を担当セルへ戻す
+// post-exchange (AB と同型)。交換スロット数は 2 ステップで AB 分解と同数
+// (面セルあたり平均 q_face/step。docs/LBM.md 参照)。multi-GPU 実機は未検証。
 //
 // 分割バッファ (Phase 2 項目1): 論理バッファが単一 SSBO 上限
 // (config.maxBufferBytes、0=自動で約 4 GiB) を超える場合だけ
@@ -123,7 +127,7 @@ public:
   void cleanup();
 
   // 設定の妥当性検査。不正な組み合わせ (4次等方性の無い格子での
-  // regularized/LES、多速度格子での Zou-He、AA + domain decomposition 等) は
+  // regularized/LES、多速度格子での Zou-He、sparse + decomposition 等) は
   // 理由付きで std::runtime_error を投げる。init() が内部で呼ぶ。
   static void validateConfig(const lbm::Config& cfg);
 
@@ -259,7 +263,8 @@ private:
     ComputePipeline zouHe;
     ComputePipeline macro;
     ComputePipeline init;
-    ComputePipeline halo;
+    ComputePipeline halo;    // post-exchange (AB 毎ステップ / AA 奇相後)
+    ComputePipeline haloPre; // AA 偶相後の pre-exchange (LBM_HALO_AA_PRE)
     ComputePipeline periodicHaloPre;  // 周期端 fast path 用 (AA 奇相の前)
     ComputePipeline periodicHaloPost; // 周期端 fast path 用 (step の後)
     ComputePipeline reduce;
@@ -339,7 +344,7 @@ private:
   void dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc,
                       uint32_t groups);
   void computeBarrier(VkCommandBuffer cmd);
-  void recordHaloExchange(VkCommandBuffer cmd);
+  void recordHaloExchange(VkCommandBuffer cmd, bool aaPre);
   // 周期境界の端セルを fast path で処理するための halo コピー
   // (単一タイルのみ。decomposition 時は halo exchange が担う)
   bool periodicFastAxis(int axis) const;

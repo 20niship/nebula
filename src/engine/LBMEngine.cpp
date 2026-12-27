@@ -311,7 +311,10 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
   if(cfg.brickSize < 0 || cfg.brickSize == 1) fail("brickSize must be 0 (disabled) or >= 2");
   const bool decomposed = cfg.tiles[0] > 1 || cfg.tiles[1] > 1 || cfg.tiles[2] > 1;
   if(cfg.brickSize > 0 && decomposed)
-    fail("sparse brick skipping cannot be combined with domain decomposition");
+    fail("sparse brick skipping cannot be combined with domain decomposition "
+         "(the brick list is built in global coordinates and a brick may span "
+         "tile boundaries, so per-tile dispatch would double-count or miss "
+         "cells; per-tile brick lists are not implemented)");
   const int dims[3] = {cfg.nx, cfg.ny, cfg.nz};
   for(int axis = 0; axis < 3; ++axis) {
     if(cfg.tiles[axis] < 1) fail("tiles must be >= 1 on every axis");
@@ -320,9 +323,6 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
       fail("tile size must be >= lattice max speed on decomposed axes "
            "(halo exchange covers one neighbour tile)");
   }
-  if(decomposed && cfg.streaming == lbm::Streaming::AA)
-    fail("domain decomposition requires AB streaming (AA slot ownership is "
-         "phase-dependent across tile boundaries)");
   if(cfg.maxBufferBytes != 0 && cfg.maxBufferBytes < kMinMaxBufferBytes)
     fail("maxBufferBytes must be 0 (automatic, ~4 GiB threshold) or >= " +
          std::to_string(kMinMaxBufferBytes) + " bytes (got " +
@@ -381,7 +381,7 @@ void LBMEngine::validateConfig(const lbm::Config& cfgIn) {
         fail("tile internal cell count too large for uint32 plane-offset "
              "indexing without split buffers; set config.maxBufferBytes "
              "small enough to force split buffers (or use domain "
-             "decomposition with AB streaming)");
+             "domain decomposition)");
   }
   if(minBuffers > MAX_BINDLESS_BUFFERS) fail(bindlessBudgetMessage(minBuffers));
 }
@@ -464,7 +464,16 @@ void LBMEngine::createPipelines() {
   if(hasZouHe_) load(set.zouHe, "lbm_zouhe.comp", base);
   load(set.macro, "lbm_macroscopic.comp", base);
   load(set.init, "lbm_init.comp", base);
-  if(decomposed_) load(set.halo, "lbm_halo.comp", base);
+  if(decomposed_) {
+    load(set.halo, "lbm_halo.comp", base);
+    if(config.streaming == lbm::Streaming::AA) {
+      // AA 偶相後の pre-exchange (隣接タイル担当セルの opp スロットを
+      // halo へ)。奇相後の post-exchange は通常版 (AB と同型) を使う。
+      ShaderDefines preDefines = base;
+      preDefines.push_back({"LBM_HALO_AA_PRE", "1"});
+      load(set.haloPre, "lbm_halo.comp", preDefines);
+    }
+  }
   if(!decomposed_) {
     ShaderDefines preDefines = base;
     preDefines.push_back({"LBM_PERIODIC_HALO_PRE", "1"});
@@ -745,6 +754,7 @@ void LBMEngine::cleanup() {
     kv.second.macro.cleanup();
     kv.second.init.cleanup();
     kv.second.halo.cleanup();
+    kv.second.haloPre.cleanup();
     kv.second.periodicHaloPre.cleanup();
     kv.second.periodicHaloPost.cleanup();
     kv.second.reduce.cleanup();
@@ -1172,7 +1182,7 @@ void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC
   dispatchGroups(cmd, k, pc, (count + wg - 1u) / wg);
 }
 
-void LBMEngine::recordHaloExchange(VkCommandBuffer cmd) {
+void LBMEngine::recordHaloExchange(VkCommandBuffer cmd, bool aaPre) {
   const lbm::LatticeInfo& info = lbm::latticeInfo(config.lattice);
   const int h                  = info.maxSpeed;
   const int tileDims[3]        = {config.tiles[0], config.tiles[1], config.tiles[2]};
@@ -1248,7 +1258,8 @@ void LBMEngine::recordHaloExchange(VkCommandBuffer cmd) {
               pc.srcOriginX = src.origin[0];
               pc.srcOriginY = src.origin[1];
               pc.srcOriginZ = src.origin[2];
-              dispatch(cmd, pipelines().halo, pc, slabCells);
+              dispatch(cmd, aaPre ? pipelines().haloPre : pipelines().halo, pc,
+                       slabCells);
             }
       }
 }
@@ -1521,7 +1532,7 @@ void LBMEngine::checkColliderBufferFit() const {
       throw std::runtime_error(
           "LBMEngine: tile internal cell count too large for Collider "
           "wall-velocity indexing (limit (2^32-1)/3); use domain "
-          "decomposition with AB streaming to shrink tiles");
+          "domain decomposition to shrink tiles");
     if(!split_ && (tile.internalCells * 12 > splitThreshold_ ||
                    tile.flagsBytes > splitThreshold_))
       throw std::runtime_error(
@@ -1812,6 +1823,19 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     if(!aa || parity == 1u) recordPeriodicHalo(cmd, parity, false);
     if(!aa) cur_ = 1 - cur_;
     ++step_;
+    // halo exchange は Zou-He の前に行う。Zou-He は境界セルの既知人口を
+    // 読むため、タイル境界を跨いで halo へ書かれた既知人口 (接線方向の
+    // タイル境界を跨ぐ斜め方向など) が担当セルへ戻っている必要がある。
+    // 未知人口の送り側はドメイン外 ghost で隣接タイルが無いため、
+    // exchange が Zou-He の補正対象スロットを上書きすることはない。
+    // AA 偶相後は pre-exchange (次の奇相読みと Zou-He の halo 参照用。
+    // 送り側が流体のスロットだけを転送するので、固体・壁・Zou-He ghost
+    // への反射スロットは上書きしない)、AB 毎ステップ / AA 奇相後は
+    // post-exchange (halo へ書かれた人口を担当セルへ戻す)。
+    if(decomposed_) {
+      recordHaloExchange(cmd, aa && parity == 0u);
+      computeBarrier(cmd);
+    }
     if(hasZouHe_) {
       const uint32_t phase = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
       for(const Tile& tile : tiles_) {
@@ -1820,10 +1844,6 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
                                static_cast<uint32_t>(tile.size[2]);
         dispatch(cmd, pipelines().zouHe, buildPC(tile, count, phase), count);
       }
-      computeBarrier(cmd);
-    }
-    if(decomposed_) {
-      recordHaloExchange(cmd);
       computeBarrier(cmd);
     }
     if(config.computeSolidForce) {

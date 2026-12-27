@@ -2,12 +2,20 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 #include "lbm_common.glsl"
 
-// domain decomposition の halo exchange (AB push 型)。
+// domain decomposition の halo exchange。
+// 通常版 (AB 毎ステップ / AA 奇相後、post-exchange):
 // ステップでタイル境界を跨いだ人口は、送り側タイルの halo セルに書かれている。
 // ここでは受け側タイルの境界担当セルについて、送り側が隣接タイルにある
 // 方向スロットだけを halo から担当セルへ転送する (内部方向のスロットは
 // 受け側タイル内で既に書かれているため触らない。送り側セルが固体の方向は
 // 受け側で反射人口が書かれているため転送しない)。
+// LBM_HALO_AA_PRE 版 (AA 偶相後、pre-exchange):
+// 次の奇相は境界担当セル x について近傍 x-e_i の opp(i) スロットを読む。
+// 隣接タイルの担当セル y=x-e_i にある opp(i) スロットを、受け側タイルの
+// halo セル y へ転送する。送り側 y が流体でない場合 (固体・壁・ghost) は
+// 偶相の反射人口が halo へ直接書かれているため転送しない。Zou-He の
+// 未知人口 (ghost 側スロット) も同様に上書きしないよう、ホストは
+// Zou-He の前にこの exchange を記録する。
 //   pc.distIdxA = 受け側タイルの現在バッファ、pc.distIdxB = 送り側タイルの現在バッファ
 //   pc.flagsIdx = 受け側 flags、pc.auxIdx = 送り側 flags
 //   pc.nx/ny/nz = スラブ寸法、pc.faceParam[0].xyz = スラブの担当領域内オフセット
@@ -78,7 +86,12 @@ void main() {
         ivec3 srcLocal = srcGlobal - ivec3(pc.srcOriginX, pc.srcOriginY, pc.srcOriginZ);
         uint srcFlagIdx = internalIndexWithDims(srcLocal, srcDims);
         if ((lbmFlagFrom(pc.auxIdx, srcFlagIdx) & LBM_FLAG_TYPE_MASK) != LBM_FLUID) continue;
+#ifdef LBM_HALO_AA_PRE
+        float v = lbmReadDistCells(pc.distIdxB, LBM_OPP[i], srcFlagIdx, srcCells);
+        lbmWriteDist(pc.distIdxA, LBM_OPP[i], lbmInternalIndex(cell - LBM_E[i]), v);
+#else
         float v = lbmReadDistCells(pc.distIdxB, i, srcHaloIdx, srcCells);
         lbmWriteDist(pc.distIdxA, i, dstIdx, v);
+#endif
     }
 }

@@ -265,7 +265,7 @@ XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPU�
   collide-stream、`AttributeBuffer` の bindless SSBO に SoA 配置。
 - **境界・機能**: 周期、halfway bounce-back 固体マスク (形状/SDF から生成)、
   移動壁、Zou-He 速度入口/密度出口、Guo 体積力、sparse brick スキップ、
-  halo exchange カーネル付き単一 GPU domain decomposition (AB のみ)、
+  halo exchange カーネル付き単一 GPU domain decomposition (AA/AB)、
   GPU reduction による運動量交換固体力集計。
 - **メモリ**: 巨視量 (密度・速度) を常駐させず出力時に再計算する。FP16 人口
   格納 (偏差形 `f_i - w_i`、演算 FP32。`VK_KHR_16bit_storage` が使えれば

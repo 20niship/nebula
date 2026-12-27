@@ -135,7 +135,8 @@ struct Config {
   int brickSize = 0;
   // domain decomposition: 各軸のタイル数 (1,1,1 で無効)。
   // 単一 GPU 上でタイルごとに別バッファを持ち、halo exchange カーネルで
-  // 境界層を交換する。AB streaming のみ、sparse とは併用不可。
+  // 境界層を交換する。AA/AB 両対応、sparse とは併用不可 (brick リストが
+  // 全体座標で構築されタイル境界を跨ぐ brick の所有が定まらないため)。
   std::array<int, 3> tiles{1, 1, 1};
   // 運動量交換による固体への力 (drag/lift) を GPU で集計する
   bool computeSolidForce = false;

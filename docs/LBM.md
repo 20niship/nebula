@@ -61,7 +61,7 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
   処理する近似になる (halfway 壁位置の標準結果はそのままでは成り立たない)。
   Zou-He は内側 2 層以上に未知人口が及ぶため弾く (理由付きエラー)。
 - 使えない組み合わせ (4次等方性の無い格子での regularized / LES、多速度・
-  拡散格子での Zou-He、AA + domain decomposition、sparse + decomposition)
+  拡散格子での Zou-He、sparse + decomposition)
   は `LBMEngine::validateConfig` が理由付きで弾く。黙って間違った結果は出さない。
 
 ## 数値仕様
@@ -79,9 +79,29 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
 - sparse brick skip: 流体を含まない brick の dispatch を省略する
   (brick リスト dispatch。非活性マスク対応)。
 - domain decomposition: 単一 GPU 上でタイルごとに別バッファを持ち、
-  halo exchange カーネルで境界を跨いだ人口を転送する (AB push 型: 送り側 halo から受け側境界担当セルへ、方向スロット単位)。AB streaming のみ、
-  sparse と併用不可。単一ドメインと一致することをテストで確認する。
-  multi-GPU 実機は未検証。
+  halo exchange カーネルで境界を跨いだ人口を転送する (方向スロット単位)。
+  AA/AB 両対応、sparse と併用不可 (brick リストは全体座標で構築され、
+  タイル境界を跨ぐ brick の所有・dispatch が定まらないため。タイルごとの
+  brick リスト化は未実装)。AB は毎ステップ、送り側 halo から受け側境界
+  担当セルへ転送する (post-exchange)。AA は相依存の 2 種を使う: 偶相後の
+  pre-exchange (隣接タイル担当セルの opp スロットを受け側 halo へ入れる。
+  次の奇相読みと Zou-He の halo 参照のため、送り側が流体のスロットだけを
+  転送して反射・Zou-He スロットを上書きしない) と奇相後の post-exchange
+  (AB と同型)。exchange は Zou-He の前に実行する (Zou-He が読む既知人口が
+  接線方向のタイル境界を跨いで halo にある場合に間に合わせるため。未知
+  人口の送り側は ghost で隣接タイルが無く、上書きは起きない)。step カーネル自体は変更しない。
+  交換量 (理論): 面法線方向に交差する方向数を q_face (D3Q19 で 5、D2Q9 で
+  3、D3Q27 で 9) とすると、AB は面セルあたり q_face スロット/step、AA は
+  pre + post の 2 ステップで 2*q_face、平均 q_face/step で同数。タイル
+  一辺 L セル (立方体) の内部面 1 枚あたりの通信量は
+  q_face * L^2 * (格納バイト数) /step、計算量は L^3 セル/step なので
+  通信/計算比は q_face * 格納バイト数 / L [byte/cell/step]。例 (理論、
+  D3Q19 FP16 2 byte): L=256 で面 1 枚 5*256^2*2 = 0.625 MiB/step、
+  全 6 面で 3.75 MiB/step、セルあたり 0.234 byte/step。halo 込み確保量は
+  ((L+2h)/L)^3 倍 (h=1、L=256 で約 1.024 倍)。単一ドメインと一致する
+  ことをテストで確認する (周期・壁・固体・Zou-He・Collider・Emitter・
+  多速度格子・FP32/FP16 native/packed・分割バッファ・wall_lean、
+  偶数/奇数ステップ)。multi-GPU 実機は未検証。
 - 固体力: 運動量交換による drag/lift をセルごとにスクラッチへ書き、
   GPU reduction (`lbm_reduce.comp`) で partial まで集計する
   (最終合計のみホスト。固体マスクへの反射のみで、壁面力は含まない)。
@@ -382,7 +402,7 @@ uv run tools/lbm_view.py cavity2d.vti --scalar vorticity
 - `vulkan_tests --test-case="LBM*"` (lavapipe 可): 全格子の平衡モーメント・
   質量保存・Taylor-Green スモーク、Poiseuille/Couette 解析解、Taylor-Green
   減衰 2D/3D、cavity vs Ghia et al. 1982、AA vs AB、sparse vs dense、
-  domain decomposition vs 単一、FP16 (native/packed) vs FP32、Zou-He +
+  domain decomposition vs 単一 (AA/AB)、FP16 (native/packed) vs FP32、Zou-He +
   固体力、高 Re 安定性 (LES 有無)、不正組み合わせの棄却、bytes/cell、
   移動する球 Collider (AA/AB・FP16/FP32・sparse・decomposition)、
   回転する箱 Collider、Collider プリミティブ全種 + メッシュ SDF、

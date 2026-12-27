@@ -144,10 +144,11 @@ TEST_CASE("LBM invalid combinations are rejected with reasons") {
     CHECK_THROWS(LBMEngine::validateConfig(cfg));
   }
   cfg = baseConfig(lbm::Lattice::D2Q9, 64, 64, 1);
-  cfg.tiles = {2, 2, 1}; // AA + decomposition
+  cfg.tiles = {2, 2, 1}; // AA + decomposition (Phase 2 項目2で対応)
+  CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
+  cfg.brickSize = 8; // sparse + decomposition (AA でも理由付きエラー)
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   cfg.streaming = lbm::Streaming::AB;
-  cfg.brickSize = 8; // sparse + decomposition
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
   cfg.brickSize = 0;
   CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
@@ -402,6 +403,219 @@ TEST_CASE("LBM AA vs AB, sparse vs dense, decomposition vs single") {
   cfg.tiles = {2, 2, 1};
   auto decomposed = runPops(cfg, mask, 201);
   CHECK(maxDiff(ab.first, decomposed.first) < 1e-6);
+}
+
+
+TEST_CASE("LBM AA domain decomposition matches single domain") {
+  // Phase 2 項目2: AA 分解 (偶相後 pre-exchange + 奇相後 post-exchange) が
+  // 単一ドメインと一致すること。偶数ステップ (AA 偶相状態) と奇数ステップ
+  // (奇相状態、readPopulations / macro が halo スロットを読む) の両方で
+  // 人口を比較する。FP16 の一致閾値は 1e-4 以上とする (実 GPU の丸め差を
+  // lavapipe だけで決めない。実際は halo コピーが格納値そのままなので
+  // ほぼビット一致するはずだが、閾値は緩い側に固定する)。
+  Harness h;
+  h.initCtx();
+  auto maxDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Result {
+    std::vector<float> popsEven, popsOdd, rho, vel;
+    std::array<double, 3> force{0, 0, 0};
+  };
+  // 偶数 stepsEven まで進めて人口を読み、1 step 追加して再度読む
+  auto runCase = [&](const lbm::Config& cfg, const std::vector<uint8_t>& mask,
+                     bool fp16Native, int stepsEven,
+                     const std::vector<std::string>& benchDefines = {}) {
+    LBMEngine engine;
+    engine.config       = cfg;
+    engine.benchDefines = benchDefines;
+    if(!mask.empty()) engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.03, 0.01, 0.0});
+    h.initEngine(engine, fp16Native);
+    Result r;
+    h.run(engine, stepsEven);
+    engine.readPopulations(r.popsEven);
+    h.run(engine, 1);
+    engine.readPopulations(r.popsOdd);
+    engine.computeMacroscopicAndReadback(r.rho, r.vel);
+    if(cfg.computeSolidForce) r.force = engine.solidForce();
+    engine.cleanup();
+    return r;
+  };
+  auto checkMatch = [&](const Result& single, const Result& decomp, double tol) {
+    CAPTURE(maxDiff(single.popsEven, decomp.popsEven));
+    CAPTURE(maxDiff(single.popsOdd, decomp.popsOdd));
+    CHECK(maxDiff(single.popsEven, decomp.popsEven) < tol);
+    CHECK(maxDiff(single.popsOdd, decomp.popsOdd) < tol);
+    CHECK(maxDiff(single.rho, decomp.rho) < tol);
+    CHECK(maxDiff(single.vel, decomp.vel) < tol);
+  };
+
+  // 周期 x + 壁 y (移動壁) + タイル境界を跨ぐ固体 + 固体速度 + 体積力
+  {
+    const int nx = 64, ny = 48;
+    std::vector<uint8_t> mask(static_cast<size_t>(nx) * ny, 0);
+    for(int y = 0; y < ny; ++y)
+      for(int x = 0; x < nx; ++x) {
+        const int dx = x - 32, dy = y - 24; // タイル境界 (32, 24) を跨ぐ円
+        if(dx * dx + dy * dy < 81) mask[static_cast<size_t>(x) + nx * y] = 1;
+      }
+    struct Combo { lbm::Storage storage; bool native; double tol; };
+    for(const Combo combo : {Combo{lbm::Storage::FP32, true, 1e-6},
+                             Combo{lbm::Storage::FP16, true, 1e-4},
+                             Combo{lbm::Storage::FP16, false, 1e-4}}) {
+      if(combo.storage == lbm::Storage::FP16 && combo.native &&
+         !h.ctx.supportsFp16Native)
+        continue;
+      CAPTURE(static_cast<int>(combo.storage));
+      CAPTURE(combo.native);
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+      cfg.collision     = lbm::Collision::TRT;
+      cfg.storage       = combo.storage;
+      cfg.periodic      = {true, false, true};
+      cfg.faces[3].velocity = {0.04, 0.0, 0.0}; // 上壁移動
+      cfg.solidVelocity = {0.0, 0.01, 0.0};
+      cfg.bodyForce     = {1e-5, 0.0, 0.0};
+      auto single = runCase(cfg, mask, combo.native, 120);
+      cfg.tiles   = {2, 2, 1};
+      auto decomp = runCase(cfg, mask, combo.native, 120);
+      CAPTURE("wall-periodic-solid");
+      checkMatch(single, decomp, combo.tol);
+      // 分割バッファ併用 (halo exchange のチャンク参照を含む)
+      if(combo.storage == lbm::Storage::FP32) {
+        cfg.maxBufferBytes = 16 * 1024;
+        auto splitDecomp   = runCase(cfg, mask, combo.native, 120);
+        CAPTURE("split-decomp");
+        checkMatch(decomp, splitDecomp, 1e-6);
+      }
+    }
+    // wall_lean variant (既定 off) でも AA 分解が一致すること
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+    cfg.periodic     = {true, false, true};
+    const std::vector<std::string> lean{"LBM_BENCH_WALL_LEAN"};
+    auto single = runCase(cfg, mask, true, 60, lean);
+    cfg.tiles   = {2, 2, 1};
+    auto decomp = runCase(cfg, mask, true, 60, lean);
+    CAPTURE("wall-lean");
+    checkMatch(single, decomp, 1e-6);
+  }
+
+  // 全周期 3D + タイル境界を跨ぐ球固体 + 固体力
+  {
+    const int n = 24;
+    std::vector<uint8_t> mask(static_cast<size_t>(n) * n * n, 0);
+    for(int z = 0; z < n; ++z)
+      for(int y = 0; y < n; ++y)
+        for(int x = 0; x < n; ++x) {
+          const int dx = x - 12, dy = y - 12, dz = z - 12;
+          if(dx * dx + dy * dy + dz * dz < 36)
+            mask[x + n * (y + n * z)] = 1;
+        }
+    lbm::Config cfg     = baseConfig(lbm::Lattice::D3Q19, n, n, n);
+    cfg.computeSolidForce = true;
+    auto single = runCase(cfg, mask, true, 60);
+    cfg.tiles   = {2, 2, 2};
+    auto decomp = runCase(cfg, mask, true, 60);
+    CAPTURE("3d-periodic-force");
+    checkMatch(single, decomp, 1e-6);
+    CHECK(std::abs(single.force[0]) > 0.0); // 固体力が実際に働いている
+    for(int a = 0; a < 3; ++a)
+      CHECK(std::abs(single.force[a] - decomp.force[a]) < 1e-5);
+  }
+
+  // 多速度格子 (D2Q13、halo 厚さ 2) + 全周期 + 固体
+  {
+    const int nx = 48, ny = 36;
+    std::vector<uint8_t> mask(static_cast<size_t>(nx) * ny, 0);
+    for(int y = 0; y < ny; ++y)
+      for(int x = 0; x < nx; ++x) {
+        const int dx = x - 16, dy = y - 18;
+        if(dx * dx + dy * dy < 49) mask[static_cast<size_t>(x) + nx * y] = 1;
+      }
+    lbm::Config cfg = baseConfig(lbm::Lattice::D2Q13, nx, ny, 1);
+    auto single     = runCase(cfg, mask, true, 80);
+    cfg.tiles       = {3, 2, 1}; // タイル幅 16 x 18
+    auto decomp     = runCase(cfg, mask, true, 80);
+    CAPTURE("d2q13");
+    checkMatch(single, decomp, 1e-6);
+  }
+
+  // Zou-He 速度入口 / 密度出口 + 壁 + 固体 (薄いタイルでも入口セルの
+  // 内側近傍が隣接タイルにある場合を含む)
+  {
+    const int nx = 48, ny = 24;
+    std::vector<uint8_t> mask(static_cast<size_t>(nx) * ny, 0);
+    for(int y = 0; y < ny; ++y)
+      for(int x = 0; x < nx; ++x) {
+        const int dx = x - 24, dy = y - 12;
+        if(dx * dx + dy * dy < 16) mask[static_cast<size_t>(x) + nx * y] = 1;
+      }
+    // AB も含める: exchange を Zou-He の前に行わないと、接線方向の
+    // タイル境界を跨いだ既知人口が Zou-He 読みに間に合わない
+    for(const auto streaming : {lbm::Streaming::AA, lbm::Streaming::AB})
+    for(const auto storage : {lbm::Storage::FP32, lbm::Storage::FP16}) {
+      CAPTURE(static_cast<int>(streaming));
+      CAPTURE(static_cast<int>(storage));
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, nx, ny, 1);
+      cfg.streaming   = streaming;
+      cfg.storage     = storage;
+      cfg.periodic    = {false, false, true};
+      cfg.faces[0].type     = lbm::FaceBC::ZouHeVelocity;
+      cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+      cfg.faces[1].type     = lbm::FaceBC::ZouHeDensity;
+      cfg.faces[1].density  = 1.0;
+      const bool native = false; // FP16 は packed 経路で検証する
+      auto single       = runCase(cfg, mask, native, 100);
+      // AA はタイル幅 6 x 12。AB は分布バッファ 2 本/タイルで
+      // 16 タイルだと bindless 予算 (48) を超えるため 8 タイルにする
+      cfg.tiles = (streaming == lbm::Streaming::AA)
+                      ? std::array<int, 3>{8, 2, 1}
+                      : std::array<int, 3>{4, 2, 1};
+      auto decomp       = runCase(cfg, mask, native, 100);
+      CAPTURE("zouhe");
+      checkMatch(single, decomp, storage == lbm::Storage::FP32 ? 1e-6 : 1e-4);
+    }
+  }
+
+  // 移動 Collider (タイル境界を跨ぐ球) + Emitter (境界中心) の併用。
+  // 人口は Collider 固体セルの不定スロットを含むため巨視量で比較する。
+  {
+    auto runColliderEmitter = [&](std::array<int, 3> tiles) {
+      lbm::Config cfg = baseConfig(lbm::Lattice::D2Q9, 48, 32, 1);
+      cfg.periodic    = {true, false, true};
+      cfg.tiles       = tiles;
+      LBMEngine engine;
+      engine.config = cfg; // cellSize = dt = 1 (格子単位そのまま)
+      engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+      auto emitter            = std::make_shared<SphereEmitter>();
+      emitter->center         = {24.0f, 16.0f, 0.5f}; // タイル境界 x=24 中心
+      emitter->radius         = 6.0f;
+      emitter->inflowVelocity = {0.05f, 0.0f, 0.0f};
+      emitter->velRate        = 0.5f;
+      emitter->step_count     = 0;
+      engine.addEmitter(emitter);
+      h.initEngine(engine);
+      for(int chunk = 0; chunk < 6; ++chunk) {
+        ColliderSet cols;
+        cols.addSphere({24.0f + 0.2f * chunk, 16.0f, 0.5f}, 5.0f, 0.3f, 0.0f,
+                       {0.02f, 0.0f, 0.0f});
+        engine.setColliders(cols);
+        h.run(engine, 10);
+      }
+      h.run(engine, 1); // 奇数ステップ (奇相) で比較
+      Result r;
+      engine.computeMacroscopicAndReadback(r.rho, r.vel);
+      engine.cleanup();
+      return r;
+    };
+    auto single = runColliderEmitter({1, 1, 1});
+    auto decomp = runColliderEmitter({2, 2, 1});
+    CHECK(maxDiff(single.rho, decomp.rho) < 1e-6);
+    CHECK(maxDiff(single.vel, decomp.vel) < 1e-6);
+  }
 }
 
 TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {

@@ -15,7 +15,7 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 | push constants | `src/core/LBMSimPC.h` | 252 bytes (共通範囲 `sizeof(SimPC)`=252) |
 | GPU エンジン | `src/engine/LBMEngine.{h,cpp}` | `EngineBase` 直系。設定は Pyro 流に `config` へ直接書く |
 | VTK/CSV 出力 | `src/engine/LBMOutput.{h,cpp}` | `.vti` (appended binary) + 統計 CSV |
-| シェーダー | `shaders/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 |
+| シェーダー | `shaders/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 |
 | examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
 | テスト | `tests/test_lbm.cpp` (`vulkan_tests` 内、doctest) | 解析解・文献値・自己一致 |
 | ベンチ/検証 | `benchmarks/lbm_bench.cpp` / `lbm_validate.cpp` | Vulkan MLUPS CSV / 検証レポート Markdown |
@@ -116,6 +116,19 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
   ことをテストで確認する (周期・壁・固体・Zou-He・Collider・Emitter・
   多速度格子・FP32/FP16 native/packed・分割バッファ・wall_lean、
   偶数/奇数ステップ)。multi-GPU 実機は未検証。
+- STL GPU ボクセル化 (Phase 3 項目2): `loadSTL()` (ASCII / binary 両対応)
+  で読んだ三角形群を `bakeMeshSDFOnGPU(tris, res, marginCells)` で
+  `LocalMeshSDF` に GPU ベイクできる (`lbm_voxelize.comp`、グリッド点
+  ごとに全三角形への最近傍距離 + 内外符号。グリッド規約・符号判定は
+  CPU 版 `bakeLocalMeshSDF` と同一、法線 0 の三角形は幾何法線で代用)。
+  `uploadColliderMeshSDF()` へ渡せば移動・回転は既存のメッシュ SDF
+  Collider が担う。静的障害物は `setSolidMaskFromTriangles(tris,
+  translation, rotation)` で LBM 格子セル中心を直接ボクセル化して
+  固体マスクにできる。どちらも init() 後に呼ぶ。一時バッファは
+  三角形 48 B/個 + 出力 4 B/グリッド点で、bindless スロットは
+  消費せず、ホスト側の読み戻しは固定 chunk ストリーミング。
+  計算量は理論上 O(グリッド点数 × 三角形数) のブルートフォース
+  (空間分割なし)。大きなメッシュ × 高解像度ではベイク時間が伸びる。
 - 固体力: 運動量交換による drag/lift をセルごとにスクラッチへ書き、
   GPU reduction (`lbm_reduce.comp`) で partial まで集計する
   (最終合計のみホスト。固体マスクへの反射のみで、壁面力は含まない)。

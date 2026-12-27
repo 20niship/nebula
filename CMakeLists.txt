@@ -134,6 +134,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/lbm_reduce.comp
     ${SHADER_SRC_DIR}/lbm_collider.comp
     ${SHADER_SRC_DIR}/lbm_emit.comp
+    ${SHADER_SRC_DIR}/lbm_voxelize.comp
 )
 
 set(SHADER_SPV)

@@ -2160,3 +2160,140 @@ TEST_CASE("LBM split buffer limits and budget errors") {
     engine.cleanup();
   }
 }
+
+namespace {
+// 軸平行立方体 [lo,hi]^3 の 12 三角形 (外向き法線)
+std::vector<MeshTriangle> cubeTriangles(glm::vec3 lo, glm::vec3 hi) {
+  const glm::vec3 c[8] = {
+      {lo.x, lo.y, lo.z}, {hi.x, lo.y, lo.z}, {hi.x, hi.y, lo.z},
+      {lo.x, hi.y, lo.z}, {lo.x, lo.y, hi.z}, {hi.x, lo.y, hi.z},
+      {hi.x, hi.y, hi.z}, {lo.x, hi.y, hi.z}};
+  const int faces[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4},
+                           {2, 3, 7, 6}, {0, 4, 7, 3}, {1, 2, 6, 5}};
+  std::vector<MeshTriangle> tris;
+  for(const auto& f : faces) {
+    for(int k = 0; k < 2; ++k) {
+      MeshTriangle tri;
+      tri.v[0] = c[f[0]];
+      tri.v[1] = c[f[1 + k]];
+      tri.v[2] = c[f[2 + k]];
+      tri.n = glm::normalize(glm::cross(tri.v[1] - tri.v[0], tri.v[2] - tri.v[0]));
+      tris.push_back(tri);
+    }
+  }
+  return tris;
+}
+// 球 (中心・半径) の lat/long 三角形分割 (外向き法線)
+std::vector<MeshTriangle> sphereTriangles(glm::vec3 center, float radius,
+                                          int nLat, int nLon) {
+  auto point = [&](int i, int j) {
+    const float theta = static_cast<float>(PI) * i / nLat;
+    const float phi = 2.0f * static_cast<float>(PI) * (j % nLon) / nLon;
+    return center + radius * glm::vec3(std::sin(theta) * std::cos(phi),
+                                       std::sin(theta) * std::sin(phi),
+                                       std::cos(theta));
+  };
+  std::vector<MeshTriangle> tris;
+  for(int i = 0; i < nLat; ++i)
+    for(int j = 0; j < nLon; ++j) {
+      const glm::vec3 a = point(i, j), b = point(i, j + 1);
+      const glm::vec3 c = point(i + 1, j + 1), d = point(i + 1, j);
+      for(const auto& vs : {std::array<glm::vec3, 3>{a, d, c},
+                            std::array<glm::vec3, 3>{a, c, b}}) {
+        MeshTriangle tri;
+        tri.v[0] = vs[0]; tri.v[1] = vs[1]; tri.v[2] = vs[2];
+        const glm::vec3 cr = glm::cross(tri.v[1] - tri.v[0], tri.v[2] - tri.v[0]);
+        tri.n = glm::length(cr) > 0.0f ? glm::normalize(cr) : glm::vec3(0.0f);
+        tris.push_back(tri);
+      }
+    }
+  return tris;
+}
+} // namespace
+
+TEST_CASE("LBM STL GPU voxelization matches CPU bake, mask and collider") {
+  Harness h;
+  LBMEngine e;
+  e.config = baseConfig(lbm::Lattice::D3Q19, 48, 48, 48);
+  h.initEngine(e);
+
+  // ASCII STL の読み込み (立方体)
+  const auto cube = cubeTriangles({16, 16, 16}, {32, 32, 32});
+  {
+    std::ofstream f("/tmp/lbm_cube_ascii.stl");
+    f << "solid cube\n";
+    for(const auto& tri : cube) {
+      f << " facet normal " << tri.n.x << ' ' << tri.n.y << ' ' << tri.n.z
+        << "\n  outer loop\n";
+      for(int i = 0; i < 3; ++i)
+        f << "   vertex " << tri.v[i].x << ' ' << tri.v[i].y << ' '
+          << tri.v[i].z << "\n";
+      f << "  endloop\n endfacet\n";
+    }
+    f << "endsolid cube\n";
+  }
+  const auto loaded = loadSTL("/tmp/lbm_cube_ascii.stl");
+  REQUIRE(loaded.size() == 12);
+
+  // GPU ベイクと CPU ベイク (bakeLocalMeshSDF) の一致
+  const auto sphere = sphereTriangles({0, 0, 0}, 10.0f, 16, 24);
+  const LocalMeshSDF gpuGrid = e.bakeMeshSDFOnGPU(sphere, 32, 2.0f);
+  const LocalMeshSDF cpuGrid = bakeLocalMeshSDF(sphere, 32, 2.0f);
+  REQUIRE(gpuGrid.data.size() == cpuGrid.data.size());
+  CHECK(std::abs(gpuGrid.cellSize - cpuGrid.cellSize) < 1e-6f);
+  CHECK(glm::length(gpuGrid.localMin - cpuGrid.localMin) < 1e-5f);
+  double maxDiff = 0.0;
+  size_t signMismatch = 0;
+  for(size_t i = 0; i < gpuGrid.data.size(); ++i) {
+    maxDiff = std::max(maxDiff, static_cast<double>(
+                                    std::abs(gpuGrid.data[i] - cpuGrid.data[i])));
+    if((gpuGrid.data[i] < 0.0f) != (cpuGrid.data[i] < 0.0f) &&
+       std::abs(cpuGrid.data[i]) > 1e-4f)
+      ++signMismatch;
+  }
+  CHECK(maxDiff < 1e-4);
+  CHECK(signMismatch == 0);
+
+  // 体積: SDF 符号カウント × セル体積が解析体積に近い
+  const auto sphereGrid = e.bakeMeshSDFOnGPU(sphere, 48, 2.0f);
+  size_t inside = 0;
+  for(float v : sphereGrid.data) inside += v < 0.0f ? 1 : 0;
+  const double volume = inside * std::pow(sphereGrid.cellSize, 3);
+  const double analytic = 4.0 / 3.0 * PI * 1000.0;
+  CHECK(std::abs(volume - analytic) / analytic < 0.05);
+
+  // 固体マスク: 立方体 STL と解析マスクが完全一致する
+  e.setSolidMaskFromTriangles(loaded);
+  std::vector<float> popsStl;
+  e.readPopulations(popsStl);
+  std::vector<uint8_t> analyticMask(48 * 48 * 48, 0);
+  for(int z = 16; z < 32; ++z)
+    for(int y = 16; y < 32; ++y)
+      for(int x = 16; x < 32; ++x)
+        analyticMask[x + 48 * (y + 48 * z)] = 1;
+  e.setSolidMask(analyticMask);
+  std::vector<float> popsAnalytic;
+  e.readPopulations(popsAnalytic);
+  REQUIRE(popsStl.size() == popsAnalytic.size());
+  CHECK(popsStl == popsAnalytic);
+
+  // Collider 接続: GPU ベイクした球を移動・回転させて流す
+  const uint32_t sdfIdx = e.uploadColliderMeshSDF(gpuGrid);
+  ColliderSet colliders;
+  colliders.addMeshSDF(sdfIdx, gpuGrid, {24, 24, 24},
+                       glm::angleAxis(0.5f, glm::normalize(glm::vec3(1, 2, 3))),
+                       {0.01f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.001f});
+  e.config.bodyForce = {1e-5, 0.0, 0.0};
+  e.setColliders(colliders);
+  e.initializeUniform(1.0, {0.05, 0.0, 0.0});
+  h.run(e, 50);
+  const auto stats = e.computeStats();
+  CHECK(std::isfinite(stats.maxSpeed));
+  CHECK(stats.maxSpeed < 0.3);
+
+  // 不正入力は理由付きエラー
+  CHECK_THROWS_AS(e.bakeMeshSDFOnGPU({}, 32, 2.0f), std::runtime_error);
+  CHECK_THROWS_AS(e.bakeMeshSDFOnGPU(sphere, 4, 2.0f), std::runtime_error);
+  CHECK_THROWS_AS(e.setSolidMaskFromTriangles({}), std::runtime_error);
+  e.cleanup();
+}

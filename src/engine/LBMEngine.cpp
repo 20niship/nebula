@@ -1010,6 +1010,242 @@ void LBMEngine::setInactiveMask(const std::vector<uint8_t>& mask) {
   if(initialized_) uploadFlagsAndInitial();
 }
 
+void LBMEngine::voxelizeTriangles(
+    const std::vector<MeshTriangle>& tris, const std::array<int, 3>& dims,
+    glm::vec3 gridOrigin, float gridCellSize,
+    const std::function<void(size_t, const float*, size_t)>& fn) {
+  if(!initialized_)
+    throw std::runtime_error("LBMEngine: voxelizeTriangles requires init() first");
+  if(tris.empty())
+    throw std::runtime_error("LBMEngine: voxelizeTriangles: no triangles");
+  if(tris.size() > std::numeric_limits<uint32_t>::max())
+    throw std::runtime_error("LBMEngine: voxelizeTriangles: too many triangles");
+  if(dims[0] < 1 || dims[1] < 1 || dims[2] < 1 || !std::isfinite(gridCellSize) ||
+     gridCellSize <= 0.0f)
+    throw std::runtime_error(
+        "LBMEngine: voxelizeTriangles: dims and cellSize must be positive");
+  for(const auto& tri : tris) {
+    const glm::vec3 vs[4] = {tri.n, tri.v[0], tri.v[1], tri.v[2]};
+    for(const auto& v : vs)
+      if(!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
+        throw std::runtime_error(
+            "LBMEngine: voxelizeTriangles: triangle values must be finite");
+  }
+  static_assert(sizeof(MeshTriangle) == 48,
+                "MeshTriangle must be 12 packed floats for lbm_voxelize.comp");
+  const size_t totalPoints = static_cast<size_t>(dims[0]) * dims[1] * dims[2];
+
+  // 一時バッファ (三角形・出力) と専用 descriptor set / pipeline。
+  // bindless スロットは消費しない。
+  struct TempBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = VK_NULL_HANDLE;
+  };
+  auto makeBuffer = [&](size_t bytes, VkBufferUsageFlags usage) {
+    TempBuffer tb;
+    VkBufferCreateInfo bci{};
+    bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size        = bytes;
+    bci.usage       = usage;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+    if(vmaCreateBuffer(allocator_, &bci, &aci, &tb.buffer, &tb.alloc, nullptr) !=
+       VK_SUCCESS)
+      throw std::runtime_error("LBMEngine: voxelize buffer allocation failed");
+    return tb;
+  };
+  TempBuffer triBuf = makeBuffer(
+      tris.size() * sizeof(MeshTriangle),
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  TempBuffer outBuf = makeBuffer(
+      totalPoints * sizeof(float),
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  struct Cleanup {
+    VkDevice device;
+    VmaAllocator allocator;
+    TempBuffer* triBuf;
+    TempBuffer* outBuf;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkShaderModule module = VK_NULL_HANDLE;
+    ~Cleanup() {
+      if(pipeline) vkDestroyPipeline(device, pipeline, nullptr);
+      if(pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+      if(module) vkDestroyShaderModule(device, module, nullptr);
+      if(pool) vkDestroyDescriptorPool(device, pool, nullptr);
+      if(layout) vkDestroyDescriptorSetLayout(device, layout, nullptr);
+      vmaDestroyBuffer(allocator, triBuf->buffer, triBuf->alloc);
+      vmaDestroyBuffer(allocator, outBuf->buffer, outBuf->alloc);
+    }
+  } cleanup{device_, allocator_, &triBuf, &outBuf};
+
+  uploadBufferRange(triBuf.buffer, 0, tris.data(),
+                    tris.size() * sizeof(MeshTriangle));
+
+  VkDescriptorSetLayoutBinding bindings[2]{};
+  for(int i = 0; i < 2; ++i) {
+    bindings[i].binding         = static_cast<uint32_t>(i);
+    bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[i].descriptorCount = 1;
+    bindings[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+  }
+  VkDescriptorSetLayoutCreateInfo layoutInfo{};
+  layoutInfo.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+  layoutInfo.bindingCount = 2;
+  layoutInfo.pBindings    = bindings;
+  if(vkCreateDescriptorSetLayout(device_, &layoutInfo, nullptr,
+                                 &cleanup.layout) != VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: voxelize descriptor layout failed");
+  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+  VkDescriptorPoolCreateInfo poolInfo{};
+  poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+  poolInfo.maxSets       = 1;
+  poolInfo.poolSizeCount = 1;
+  poolInfo.pPoolSizes    = &poolSize;
+  if(vkCreateDescriptorPool(device_, &poolInfo, nullptr, &cleanup.pool) !=
+     VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: voxelize descriptor pool failed");
+  VkDescriptorSetAllocateInfo allocInfo{};
+  allocInfo.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+  allocInfo.descriptorPool     = cleanup.pool;
+  allocInfo.descriptorSetCount = 1;
+  allocInfo.pSetLayouts        = &cleanup.layout;
+  VkDescriptorSet descriptorSet;
+  if(vkAllocateDescriptorSets(device_, &allocInfo, &descriptorSet) != VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: voxelize descriptor set failed");
+  VkDescriptorBufferInfo bufferInfos[2] = {
+      {triBuf.buffer, 0, VK_WHOLE_SIZE}, {outBuf.buffer, 0, VK_WHOLE_SIZE}};
+  VkWriteDescriptorSet writes[2]{};
+  for(int i = 0; i < 2; ++i) {
+    writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet          = descriptorSet;
+    writes[i].dstBinding      = static_cast<uint32_t>(i);
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[i].pBufferInfo     = &bufferInfos[i];
+  }
+  vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+
+  struct VoxelizePC {
+    uint32_t triCount, resX, resY, resZ;
+    float originX, originY, originZ, cellSize;
+  };
+  VkPushConstantRange pcRange{};
+  pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+  pcRange.size       = sizeof(VoxelizePC);
+  VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+  pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+  pipelineLayoutInfo.setLayoutCount         = 1;
+  pipelineLayoutInfo.pSetLayouts            = &cleanup.layout;
+  pipelineLayoutInfo.pushConstantRangeCount = 1;
+  pipelineLayoutInfo.pPushConstantRanges    = &pcRange;
+  if(vkCreatePipelineLayout(device_, &pipelineLayoutInfo, nullptr,
+                            &cleanup.pipelineLayout) != VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: voxelize pipeline layout failed");
+  const std::vector<uint32_t> spirv =
+      ComputePipeline::compileShader("lbm_voxelize.comp", {});
+  VkShaderModuleCreateInfo moduleInfo{};
+  moduleInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+  moduleInfo.codeSize = spirv.size() * sizeof(uint32_t);
+  moduleInfo.pCode    = spirv.data();
+  if(vkCreateShaderModule(device_, &moduleInfo, nullptr, &cleanup.module) !=
+     VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: voxelize shader module failed");
+  VkComputePipelineCreateInfo pipelineInfo{};
+  pipelineInfo.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+  pipelineInfo.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  pipelineInfo.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+  pipelineInfo.stage.module = cleanup.module;
+  pipelineInfo.stage.pName  = "main";
+  pipelineInfo.layout       = cleanup.pipelineLayout;
+  if(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
+                              &cleanup.pipeline) != VK_SUCCESS)
+    throw std::runtime_error("LBMEngine: voxelize pipeline failed");
+
+  const VoxelizePC pc{static_cast<uint32_t>(tris.size()),
+                      static_cast<uint32_t>(dims[0]),
+                      static_cast<uint32_t>(dims[1]),
+                      static_cast<uint32_t>(dims[2]),
+                      gridOrigin.x, gridOrigin.y, gridOrigin.z, gridCellSize};
+  const uint32_t groups =
+      static_cast<uint32_t>((totalPoints + 255) / 256);
+  const uint32_t groupsX = std::min(groups, 65535u);
+  const uint32_t groupsY = (groups + groupsX - 1) / groupsX;
+  runSync([&](VkCommandBuffer cmd) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cleanup.pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                            cleanup.pipelineLayout, 0, 1, &descriptorSet, 0,
+                            nullptr);
+    vkCmdPushConstants(cmd, cleanup.pipelineLayout,
+                       VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(cmd, groupsX, groupsY, 1);
+  });
+
+  const size_t blockPoints =
+      std::max<size_t>(1, transferChunkBytes() / sizeof(float));
+  std::vector<float> buf(blockPoints);
+  for(size_t idx = 0; idx < totalPoints;) {
+    const size_t n = std::min(blockPoints, totalPoints - idx);
+    downloadBufferRange(outBuf.buffer, idx * sizeof(float), buf.data(),
+                        n * sizeof(float));
+    fn(idx, buf.data(), n);
+    idx += n;
+  }
+}
+
+LocalMeshSDF LBMEngine::bakeMeshSDFOnGPU(const std::vector<MeshTriangle>& tris,
+                                         uint32_t res, float marginCells) {
+  if(tris.empty())
+    throw std::runtime_error("LBMEngine::bakeMeshSDFOnGPU: no triangles");
+  if(res < 4 || !std::isfinite(marginCells) || marginCells < 0.0f ||
+     static_cast<float>(res) <= 2.0f * marginCells)
+    throw std::runtime_error(
+        "LBMEngine::bakeMeshSDFOnGPU: res must be >= 4 and > 2*marginCells");
+  glm::vec3 meshMin(1e30f), meshMax(-1e30f);
+  for(const auto& tri : tris)
+    for(int i = 0; i < 3; ++i) {
+      meshMin = glm::min(meshMin, tri.v[i]);
+      meshMax = glm::max(meshMax, tri.v[i]);
+    }
+  const glm::vec3 extent = meshMax - meshMin;
+  const float maxExtent = std::max({extent.x, extent.y, extent.z, 1e-6f});
+  LocalMeshSDF grid;
+  grid.res      = res;
+  grid.cellSize = maxExtent / std::max(1.0f, static_cast<float>(res) - 2.0f * marginCells);
+  const glm::vec3 center = (meshMin + meshMax) * 0.5f;
+  grid.localMin = center - 0.5f * static_cast<float>(res) * grid.cellSize;
+  grid.data.assign(static_cast<size_t>(res) * res * res, 0.0f);
+  voxelizeTriangles(
+      tris, {static_cast<int>(res), static_cast<int>(res), static_cast<int>(res)},
+      grid.localMin, grid.cellSize,
+      [&](size_t idx, const float* data, size_t n) {
+        std::copy(data, data + n, grid.data.begin() + static_cast<ptrdiff_t>(idx));
+      });
+  // シェーダは data[i] を localMin + i*cellSize の値として読む。値は
+  // セル中心で焼いたので半セルずらす (CPU 版 bakeLocalMeshSDF と同一)。
+  grid.localMin += 0.5f * grid.cellSize;
+  return grid;
+}
+
+void LBMEngine::setSolidMaskFromTriangles(const std::vector<MeshTriangle>& tris,
+                                          glm::vec3 translation,
+                                          glm::quat rotation) {
+  validateUnits();
+  const std::vector<MeshTriangle> posed =
+      transformTriangles(tris, translation, rotation);
+  ensureMaskBits();
+  voxelizeTriangles(
+      posed, {config.nx, config.ny, config.nz}, origin, cellSize,
+      [&](size_t idx, const float* data, size_t n) {
+        for(size_t k = 0; k < n; ++k)
+          setMaskBit(maskBits_, idx + k, 0, data[k] < 0.0f);
+      });
+  uploadFlagsAndInitial();
+}
+
 void LBMEngine::initializeUniform(double rho, std::array<double, 3> u) {
   if(!isFiniteVal(rho) || rho <= 0.0 || !isFiniteVal3(u))
     throw std::runtime_error("LBMEngine::initializeUniform: rho must be > 0 and u finite");

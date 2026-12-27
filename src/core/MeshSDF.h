@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -40,6 +41,51 @@ inline std::vector<MeshTriangle> loadBinarySTL(const std::string& path) {
     tris[i].v[1] = {buf[6], buf[7], buf[8]};
     tris[i].v[2] = {buf[9], buf[10], buf[11]};
   }
+  return tris;
+}
+
+// ── STL ローダー (ASCII / binary 両対応) ────────────────────────────────────
+// 先頭が "solid" で facet を含む場合は ASCII として読み、それ以外は
+// binary として読む。法線はファイルの値をそのまま保持する (0 の場合は
+// ボクセル化側が幾何法線で代用する)。
+inline std::vector<MeshTriangle> loadSTL(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  if(!f) throw std::runtime_error("STL open failed: " + path);
+  std::string head(512, '\0');
+  f.read(head.data(), static_cast<std::streamsize>(head.size()));
+  const std::streamsize headBytes = f.gcount();
+  head.resize(static_cast<size_t>(headBytes));
+  f.clear();
+  f.seekg(0);
+  const bool ascii = head.rfind("solid", 0) == 0 &&
+                     head.find("facet") != std::string::npos;
+  if(!ascii) return loadBinarySTL(path);
+
+  std::vector<MeshTriangle> tris;
+  std::string line;
+  MeshTriangle tri{};
+  int vertexCount = 0;
+  while(std::getline(f, line)) {
+    std::istringstream iss(line);
+    std::string tag;
+    iss >> tag;
+    if(tag == "facet") {
+      std::string normalTag;
+      iss >> normalTag >> tri.n.x >> tri.n.y >> tri.n.z;
+      vertexCount = 0;
+    } else if(tag == "vertex") {
+      if(vertexCount >= 3)
+        throw std::runtime_error("STL parse failed (too many vertices): " + path);
+      iss >> tri.v[vertexCount].x >> tri.v[vertexCount].y >>
+          tri.v[vertexCount].z;
+      ++vertexCount;
+    } else if(tag == "endfacet") {
+      if(vertexCount != 3)
+        throw std::runtime_error("STL parse failed (facet vertex count): " + path);
+      tris.push_back(tri);
+    }
+  }
+  if(tris.empty()) throw std::runtime_error("STL parse failed (no facets): " + path);
   return tris;
 }
 

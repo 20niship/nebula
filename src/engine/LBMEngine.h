@@ -147,6 +147,21 @@ public:
   void setSolidSDF(const std::vector<float>& sdf);
   // 非活性マスク (非ゼロ=非活性。近傍からは固体として見え、計算を省略する)
   void setInactiveMask(const std::vector<uint8_t>& mask);
+  // ── STL / メッシュの GPU ボクセル化 (Phase 3 項目2、init() 後に呼ぶ) ──────
+  // 三角形群 (loadSTL() で読める) から LocalMeshSDF を GPU compute
+  // (lbm_voxelize.comp、全三角形への最近傍距離 + 内外符号) で焼く。
+  // グリッド規約・符号判定は CPU 版 bakeLocalMeshSDF と同一。
+  // 返り値を uploadColliderMeshSDF() へ渡せば、移動・回転は既存の
+  // メッシュ SDF Collider (setColliders) が担う。
+  LocalMeshSDF bakeMeshSDFOnGPU(const std::vector<MeshTriangle>& tris,
+                                uint32_t res = 48, float marginCells = 2.0f);
+  // 三角形群を姿勢変換して LBM 格子セル中心でボクセル化し、固体マスクに
+  // する (非活性マスクは保持)。flags と初期人口を作り直してステップ数を
+  // 0 に戻す (setSolidMask と同じ)。
+  void setSolidMaskFromTriangles(
+      const std::vector<MeshTriangle>& tris,
+      glm::vec3 translation = glm::vec3(0.0f),
+      glm::quat rotation    = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
 
   // 初期化 (平衡分布への変換は GPU の lbm_init.comp で行う)。init() 前に呼ぶと
   // init 時に反映され、init() 後に呼ぶとその場で再初期化してステップ数を戻す。
@@ -398,6 +413,12 @@ private:
   // macro カーネルを実行し、結果を chunk ごとにコールバックへ渡す
   // (fn(先頭セル添字, vec4 配列 (u.xyz, rho), セル数))
   void runMacroKernel();
+  // 三角形群の符号付き距離をグリッド点 (origin + (i+0.5)*cellSize) で
+  // GPU 評価し、固定 chunk ごとにコールバックへ渡す
+  void voxelizeTriangles(
+      const std::vector<MeshTriangle>& tris, const std::array<int, 3>& dims,
+      glm::vec3 gridOrigin, float gridCellSize,
+      const std::function<void(size_t, const float*, size_t)>& fn);
   void streamMacroChunks(
       const std::function<void(size_t, const float*, size_t)>& fn);
   void runSync(const std::function<void(VkCommandBuffer)>& record);

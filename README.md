@@ -249,7 +249,7 @@ Combines the XPBD cloth solver and the PBF fluid solver into a single buffer set
 ### 7. Lattice Boltzmann method (`LBMEngine`)
 
 A weakly-compressible LBM solver for isothermal single-phase flow. All
-physics runs in Vulkan compute (`src/engine/LBMEngine`, shaders `lbm_*.comp`);
+physics runs in Vulkan compute (`src/engine/lbm/LBMEngine`, shaders `shaders/lbm/*.comp`);
 there is no CPU solver. The host only builds initial conditions / boundary
 masks, controls dispatch, and writes VTK/CSV output. Even the initial
 equilibrium populations are built by a GPU init kernel.

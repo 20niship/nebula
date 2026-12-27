@@ -1,7 +1,7 @@
 # Lattice Boltzmann method (LBM) in nebula
 
 等温単相・弱圧縮性流れ向けの格子ボルツマン法ソルバー。**物理演算は全て
-Vulkan compute** (`shaders/lbm_*.comp`) で行い、CPU solver / OpenMP は持たない。
+Vulkan compute** (`shaders/lbm/*.comp`) で行い、CPU solver / OpenMP は持たない。
 ホスト側に残るのは初期条件・境界マスクの構築とアップロード、dispatch 制御、
 readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も GPU の
 `lbm_init.comp` で行う。可視化レンダラは持たず、PyVista
@@ -11,11 +11,11 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 
 | 部品 | 場所 | 役割 |
 |---|---|---|
-| 格子表・設定 enum | `src/core/LBMLattice.{h,cpp}` | 速度ベクトル・重み・cs^2・制約メタデータ。物理演算は持たない |
-| push constants | `src/core/LBMSimPC.h` | 252 bytes (共通範囲 `sizeof(SimPC)`=252) |
-| GPU エンジン | `src/engine/LBMEngine.{h,cpp}` | `EngineBase` 直系。設定は Pyro 流に `config` へ直接書く |
-| VTK/CSV 出力 | `src/engine/LBMOutput.{h,cpp}` | `.vti` (appended binary) + 統計 CSV |
-| シェーダー | `shaders/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 |
+| 格子表・設定 enum | `src/engine/lbm/LBMLattice.{h,cpp}` | 速度ベクトル・重み・cs^2・制約メタデータ。物理演算は持たない |
+| push constants | `src/engine/lbm/LBMSimPC.h` | 252 bytes (共通範囲 `sizeof(SimPC)`=252) |
+| GPU エンジン | `src/engine/lbm/LBMEngine.{h,cpp}` | `EngineBase` 直系。設定は Pyro 流に `config` へ直接書く |
+| VTK/CSV 出力 | `src/engine/lbm/LBMOutput.{h,cpp}` | `.vti` (appended binary) + 統計 CSV |
+| シェーダー | `shaders/lbm/lbm_step.comp` / `lbm_zouhe.comp` / `lbm_macroscopic.comp` / `lbm_init.comp` / `lbm_halo.comp` / `lbm_reduce.comp` / `lbm_collider.comp` / `lbm_emit.comp` / `lbm_voxelize.comp` / `lbm_common.glsl` / `lbm_lattice.glsl` | fused collide-stream / Zou-He 補正 / 巨視量再計算 / 初期化 / halo exchange / 固体力 reduction / Collider flags 再構築 / Emitter 速度注入 / STL ボクセル化 |
 | examples | `examples/lbm_cavity2d.cpp` / `lbm_cylinder2d.cpp` / `lbm_cavity3d.cpp` / `lbm_moving_body.cpp` | headless (HeadlessCtx + argparse)、`.vti`+`.csv` 出力 |
 | テスト | `tests/test_lbm.cpp` (`vulkan_tests` 内、doctest) | 解析解・文献値・自己一致 |
 | ベンチ/検証 | `benchmarks/lbm_bench.cpp` / `lbm_validate.cpp` | Vulkan MLUPS CSV / 検証レポート Markdown |
@@ -400,14 +400,14 @@ workgroup size は既存作法の 256 を維持。
 ## 使い方
 
 ```cpp
-#include "engine/LBMEngine.h"
+#include "engine/lbm/LBMEngine.h"
 LBMEngine engine;
-engine.config.lattice = lbm::Lattice::D3Q19;
+engine.config.lattice = nebula::LBMLattice::D3Q19;
 engine.config.nx = engine.config.ny = engine.config.nz = 128;
 engine.config.tau = 0.8;
-engine.config.collision = lbm::Collision::TRT;
-engine.config.streaming = lbm::Streaming::AA;
-engine.config.storage = lbm::Storage::FP16;
+engine.config.collision = nebula::LBMCollision::TRT;
+engine.config.streaming = nebula::LBMStreaming::AA;
+engine.config.storage = nebula::LBMStorage::FP16;
 engine.config.periodic = {false, false, false};
 engine.config.faces[5].velocity = {0.08, 0, 0};  // +z 面 (lid) 移動壁
 engine.setSolidSDF(sdf);                          // 任意 (負=固体内部)

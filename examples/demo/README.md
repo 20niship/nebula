@@ -169,7 +169,7 @@ shot の `lagrangian` に書くと有効になる。
 出力は shot ごとに `frame_%04d.pyv` (空でない 8^3 タイルだけを half float で保存)、`particles_%04d.bin`、`shot.json`、`stats.json` (ms/step・GPU バッファ・RAM・出力サイズ)。
 描画時間は `render_stats_<quality>.json` に残る。1 shot の出力は解像度とフレーム数により数百 MB から数 GB になる。
 
-物理は `PyroEngine` (`pyro_basic` などと共通)。機能の on/off は `PyroConfig` (`src/core/PyroConfig.h`)、浮力・乱流・風・旋回・揚力は `Force` (`src/core/Force.h`) で指定する。
+物理は `PyroEngine` (`pyro_basic` などと共通)。機能の on/off は `PyroConfig` (`src/engine/pyro/PyroConfig.h`)、浮力・乱流・風・旋回・揚力は `Force` (`src/core/Force.h`) で指定する。
 
 - 温度は環境温度からの超過 [K]。燃料の一次反応から発熱・煤・体積膨張 (圧力投影の発散源)・炎を同時に作り、T^4 則の放射冷却をかける。
 - 爆風は速度の直接指定に加えて、ソースの `expansion` (発散源 [1/s]) で膨張させる。

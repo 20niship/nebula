@@ -249,7 +249,7 @@ XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPU�
 ### 7. 格子ボルツマン法 (`LBMEngine`)
 
 等温単相流向けの弱圧縮性 LBM ソルバー。**物理演算は全て Vulkan compute**
-(`src/engine/LBMEngine`、シェーダー `lbm_*.comp`) で行い、CPU solver は持たない。
+(`src/engine/lbm/LBMEngine`、シェーダー `shaders/lbm/*.comp`) で行い、CPU solver は持たない。
 ホストは初期条件・境界マスク構築、dispatch 制御、VTK/CSV 出力のみで、
 初期平衡人口の構築も GPU 初期化カーネルで行う。
 

@@ -13,6 +13,10 @@ struct HeadlessCtx {
   VmaAllocator allocator          = VK_NULL_HANDLE;
   VkCommandPool commandPool       = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+  // VK_KHR_16bit_storage (storageBuffer16BitAccess) を有効化できたか。
+  // LBM の FP16 native 格納 (uint16_t SSBO) はこれが前提で、無い場合は
+  // LBMEngine が packHalf2x16 フォールバックへ切り替える。
+  bool supportsFp16Native = false;
 
   void init();
   void cleanup();

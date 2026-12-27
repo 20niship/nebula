@@ -1,0 +1,10 @@
+# tools/lbm_view.py (PyVista 可視化) の依存。検証済み: Python 3.12.3 / 2026-12-26
+# 導入例 (ヘッドレス VM では /tmp が小さい場合があるため TMPDIR を広い場所へ):
+#   python3 -m venv venv-pyvista
+#   TMPDIR=$PWD/.tmp-pip venv-pyvista/bin/pip install -r nebula/tools/requirements-lbm-view.txt
+# 描画は Xvfb + ソフトウェア GL (llvmpipe) でオフスクリーン実行できる:
+#   xvfb-run -a venv-pyvista/bin/python nebula/tools/lbm_view.py in.vti --screenshot out.png
+pyvista==0.49.3
+vtk==9.7.3
+numpy==2.5.5
+pillow==13.0.0

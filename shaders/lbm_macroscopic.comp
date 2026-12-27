@@ -1,0 +1,33 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm_common.glsl"
+
+// 巨視量 (密度・速度) を分布関数から再計算して macro バッファへ書く。
+// 毎ステップは回さず、出力・検証時のみ実行する (rho/u を常駐させないため)。
+// pc.parity は現在の相。書き込み先は全体線形添字。
+layout(local_size_x = 256) in;
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    ivec3 cell = lbmCellCoord(gid);
+    if (!lbmCellInDomain(cell)) return;
+    vec4 outVal = vec4(0.0);
+    if (lbmFlag(lbmInternalIndex(cell)) == LBM_FLUID) {
+        float rho = 0.0;
+        vec3 m = vec3(0.0);
+        for (int i = 0; i < LBM_Q; ++i) {
+            float fi = lbmGetPop(cell, i);
+            rho += fi;
+            m += vec3(LBM_E[i]) * fi;
+        }
+        vec3 force = vec3(pc.forceX, pc.forceY, pc.forceZ);
+        vec3 u = (m + 0.5 * force) / rho;
+        outVal = vec4(u, rho);
+    }
+    uint base = lbmGlobalIndex(lbmGlobalCoord(cell)) * 4u;
+    lbmBufWriteF32(pc.macroIdx, base + 0u, outVal.x);
+    lbmBufWriteF32(pc.macroIdx, base + 1u, outVal.y);
+    lbmBufWriteF32(pc.macroIdx, base + 2u, outVal.z);
+    lbmBufWriteF32(pc.macroIdx, base + 3u, outVal.w);
+}

@@ -31,7 +31,10 @@ find_path(SHADERC_INCLUDE_DIR shaderc/shaderc.hpp
     REQUIRED
 )
 find_library(SHADERC_LIB
-    NAMES shaderc_combined
+    # Ubuntu の libshaderc_combined.a は glslang/SPIRV-Tools を含まず単体で
+    # リンクできないため、共有ライブラリ (libshaderc.so) を優先する。
+    # Vulkan SDK では shaderc_combined (完全な静的ライブラリ) に落ちる。
+    NAMES shaderc shaderc_combined
     HINTS "${VULKAN_SDK}/lib"
     REQUIRED
 )
@@ -121,6 +124,13 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/pyro_post.comp
     ${SHADER_SRC_DIR}/pyro_mg.comp
     ${SHADER_SRC_DIR}/pyro_upres.comp
+    # ── LBM (格子ボルツマン法) シェーダー ──────────────────────────────────
+    ${SHADER_SRC_DIR}/lbm_step.comp
+    ${SHADER_SRC_DIR}/lbm_zouhe.comp
+    ${SHADER_SRC_DIR}/lbm_macroscopic.comp
+    ${SHADER_SRC_DIR}/lbm_init.comp
+    ${SHADER_SRC_DIR}/lbm_halo.comp
+    ${SHADER_SRC_DIR}/lbm_reduce.comp
 )
 
 set(SHADER_SPV)
@@ -135,6 +145,7 @@ foreach(SHADER ${SHADER_SOURCES})
         DEPENDS ${SHADER} ${SHADER_SRC_DIR}/common.glsl
                 ${SHADER_SRC_DIR}/mpm_common.glsl ${SHADER_SRC_DIR}/collider_common.glsl
                 ${SHADER_SRC_DIR}/pyro_common.glsl ${SHADER_SRC_DIR}/pyro_pass_common.glsl ${SHADER_SRC_DIR}/flip_foam_common.glsl
+                ${SHADER_SRC_DIR}/lbm_common.glsl ${SHADER_SRC_DIR}/lbm_lattice.glsl
         COMMENT "Compiling shader ${FNAME}"
     )
     list(APPEND SHADER_SPV ${SPV})
@@ -287,6 +298,13 @@ function(add_pyro_example TARGET SOURCE_FILE)
 endfunction()
 
 add_pyro_example(pyro_basic       examples/pyro_basic.cpp)
+# ── LBM headless examples (物理 + VTK/CSV 出力のみ。可視化は PyVista) ────────
+add_pyro_example(lbm_cavity2d   examples/lbm_cavity2d.cpp)
+add_pyro_example(lbm_cylinder2d examples/lbm_cylinder2d.cpp)
+add_pyro_example(lbm_cavity3d   examples/lbm_cavity3d.cpp)
+# LBM ベンチ / 検証レポート生成 (Vulkan headless 駆動のため pyro 方式)
+add_pyro_example(lbm_bench benchmarks/lbm_bench.cpp)
+add_pyro_example(lbm_validate benchmarks/lbm_validate.cpp)
 add_pyro_example(pyro_cow_blast   examples/pyro_cow_blast.cpp)
 add_pyro_example(pyro_explosion   examples/pyro_explosion.cpp)
 

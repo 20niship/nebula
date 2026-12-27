@@ -157,6 +157,22 @@ Warp 側（`benchmarks/warp/warp_bench.py`）は、同じシーンを `newton.Mo
 <tr><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/bb22bbb4-3361-4610-bfad-76d2e88b60a9" alt="pyro_cow_blast" width="360"></p><p align="center"><b><code>pyro_cow_blast</code></b><br>牛形 STL 障害物に当たる高密度爆風 (headless)</p></td><td></td></tr>
 </table>
 
+### LBM (格子ボルツマン法)
+
+headless サンプル (内蔵レンダラなし): 物理演算のみで、VTK `.vti`
+(密度 / 速度 / 渦度 / 固体マスク) と統計 `.csv` を出力する。
+描画は PyVista で: `uv run tools/lbm_view.py lbm_cavity2d.vti`。
+
+- `lbm_cavity2d` — 2D lid-driven cavity
+- `lbm_cylinder2d` — チャネル内円柱まわり流れ (Zou-He 入口/出口、
+  運動量交換 drag/lift を CSV に出力)
+- `lbm_cavity3d` — 3D lid-driven cavity
+
+いずれも Vulkan compute のみで実行し (CPU solver なし)、`--lattice`
+(D2Q5/D2Q9/D2Q13/D2Q17/D2Q21 または D3Q7/D3Q13/D3Q15/D3Q19/D3Q27/D3Q33/D3Q39)、
+`--collision bgk|trt|regularized`、`--streaming aa|ab`、
+`--storage fp32|fp16`、`--steps`、`--re` 等を受け付ける (`--help`)。
+
 ---
 
 ## リファレンス
@@ -229,6 +245,43 @@ MPM/PBFのような粒子ベースではなく、Houdini Pyroに近い **Euleria
 
 XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPUパイプラインに統合し、両者の間に**連成力パス**（`kCouplingCloth_`）を追加。`enableCoupling` で流体が布を押す/布が流体を押す相互作用のON/OFFを切替できる。
 
+
+### 7. 格子ボルツマン法 (`LBMEngine`)
+
+等温単相流向けの弱圧縮性 LBM ソルバー。**物理演算は全て Vulkan compute**
+(`src/engine/LBMEngine`、シェーダー `lbm_*.comp`) で行い、CPU solver は持たない。
+ホストは初期条件・境界マスク構築、dispatch 制御、VTK/CSV 出力のみで、
+初期平衡人口の構築も GPU 初期化カーネルで行う。
+
+- **格子**: D2Q5 / D2Q9 / D2Q13 / D2Q17 / D2Q21、D3Q7 / D3Q13 / D3Q15 /
+  D3Q19 / D3Q27 / D3Q33 / D3Q39 を同一バイナリで実行時切替
+  (シェーダーは defines バリアント。Q・方向・重みは GLSL 側で静的に決まる)。
+  拡散格子 (D2Q5/D3Q7) と多速度格子には制約があり、使えない組み合わせ
+  (4次等方性なしでの regularized/LES、多速度格子での Zou-He) は理由付きで弾く。
+- **衝突**: BGK、TRT (magic parameter Lambda = 3/16)、regularized
+  (非平衡部を応力テンソルから再構成)。Smagorinsky LES オプション付き。
+  平衡分布・Guo 体積力・移動壁・Zou-He は格子ごとの cs^2 に一般化済み。
+- **streaming**: AB (two-grid push) / AA (in-place 単一バッファ)、fused
+  collide-stream、`AttributeBuffer` の bindless SSBO に SoA 配置。
+- **境界・機能**: 周期、halfway bounce-back 固体マスク (形状/SDF から生成)、
+  移動壁、Zou-He 速度入口/密度出口、Guo 体積力、sparse brick スキップ、
+  halo exchange カーネル付き単一 GPU domain decomposition (AB のみ)、
+  GPU reduction による運動量交換固体力集計。
+- **メモリ**: 巨視量 (密度・速度) を常駐させず出力時に再計算する。FP16 人口
+  格納 (偏差形 `f_i - w_i`、演算 FP32。`VK_KHR_16bit_storage` が使えれば
+  `uint16_t` 配列、無ければ `packHalf2x16` フォールバック) により
+  D3Q19 + AA + FP16 で理論 39 bytes/cell (FluidX3D 公称 55 は rho/u 常駐を含む)。
+  全格子の bytes/cell 表は `docs/LBM.md`。
+- **出力**: VTK `.vti` (appended binary) + 統計 CSV。可視化は PyVista
+  (`tools/lbm_view.py`) に任せ、内蔵レンダラは持たない。
+
+検証 (全格子の平衡モーメント・質量保存・スモーク、Poiseuille/Couette 解析解、
+Taylor-Green 減衰、lid-driven cavity vs Ghia et al. 1982、AA vs AB、
+sparse vs dense、decomposition vs 単一、FP16 native/packed vs FP32、
+Zou-He + 固体力、高 Re LES 安定性) は `vulkan_tests` で実行し、
+`lbm_validate` が数値レポート、`lbm_bench` が Vulkan MLUPS を出す。
+実 GPU の MLUPS は未計測 (開発環境は lavapipe のみ)。詳細は `docs/LBM.md`。
+
 ### 共通基盤: 空間ハッシュグリッド
 
 Cloth・Fluid・MPM・String2Dのすべてで共有される近傍探索アルゴリズム。ワールドを`grid_res`³のセルに分割し、以下の5パスの**カウンティングソート**でセルごとの粒子リストを構築する: `hash_count`（セルごとの粒子数を数える）→ `hash_scan_local`（ワークグループ内prefix sum）→ `hash_scan_global`（ワークグループ間の1回のprefix sum）→ `hash_add_base`（グローバルオフセット加算）→ `hash_sort`（粒子をセル順に並べ替え）。GPU上でO(N)のBlelloch風スキャンにより近傍探索を実現している。
@@ -246,7 +299,8 @@ src/
   core/          Vulkanコンテキスト、コンピュートパイプライン、属性バッファ、
                  マテリアルパラメータ、コライダー、MeshSDF、Sourceエミッタ
   engine/        SimulationEngine（XPBD布）、ClothSceneEngine、SoftBodyEngine、
-                 FluidEngine（PBF）、MPMEngine、PyroEngine、MultiPhysicsEngine
+                 FluidEngine（PBF）、MPMEngine、PyroEngine、MultiPhysicsEngine、
+                 LBMEngine（格子ボルツマン法、Vulkan compute のみ）
   graphics/      レンダリングパイプライン、布レンダラー
 shaders/         GLSL コンピュート・グラフィクスシェーダー（SPIR-V にコンパイル）
 examples/        シーンごとのエントリーポイント（18シーン）

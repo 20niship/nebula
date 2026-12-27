@@ -18,6 +18,9 @@ add_library(nebula STATIC
     engine/FragmentSolver.cpp
     engine/FLIPEngine.cpp
     engine/PyroEngine.cpp
+    core/LBMLattice.cpp
+    engine/LBMEngine.cpp
+    engine/LBMOutput.cpp
     App.cpp
 )
 

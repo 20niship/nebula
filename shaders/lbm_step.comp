@@ -1,0 +1,112 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm_common.glsl"
+
+// fused collide-stream 本体 (全格子・衝突・streaming・格納形式を define で切替)。
+//  AB: distA (衝突前) を読み、衝突して distB の近傍スロットへ push する。
+//  AA: 単一バッファ in-place。偶ステップは自セルを読み衝突し、方向反転
+//      スロット (opp(i) @ 自セル) へ書く。奇ステップは近傍 x-e_i の
+//      opp(i) スロットを読み、衝突して近傍 x+e_i の i スロットへ書く。
+// 固体・壁・非活性セルへ向かう人口は bounce-back で反射し、移動壁補正
+// -(2/cs^2) w_i rho (e_i·u_wall) を加える (halfway bounce-back。最大速度 > 1
+// の多速度格子では壁を跨ぐ人口も同じ反射で処理する近似)。
+// Zou-He 面へ出る人口は ghost セルへ捨て、入る人口は lbm_zouhe.comp が補正する。
+layout(local_size_x = 256) in;
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    ivec3 cell = lbmCellCoord(gid);
+    if (!lbmCellInDomain(cell)) return; // sparse brick 端のはみ出し
+    uint ii = lbmInternalIndex(cell);
+    uint rawFlag = lbmFlagRaw(ii);
+    if ((rawFlag & 0x7fu) != LBM_FLUID) return;
+
+    float f[LBM_Q];
+    float fs[LBM_Q];
+
+    if ((rawFlag & LBM_FLAG_FAST) != 0u) {
+        // 内部セル fast path: 全近傍がドメイン内の流体セルなので、
+        // 近傍 flag 読み・周期 wrap・座標→添字変換を方向ごとに繰り返さず、
+        // 内部添字への定数オフセットだけで読み書きする。固体力が付くのは
+        // 固体近傍セルだけなので、ここでは力スクラッチへ書かない
+        // (エンジンが毎ステップ 0 クリアする)。
+        uint icells = lbmInternalCells();
+        int strideY = int(pc.ix);
+        int strideZ = int(pc.ix * pc.iy);
+        for (int i = 0; i < LBM_Q; ++i) {
+#if defined(LBM_STREAMING_AA)
+            if (pc.parity == 1u) {
+                int off = LBM_E[i].x + strideY * LBM_E[i].y + strideZ * LBM_E[i].z;
+                f[i] = lbmReadDistCells(pc.distIdxA, LBM_OPP[i], ii - uint(off), icells);
+            } else
+#endif
+                f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+        }
+        lbmCollide(f, fs);
+        for (int i = 0; i < LBM_Q; ++i) {
+            int off = LBM_E[i].x + strideY * LBM_E[i].y + strideZ * LBM_E[i].z;
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDistCells(pc.distIdxB, i, ii + uint(off), fs[i], icells);
+#else
+            if (pc.parity == 0u) lbmWriteDistCells(pc.distIdxA, LBM_OPP[i], ii, fs[i], icells);
+            else lbmWriteDistCells(pc.distIdxA, i, ii + uint(off), fs[i], icells);
+#endif
+        }
+        return;
+    }
+    for (int i = 0; i < LBM_Q; ++i) f[i] = lbmGetPop(cell, i);
+    float rho = lbmCollide(f, fs);
+
+    ivec3 global = lbmGlobalCoord(cell);
+    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    vec3 solidForce = vec3(0.0);
+
+    for (int i = 0; i < LBM_Q; ++i) {
+        ivec3 targetRaw = global + LBM_E[i];
+        ivec3 targetGlobal = lbmWrapGlobal(targetRaw);
+        ivec3 target = targetGlobal - ivec3(pc.originX, pc.originY, pc.originZ);
+        uint ti = lbmInternalIndex(target);
+        uint tf = lbmFlag(ti);
+        if (tf == LBM_FLUID || tf == LBM_GHOST_ZOUHE_VEL || tf == LBM_GHOST_ZOUHE_DEN) {
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDist(pc.distIdxB, i, ti, fs[i]);
+#else
+            if (pc.parity == 0u) lbmWriteDist(pc.distIdxA, LBM_OPP[i], ii, fs[i]);
+            else lbmWriteDist(pc.distIdxA, i, ti, fs[i]);
+#endif
+        } else {
+            // 壁速度: ドメイン外 (非周期面) ならその面の速度 (角では x→y→z 優先)、
+            // それ以外 (固体・非活性) は一様な固体速度。
+            vec3 uw = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+            for (int axis = 0; axis < LBM_DIM; ++axis) {
+                if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue;
+                int coord = (axis == 0) ? targetRaw.x : (axis == 1) ? targetRaw.y : targetRaw.z;
+                int extent = (axis == 0) ? globalN.x : (axis == 1) ? globalN.y : globalN.z;
+                if (coord < 0) { uw = pc.faceParam[axis * 2].xyz; break; }
+                if (coord >= extent) { uw = pc.faceParam[axis * 2 + 1].xyz; break; }
+            }
+            float eu = dot(vec3(LBM_E[i]), uw);
+            float reflected = fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDist(pc.distIdxB, LBM_OPP[i], ii, reflected);
+#else
+            if (pc.parity == 0u) lbmWriteDist(pc.distIdxA, i, ti, reflected);
+            else lbmWriteDist(pc.distIdxA, LBM_OPP[i], ii, reflected);
+#endif
+#ifdef LBM_SOLID_FORCE
+            // 運動量交換: 流体は e_i (fs_i + reflected) の運動量を失うので、
+            // 固体が受ける力はその反対符号ではなく +e_i (fs_i + reflected)
+            // (dt=1)。固体マスクへの反射のみ集計し、ドメイン壁面・非活性
+            // セルへの反射は含めない (円柱 drag/lift を壁面力と混ぜないため)。
+            if (tf == LBM_SOLID) solidForce += vec3(LBM_E[i]) * (fs[i] + reflected);
+#endif
+        }
+    }
+#ifdef LBM_SOLID_FORCE
+    uint base = lbmGlobalIndex(global) * 3u;
+    lbmBufWriteF32(pc.macroIdx, base + 0u, solidForce.x);
+    lbmBufWriteF32(pc.macroIdx, base + 1u, solidForce.y);
+    lbmBufWriteF32(pc.macroIdx, base + 2u, solidForce.z);
+#endif
+}

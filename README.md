@@ -157,6 +157,22 @@ One GIF per example in `examples/`. Every example takes its parameters on the co
 <tr><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/bb22bbb4-3361-4610-bfad-76d2e88b60a9" alt="pyro_cow_blast" width="360"></p><p align="center"><b><code>pyro_cow_blast</code></b><br>Dense blast wave hitting a cow-shaped STL obstacle (headless)</p></td><td></td></tr>
 </table>
 
+### LBM (lattice Boltzmann)
+
+Headless examples (no built-in renderer): physics only, writing VTK `.vti`
+(density / velocity / vorticity / solid mask) plus a statistics `.csv`.
+Render with PyVista: `uv run tools/lbm_view.py lbm_cavity2d.vti`.
+
+- `lbm_cavity2d` — 2D lid-driven cavity
+- `lbm_cylinder2d` — channel flow around a cylinder (Zou-He inlet/outlet,
+  momentum-exchange drag/lift in the CSV)
+- `lbm_cavity3d` — 3D lid-driven cavity
+
+All run on Vulkan compute only (no CPU solver) and take `--lattice`
+(D2Q5/D2Q9/D2Q13/D2Q17/D2Q21 or D3Q7/D3Q13/D3Q15/D3Q19/D3Q27/D3Q33/D3Q39),
+`--collision bgk|trt|regularized`, `--streaming aa|ab`,
+`--storage fp32|fp16`, `--steps`, `--re`, and more (`--help`).
+
 ---
 
 ## Reference
@@ -229,6 +245,50 @@ It runs headless — with no particles or mesh to render — dumping every chann
 
 Combines the XPBD cloth solver and the PBF fluid solver into a single buffer set and GPU pipeline, adding a **coupling force pass** (`kCouplingCloth_`) between them. `enableCoupling` toggles the two-way interaction (fluid pushing cloth / cloth pushing fluid) on or off.
 
+
+### 7. Lattice Boltzmann method (`LBMEngine`)
+
+A weakly-compressible LBM solver for isothermal single-phase flow. All
+physics runs in Vulkan compute (`src/engine/LBMEngine`, shaders `lbm_*.comp`);
+there is no CPU solver. The host only builds initial conditions / boundary
+masks, controls dispatch, and writes VTK/CSV output. Even the initial
+equilibrium populations are built by a GPU init kernel.
+
+- **Lattices**: D2Q5 / D2Q9 / D2Q13 / D2Q17 / D2Q21 and D3Q7 / D3Q13 /
+  D3Q15 / D3Q19 / D3Q27 / D3Q33 / D3Q39, switchable at runtime in one binary
+  (shader variants via defines; Q/directions/weights are compile-time
+  constants in GLSL). Diffusion lattices (D2Q5/D3Q7) and multi-speed lattices
+  carry documented restrictions; invalid combinations (regularized/LES
+  without 4th-order isotropy, Zou-He on multi-speed lattices) are rejected
+  with explicit reasons.
+- **Collision**: BGK, TRT (magic parameter Lambda = 3/16), and regularized
+  (non-equilibrium part reconstructed from the stress tensor), with an
+  optional Smagorinsky LES eddy viscosity. Equilibrium, Guo forcing, moving
+  walls, and Zou-He are generalized to each lattice's cs^2.
+- **Streaming**: AB (two-grid push) or AA (in-place single buffer), fused
+  collide-stream, SoA layout in bindless SSBOs via `AttributeBuffer`.
+- **Boundaries/features**: periodic, halfway bounce-back solid mask (from
+  shapes/SDF), moving walls, Zou-He velocity inlet / density outlet, Guo
+  body forcing, sparse-brick skipping, single-GPU domain decomposition with
+  a halo-exchange kernel (AB only), and momentum-exchange solid forces with
+  GPU reduction.
+- **Memory**: macroscopic density/velocity are *not* stored resident; they are
+  recomputed on output. FP16 population storage (deviation form `f_i - w_i`,
+  FP32 arithmetic; native `uint16_t` SSBO when `VK_KHR_16bit_storage` is
+  available, `packHalf2x16` fallback otherwise) gives D3Q19 + AA + FP16 =
+  39 bytes/cell theoretical (FluidX3D nominal is 55, including resident
+  rho/u). See `docs/LBM.md` for the full bytes/cell table.
+- **Output**: VTK `.vti` (appended binary) + statistics CSV; visualization is
+  left to PyVista (`tools/lbm_view.py`). There is no built-in LBM renderer.
+
+Validation (all-lattice equilibrium moments / mass conservation / smoke,
+Poiseuille/Couette analytic profiles, Taylor-Green decay, lid-driven cavity
+vs Ghia et al. 1982, AA vs AB, sparse vs dense, decomposition vs single,
+FP16 native/packed vs FP32, Zou-He + solid force, high-Re LES stability)
+runs in `vulkan_tests`; `lbm_validate` generates the numeric report and
+`lbm_bench` measures Vulkan MLUPS. Real-GPU MLUPS is not yet measured
+(development environment is lavapipe only). See `docs/LBM.md`.
+
 ### Shared infrastructure: the spatial hash grid
 
 A neighbor-search algorithm shared by cloth, fluid, MPM, and the 2D string demo. The world is divided into `grid_res`³ cells, and a per-cell particle list is built with a 5-pass **counting sort**: `hash_count` (count particles per cell) → `hash_scan_local` (per-workgroup prefix sum) → `hash_scan_global` (a single cross-workgroup prefix sum) → `hash_add_base` (add the global offset) → `hash_sort` (reorder particles by cell). This gives O(N) neighbor search on the GPU via a Blelloch-style scan.
@@ -246,7 +306,8 @@ src/
   core/          Vulkan context, compute pipelines, attribute buffers,
                  material parameters, colliders, MeshSDF, source emitters
   engine/        SimulationEngine (XPBD cloth), ClothSceneEngine, SoftBodyEngine,
-                 FluidEngine (PBF), MPMEngine, PyroEngine, MultiPhysicsEngine
+                 FluidEngine (PBF), MPMEngine, PyroEngine, MultiPhysicsEngine,
+                 LBMEngine (lattice Boltzmann, Vulkan compute only)
   graphics/      Render pipelines, cloth renderer
 shaders/         GLSL compute & graphics shaders (compiled to SPIR-V)
 examples/        Per-scene entry points (18 scenes)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "LBMSimPC.h"
 #include "MPMSimPC.h"
 #include "PyroSimPC.h"
 #include "SimPC.h"
@@ -13,6 +14,7 @@
 // (下記 initFromSpirv のコメント参照)。MPMSimPC/PyroSimPC がこの範囲に収まることを保証する。
 static_assert(sizeof(MPMSimPC) <= sizeof(SimPC), "MPMSimPC must fit within the shared push constant range (sizeof(SimPC))");
 static_assert(sizeof(PyroSimPC) <= sizeof(SimPC), "PyroSimPC must fit within the shared push constant range (sizeof(SimPC))");
+static_assert(sizeof(LBMSimPC) <= sizeof(SimPC), "LBMSimPC must fit within the shared push constant range (sizeof(SimPC))");
 
 using ShaderDefines = std::vector<std::pair<std::string, std::string>>;
 

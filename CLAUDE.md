@@ -21,6 +21,7 @@
 - `MPMEngine` の二相の沈降 (`settleRate` / `settleFloor`): 格子の +Z 隣接節点を参照する。
 - `FLIPEngine` / PBF の泡の重力は各 `FoamParams::gravity` (`vec3`) で指定する。
 - `FragmentSolver::gravity` (CPU, `vec3`)。
+- `LBMEngine` の体積力 (`config.bodyForce`): LBM の力は分布関数の衝突項 (Guo forcing) に入るためシェーダー注入方式と合わず、Force システムは使わない。
 
 ## ビルドとテスト
 

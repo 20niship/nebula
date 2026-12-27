@@ -1,0 +1,82 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm_common.glsl"
+
+// Zou-He 境界補正。lbm_step.comp の直後に実行し、境界セルの未知人口
+// (e_i·n_out < 0) を非平衡部 bounce-back 仮定
+//   f_i = f_opp(i) + (2/cs^2) w_i rho (e_i·u)
+// で再構成する。最大速度 1 の格子 (D2Q9/D3Q13/D3Q15/D3Q19/D3Q27) のみ対応
+// (多速度格子は内側 2 層以上にも未知人口が及ぶためホスト側で弾く)。
+// pc.parity はステップ後の相。境界判定は全体座標で行うため、domain
+// decomposition 時も全体境界のタイルだけが補正される。
+layout(local_size_x = 256) in;
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    ivec3 cell = lbmCellCoord(gid);
+    if (!lbmCellInDomain(cell)) return;
+    if (lbmFlag(lbmInternalIndex(cell)) != LBM_FLUID) return;
+    ivec3 global = lbmGlobalCoord(cell);
+    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    const float coeff = 2.0 / LBM_CS2;
+
+    for (int face = 0; face < 6; ++face) {
+        int axis = face / 2;
+        if (axis >= LBM_DIM) continue;
+        if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue; // 周期軸
+        uint faceType = (pc.faceTypes >> (uint(face) * 3u)) & 7u;
+        if (faceType == 0u) continue; // 壁
+        int sign = (face % 2 == 0) ? -1 : 1;
+        int coord = (axis == 0) ? global.x : (axis == 1) ? global.y : global.z;
+        int extent = (axis == 0) ? globalN.x : (axis == 1) ? globalN.y : globalN.z;
+        if (coord != ((sign < 0) ? 0 : extent - 1)) continue;
+
+        bool unknown[39];
+        bool oppValid[39];
+        float sumKnown = 0.0, sumOpp = 0.0, sumWInvalid = 0.0;
+        vec3 sVec = vec3(0.0); // sum_{unknown} w_i e_i
+        for (int i = 0; i < LBM_Q; ++i) {
+            int en = ((axis == 0) ? LBM_E[i].x : (axis == 1) ? LBM_E[i].y : LBM_E[i].z) * sign;
+            unknown[i] = en < 0;
+            oppValid[i] = true;
+            if (unknown[i]) {
+                sVec += LBM_W[i] * vec3(LBM_E[i]);
+                ivec3 targetGlobal = lbmWrapGlobal(global + LBM_E[i]);
+                ivec3 target = targetGlobal - ivec3(pc.originX, pc.originY, pc.originZ);
+                // 対向人口が不定 (角・固体隣接) な場合は平衡近似 w_i*rho を
+                // 方程式に組み込む。
+                oppValid[i] = (lbmFlag(lbmInternalIndex(target)) == LBM_FLUID);
+                if (oppValid[i]) sumOpp += lbmGetPop(cell, LBM_OPP[i]);
+                else sumWInvalid += LBM_W[i];
+            } else {
+                sumKnown += lbmGetPop(cell, i);
+            }
+        }
+
+        float rho;
+        vec3 u;
+        if (faceType == 1u) { // Zou-He 速度入口: u 指定、rho を解く
+            u = pc.faceParam[face].xyz;
+            rho = (sumKnown + sumOpp) / (1.0 - coeff * dot(sVec, u) - sumWInvalid);
+        } else { // Zou-He 密度出口: rho 指定、法線速度を解く (接線速度は指定値)
+            rho = pc.faceParam[face].w;
+            u = pc.faceParam[face].xyz;
+            if (axis == 0) u.x = 0.0; else if (axis == 1) u.y = 0.0; else u.z = 0.0;
+            float sAxis = (axis == 0) ? sVec.x : (axis == 1) ? sVec.y : sVec.z;
+            float s = -sAxis * float(sign); // > 0
+            float un = (sumKnown + sumOpp + rho * sumWInvalid +
+                        coeff * rho * dot(sVec, u) - rho) / (coeff * rho * s);
+            if (axis == 0) u.x = un * float(sign);
+            else if (axis == 1) u.y = un * float(sign);
+            else u.z = un * float(sign);
+        }
+
+        for (int i = 0; i < LBM_Q; ++i) {
+            if (!unknown[i]) continue;
+            float fopp = oppValid[i] ? lbmGetPop(cell, LBM_OPP[i]) : LBM_W[i] * rho;
+            float eu = dot(vec3(LBM_E[i]), u);
+            lbmSetPop(cell, i, fopp + coeff * LBM_W[i] * rho * eu);
+        }
+    }
+}

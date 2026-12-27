@@ -9,7 +9,7 @@
 // (多速度格子は内側 2 層以上にも未知人口が及ぶためホスト側で弾く)。
 // pc.parity はステップ後の相。境界判定は全体座標で行うため、domain
 // decomposition 時も全体境界のタイルだけが補正される。
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 void main() {
     uint gid = lbmGid();

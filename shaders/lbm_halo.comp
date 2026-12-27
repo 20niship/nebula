@@ -13,7 +13,7 @@
 //   pc.nx/ny/nz = スラブ寸法、pc.faceParam[0].xyz = スラブの担当領域内オフセット
 //   pc.faceParam[1].xyz = 受け側タイル担当寸法、pc.faceParam[2].xyz = 隣接タイル方向
 //   pc.ix/iy/iz・pc.origin* = 受け側タイル、pc.srcIx*・pc.srcOrigin* = 送り側タイル
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 uint internalIndexWithDims(ivec3 cell, uvec3 dims) {
     ivec3 i = cell + lbmHaloVec();

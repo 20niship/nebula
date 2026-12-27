@@ -23,7 +23,7 @@ float readFloat(uint bufIdx, uint wordIdx) { return lbmBufReadF32(bufIdx, wordId
 // pc.faceParam[0] = (原点 [m], cellSize [m])、
 // pc.faceParam[1].x = dt / cellSize (物理速度 → 格子速度)。
 // pc.parity はこのステップの相 (AA の埋め直しスロット決定用)。
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 float primF(uint base, uint field) { return lbmBufReadF32(pc.colliderIdx, base + field); }
 

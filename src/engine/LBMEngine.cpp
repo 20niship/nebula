@@ -171,6 +171,18 @@ ShaderDefines LBMEngine::baseDefines() const {
     defines.push_back({"LBM_STORAGE_FP32", "1"});
   }
   if(config.les) defines.push_back({"LBM_LES", "1"});
+  // Phase 1 切り分けベンチ専用 define (既定は空 = 従来どおり)
+  for(const std::string& d : benchDefines) {
+    const size_t eq = d.find('=');
+    const std::string name = d.substr(0, eq);
+    const std::string value = (eq == std::string::npos) ? "1" : d.substr(eq + 1);
+    if(name.rfind("LBM_BENCH_", 0) != 0 && name != "LBM_WORKGROUP")
+      throw std::runtime_error("LBMEngine::benchDefines: only LBM_BENCH_* and "
+                               "LBM_WORKGROUP are allowed, got '" + name + "'");
+    if(value.empty())
+      throw std::runtime_error("LBMEngine::benchDefines: empty value in '" + d + "'");
+    defines.push_back({name, value});
+  }
   return defines;
 }
 
@@ -662,7 +674,12 @@ void LBMEngine::dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const LB
 
 void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const LBMSimPC& pc,
                          uint32_t count) {
-  dispatchGroups(cmd, k, pc, (count + 255u) / 256u);
+  // 既定は 256。LBM_WORKGROUP (Phase 1 ベンチ) 指定時のみ変わる。
+  uint32_t wg = 256u;
+  for(const std::string& d : benchDefines)
+    if(d.rfind("LBM_WORKGROUP=", 0) == 0) wg = static_cast<uint32_t>(std::stoul(d.substr(14)));
+  if(wg == 0) throw std::runtime_error("LBMEngine::benchDefines: LBM_WORKGROUP must be > 0");
+  dispatchGroups(cmd, k, pc, (count + wg - 1u) / wg);
 }
 
 void LBMEngine::recordHaloExchange(VkCommandBuffer cmd) {
@@ -1064,8 +1081,8 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
                            nullptr);
     }
     const uint32_t parity = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
-    if(collidersEnabled_) recordColliders(cmd, parity);
-    recordEmitters(cmd, parity);
+    if(collidersEnabled_ && !benchSkipColliderPass) recordColliders(cmd, parity);
+    if(!benchSkipEmitterPass) recordEmitters(cmd, parity);
     for(const Tile& tile : tiles_) {
       uint32_t count;
       if(config.brickSize > 0) {

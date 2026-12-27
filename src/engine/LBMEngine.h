@@ -58,6 +58,18 @@ public:
   // 設定は init() 前に直接書き換える (PyroEngine 流)。
   lbm::Config config;
 
+  // ── Phase 1 原因切り分けベンチ専用 (既定では何もしない) ──────────────────
+  // benchDefines: step 等の全 LBM シェーダーへ追加する define。
+  //   "LBM_BENCH_NO_FLAGS" のような名前、または "LBM_WORKGROUP=128" 形式。
+  //   許可するのは LBM_BENCH_* と LBM_WORKGROUP のみ (それ以外は init で
+  //   理由付きエラー)。空のとき既定構成と完全に同じ define 集合になる。
+  // benchSkip*Pass: Collider / Emitter を有効化したまま pass の dispatch
+  //   だけを止め、pass 自体のコストと step 側の読み (壁速度等) を分離する。
+  //   物理結果は正しくなくなるためベンチ以外では使わないこと。
+  std::vector<std::string> benchDefines;
+  bool benchSkipColliderPass = false;
+  bool benchSkipEmitterPass  = false;
+
   float cellSize = 1.0f;       // セルサイズ [m]
   float dt       = 1.0f;       // 1 ステップの物理時間 [s]
   glm::vec3 origin{0.0f};      // ドメイン最小角の世界座標 [m]

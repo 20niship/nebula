@@ -9,7 +9,7 @@
 // (AA 偶相の反射スロットの初期値として使われる)。
 // halo の流体セルは、周期軸は巻き戻し、非周期軸は端にクランプした全体座標の
 // 初期場で初期化する (domain decomposition の隣接タイル halo も同様)。
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 void main() {
     uint gid = lbmGid();

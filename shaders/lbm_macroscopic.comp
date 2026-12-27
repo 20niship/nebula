@@ -5,7 +5,7 @@
 // 巨視量 (密度・速度) を分布関数から再計算して macro バッファへ書く。
 // 毎ステップは回さず、出力・検証時のみ実行する (rho/u を常駐させないため)。
 // pc.parity は現在の相。書き込み先は全体線形添字。
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 void main() {
     uint gid = lbmGid();

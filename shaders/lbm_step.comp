@@ -11,7 +11,7 @@
 // -(2/cs^2) w_i rho (e_i·u_wall) を加える (halfway bounce-back。最大速度 > 1
 // の多速度格子では壁を跨ぐ人口も同じ反射で処理する近似)。
 // Zou-He 面へ出る人口は ghost セルへ捨て、入る人口は lbm_zouhe.comp が補正する。
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 void main() {
     uint gid = lbmGid();
@@ -19,12 +19,19 @@ void main() {
     ivec3 cell = lbmCellCoord(gid);
     if (!lbmCellInDomain(cell)) return; // sparse brick 端のはみ出し
     uint ii = lbmInternalIndex(cell);
+#ifdef LBM_BENCH_NO_FLAGS
+    // Phase 1 ベンチ専用: flags 読みを省き、全セル内部流体セルとして扱う
+    // (空箱・周期境界のベンチ前提。物理結果は一般には正しくない)。
+    uint rawFlag = LBM_FLAG_FAST;
+#else
     uint rawFlag = lbmFlagRaw(ii);
+#endif
     if ((rawFlag & 0x7fu) != LBM_FLUID) return;
 
     float f[LBM_Q];
     float fs[LBM_Q];
 
+#ifndef LBM_BENCH_NO_FASTPATH
     if ((rawFlag & LBM_FLAG_FAST) != 0u) {
         // 内部セル fast path: 全近傍がドメイン内の流体セルなので、
         // 近傍 flag 読み・周期 wrap・座標→添字変換を方向ごとに繰り返さず、
@@ -35,17 +42,29 @@ void main() {
         int strideY = int(pc.ix);
         int strideZ = int(pc.ix * pc.iy);
         for (int i = 0; i < LBM_Q; ++i) {
-#if defined(LBM_STREAMING_AA)
+#ifdef LBM_BENCH_NO_READ
+            f[i] = LBM_W[i]; // Phase 1 ベンチ専用: 人口読みを省く
+#elif defined(LBM_STREAMING_AA)
             if (pc.parity == 1u) {
                 int off = LBM_E[i].x + strideY * LBM_E[i].y + strideZ * LBM_E[i].z;
                 f[i] = lbmReadDistCells(pc.distIdxA, LBM_OPP[i], ii - uint(off), icells);
             } else
-#endif
                 f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+#else
+            f[i] = lbmReadDistCells(pc.distIdxA, i, ii, icells);
+#endif
         }
         lbmCollide(f, fs);
+#ifdef LBM_BENCH_NO_WRITE
+        // Phase 1 ベンチ専用: 人口書きを省く (読み+衝突だけ)。最適化で
+        // 読みまで消えないよう、到達しない条件で 1 回だけ書く。
+        if (fs[0] > 1e30) lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0], icells);
+#else
         for (int i = 0; i < LBM_Q; ++i) {
             int off = LBM_E[i].x + strideY * LBM_E[i].y + strideZ * LBM_E[i].z;
+#ifdef LBM_BENCH_SELF_WRITE
+            off = 0; // Phase 1 ベンチ専用: 近傍でなく自セルへ書く
+#endif
 #if defined(LBM_STREAMING_AB)
             lbmWriteDistCells(pc.distIdxB, i, ii + uint(off), fs[i], icells);
 #else
@@ -53,15 +72,26 @@ void main() {
             else lbmWriteDistCells(pc.distIdxA, i, ii + uint(off), fs[i], icells);
 #endif
         }
+#endif
         return;
     }
-    for (int i = 0; i < LBM_Q; ++i) f[i] = lbmGetPop(cell, i);
+#endif // LBM_BENCH_NO_FASTPATH
+    for (int i = 0; i < LBM_Q; ++i) {
+#ifdef LBM_BENCH_NO_READ
+        f[i] = LBM_W[i];
+#else
+        f[i] = lbmGetPop(cell, i);
+#endif
+    }
     float rho = lbmCollide(f, fs);
 
     ivec3 global = lbmGlobalCoord(cell);
     ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
     vec3 solidForce = vec3(0.0);
 
+#ifdef LBM_BENCH_NO_WRITE
+    if (fs[0] > 1e30) lbmWriteDist(pc.distIdxA, 0, ii, fs[0]);
+#else
     for (int i = 0; i < LBM_Q; ++i) {
         ivec3 targetRaw = global + LBM_E[i];
         ivec3 targetGlobal = lbmWrapGlobal(targetRaw);
@@ -84,7 +114,9 @@ void main() {
 #ifdef LBM_COLLIDERS
             // 周期軸をまたぐ先も巻き戻したセル ti の値を読む。非周期面の
             // ドメイン外は ghost なのでここに来ない。
+#ifndef LBM_BENCH_NO_WALLVEL
             if (tf == LBM_SOLID) uw = lbmWallVel(ti);
+#endif
 #endif
             for (int axis = 0; axis < LBM_DIM; ++axis) {
                 if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue;
@@ -110,6 +142,7 @@ void main() {
 #endif
         }
     }
+#endif // LBM_BENCH_NO_WRITE
 #ifdef LBM_SOLID_FORCE
     uint base = lbmGlobalIndex(global) * 3u;
     lbmBufWriteF32(pc.macroIdx, base + 0u, solidForce.x);

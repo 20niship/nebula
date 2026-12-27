@@ -20,7 +20,7 @@
 #ifndef LBM_EMIT_SHAPE
 #define LBM_EMIT_SHAPE 1
 #endif
-layout(local_size_x = 256) in;
+layout(local_size_x = LBM_WORKGROUP) in;
 
 void main() {
     uint gid = lbmGid();

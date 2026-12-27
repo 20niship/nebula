@@ -19,6 +19,9 @@
 //   LES       : LBM_LES (Smagorinsky)
 //   sparse    : LBM_SPARSE (brick リスト dispatch)
 //   固体力    : LBM_SOLID_FORCE (運動量交換をセルごとにスクラッチへ書く)
+//   Phase 1 ベンチ専用 (既定 off、物理結果は正しくない):
+//               LBM_BENCH_NO_FLAGS / NO_FASTPATH / NO_COLLIDE / NO_READ /
+//               NO_WRITE / SELF_WRITE / NO_FP16_CONVERT、LBM_WORKGROUP
 //   Collider  : LBM_COLLIDERS (lbm_step.comp がセルごとの壁速度を読む。
 //               flags 再構築は lbm_collider.comp、Emitter 注入は
 //               lbm_emit.comp + LBM_EMIT_SHAPE。どちらも未使用時は
@@ -34,6 +37,12 @@
 // (x+halo, y+halo, z+halo)、全体座標は (originX+x, ...)。
 
 #include "lbm_lattice.glsl"
+
+// workgroup サイズ (既定 256。Phase 1 ベンチの LBM_WORKGROUP でのみ変更。
+// lbm_reduce.comp は shared 配列の都合で 256 固定のまま)
+#ifndef LBM_WORKGROUP
+#define LBM_WORKGROUP 256
+#endif
 
 #if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
 #extension GL_EXT_shader_16bit_storage : enable
@@ -188,7 +197,16 @@ void lbmWriteWallVel(uint internalIdx, vec3 v) {
 
 // 分布関数の読み書き。FP16 は偏差形 f_i - w_i で格納する。
 float lbmReadDistCells(uint bufIdx, int dir, uint internalIdx, uint internalCells) {
-#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+#if defined(LBM_BENCH_NO_FP16_CONVERT) && defined(LBM_STORAGE_FP16)
+    // Phase 1 ベンチ専用: half 変換を省き、格納ビット列をそのまま数値化する。
+    // メモリアクセス量・粒度は同じで、変換命令のコストだけを分離する。
+    // 物理結果は正しくない。
+#if defined(LBM_FP16_NATIVE)
+    return float(buffers[bufIdx].data[uint(dir) * internalCells + internalIdx]) * 1e-5;
+#else
+    return float(buffers[bufIdx].data[uint(dir >> 1) * internalCells + internalIdx] & 0xffffu) * 1e-5;
+#endif
+#elif defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
     uint h = uint(buffers[bufIdx].data[uint(dir) * internalCells + internalIdx]);
     return unpackHalf2x16(h).x + LBM_W[dir];
 #elif defined(LBM_STORAGE_FP16)
@@ -201,7 +219,15 @@ float lbmReadDistCells(uint bufIdx, int dir, uint internalIdx, uint internalCell
 #endif
 }
 void lbmWriteDistCells(uint bufIdx, int dir, uint internalIdx, float v, uint internalCells) {
-#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+#if defined(LBM_BENCH_NO_FP16_CONVERT) && defined(LBM_STORAGE_FP16)
+    // Phase 1 ベンチ専用 (読み側の注記参照)。atomic 半ワード更新も含めて
+    // 変換・競合回避のコストを分離するため、packed 経路でも素の書き込みにする。
+#if defined(LBM_FP16_NATIVE)
+    buffers[bufIdx].data[uint(dir) * internalCells + internalIdx] = uint16_t(v * 1e5);
+#else
+    buffers[bufIdx].data[uint(dir >> 1) * internalCells + internalIdx] = uint(v * 1e5);
+#endif
+#elif defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
     uint h = packHalf2x16(vec2(v - LBM_W[dir], 0.0)) & 0xffffu;
     buffers[bufIdx].data[uint(dir) * internalCells + internalIdx] = uint16_t(h);
 #elif defined(LBM_STORAGE_FP16)
@@ -230,7 +256,7 @@ void lbmWriteDist(uint bufIdx, int dir, uint internalIdx, float v) {
 
 // dispatch 添字 (2D dispatch で 65535 グループ上限を回避する)
 uint lbmGid() {
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * 256u);
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * uint(LBM_WORKGROUP));
 }
 // gid から担当セル座標 (sparse 時は brick リスト経由)
 ivec3 lbmCellCoord(uint gid) {
@@ -302,6 +328,11 @@ float lbmEquilibrium(int i, float rho, vec3 u) {
 // f: 衝突前人口、fs: 衝突後人口。戻り値は密度 rho。
 // nu = cs^2 (tau - 1/2)。Guo forcing の速度定義 u = (sum e_i f_i + F/2)/rho。
 float lbmCollide(in float f[LBM_Q], out float fs[LBM_Q]) {
+#ifdef LBM_BENCH_NO_COLLIDE
+    // Phase 1 ベンチ専用: 衝突演算を省き streaming (読み書き) だけにする。
+    for (int i = 0; i < LBM_Q; ++i) fs[i] = f[i];
+    return 1.0;
+#endif
     float rho = 0.0;
     vec3 m = vec3(0.0);
     for (int i = 0; i < LBM_Q; ++i) {

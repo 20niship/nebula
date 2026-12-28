@@ -10,6 +10,10 @@
 // 固体・壁・非活性セルへ向かう人口は bounce-back で反射し、移動壁補正
 // -(2/cs^2) w_i rho (e_i·u_wall) を加える (halfway bounce-back。最大速度 > 1
 // の多速度格子では壁を跨ぐ人口も同じ反射で処理する近似)。
+// 局所 rho を掛けた補正をそのまま足すと、階段状の壁では rho の偏りと
+// e_i·u_wall の符号が相関して打ち消し合わず、質量が湧き続ける。そこで壁へ
+// 渡す運動量は局所 rho のまま、(rho - 1) ぶんの質量だけを静止人口へ戻す。
+// 質量の出入りは定数密度の補正と同じになり、閉じた壁面では総和が 0 になる。
 // Zou-He 面へ出る人口は ghost セルへ捨て、入る人口は lbm_zouhe.comp が補正する。
 layout(local_size_x = LBM_WORKGROUP) in;
 
@@ -196,6 +200,8 @@ void main() {
         lbmSpongeDamp(global, f, fs);
 #endif
         vec3 solidForce = vec3(0.0);
+        // 移動壁補正の局所密度ぶん (rho - 1) が作る質量の収支。静止人口へ戻す
+        float wallMass = 0.0;
 #ifdef LBM_BENCH_NO_WRITE
         if (fs[0] > 1e30) lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0], icells);
 #else
@@ -235,6 +241,7 @@ void main() {
                     const float eu = dot(vec3(e), uw);
                     const float reflected =
                         fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+                    wallMass += (2.0 / LBM_CS2) * LBM_W[i] * (rho - 1.0) * eu;
 #if defined(LBM_STREAMING_AB)
                     lbmWriteDistCells(pc.distIdxB, LBM_OPP[i], ii, reflected, icells);
 #else
@@ -288,6 +295,7 @@ void main() {
                     const float eu = dot(vec3(e), uw);
                     const float reflected =
                         fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+                    wallMass += (2.0 / LBM_CS2) * LBM_W[i] * (rho - 1.0) * eu;
 #if defined(LBM_STREAMING_AB)
                     lbmWriteDistCells(pc.distIdxB, LBM_OPP[i], ii, reflected, icells);
 #else
@@ -302,6 +310,15 @@ void main() {
 #endif
                 }
             }
+        }
+        // 静止人口 (方向 0) は自セルに残り運動量を持たない。どの streaming・
+        // 相でも書き先は自セルのスロット 0
+        if (wallMass != 0.0) {
+#if defined(LBM_STREAMING_AB)
+            lbmWriteDistCells(pc.distIdxB, 0, ii, fs[0] + wallMass, icells);
+#else
+            lbmWriteDistCells(pc.distIdxA, 0, ii, fs[0] + wallMass, icells);
+#endif
         }
 #endif // LBM_BENCH_NO_WRITE
 #ifdef LBM_SOLID_FORCE
@@ -328,6 +345,7 @@ void main() {
     ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
     vec3 solidForce = vec3(0.0);
 
+    float wallMass = 0.0; // 移動壁補正の (rho - 1) ぶんの質量収支
 #ifdef LBM_BENCH_NO_WRITE
     if (fs[0] > 1e30) lbmWriteDist(pc.distIdxA, 0, ii, fs[0]);
 #else
@@ -366,6 +384,7 @@ void main() {
             }
             float eu = dot(vec3(LBM_E[i]), uw);
             float reflected = fs[i] - (2.0 / LBM_CS2) * LBM_W[i] * rho * eu;
+            wallMass += (2.0 / LBM_CS2) * LBM_W[i] * (rho - 1.0) * eu;
 #if defined(LBM_STREAMING_AB)
             lbmWriteDist(pc.distIdxB, LBM_OPP[i], ii, reflected);
 #else
@@ -380,6 +399,13 @@ void main() {
             if (tf == LBM_SOLID) solidForce += vec3(LBM_E[i]) * (fs[i] + reflected);
 #endif
         }
+    }
+    if (wallMass != 0.0) {
+#if defined(LBM_STREAMING_AB)
+        lbmWriteDist(pc.distIdxB, 0, ii, fs[0] + wallMass);
+#else
+        lbmWriteDist(pc.distIdxA, 0, ii, fs[0] + wallMass);
+#endif
     }
 #endif // LBM_BENCH_NO_WRITE
 #ifdef LBM_SOLID_FORCE

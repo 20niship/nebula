@@ -3519,8 +3519,8 @@ TEST_CASE("LBM fast preset keeps periodic-direction symmetry") {
 }
 
 TEST_CASE("LBM global mass correction stops TC mass drift") {
-  // 回転内筒 + 外側静止マスクの Taylor-Couette 型。移動壁補正は
-  // 階段状曲面壁で釣り合わず質量が増える。全域質量補正
+  // 回転内筒 + 外側静止マスクの Taylor-Couette 型。壁面の収支が釣り合っても
+  // FP16 格納の丸めで質量は少しずつ増える。全域質量補正
   // (config.massCorrectionInterval) では
   // ドリフトが補正間隔分の増加以下に抑えられ、速度場は大きく
   // 変わらないこと。
@@ -3555,7 +3555,7 @@ TEST_CASE("LBM global mass correction stops TC mass drift") {
                      {0, 0, 0}, glm::quat(1, 0, 0, 0), {0, 0, 0.005f});
     engine.setColliders(cols);
     h.initEngine(engine);
-    h.run(engine, 2000);
+    h.run(engine, 8000);
     Result res;
     const LBMStats st = engine.computeStats();
     res.drift    = st.mass / fluidCells - 1.0;
@@ -3569,7 +3569,7 @@ TEST_CASE("LBM global mass correction stops TC mass drift") {
   const Result base = run(0, LBMPreset::Accurate);
   const Result corr = run(50, LBMPreset::Accurate);
   const Result fast = run(100, LBMPreset::Fast);
-  // 従来は 2000 ステップで 0.1% 級の増加、補正で間隔分以下になる
+  // 補正なしは 8000 ステップで 0.1% 級の増加、補正で間隔分以下になる
   CHECK(base.drift > 1e-3);
   CHECK(std::abs(corr.drift) < 2e-4);
   // 間隔 100 (Fast と併用) は残留が最大 100 ステップ分の増加
@@ -3661,4 +3661,48 @@ TEST_CASE("LBM init field buffer and static slow list are shrunk after init") {
   h.run(engine, 5);
   CHECK(engine.computeStats().finite);
   engine.cleanup();
+}
+
+TEST_CASE("LBM rotating wall keeps mass (staircase moving bounce-back)") {
+  // 静止外壁の中で内筒が回る Taylor-Couette。移動壁補正に局所 rho を
+  // そのまま掛けると、階段状の壁で打ち消し合わず質量が増え続ける
+  // (この条件の修正前は 2000 step で 0.1% を大きく超える)。
+  Harness h;
+  const int n = 48, nz = 4;
+  const double ri = 16.0, ro = 22.0, speed = 0.08;
+  for(const LBMStreaming streaming : {LBMStreaming::AA, LBMStreaming::AB}) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, n, n, nz);
+    cfg.streaming = streaming;
+    cfg.storage   = LBMStorage::FP32;
+    cfg.tau       = 0.8;
+    cfg.periodic  = {false, false, true};
+    std::vector<uint8_t> mask(static_cast<size_t>(n) * n * nz, 0);
+    double fluidCells = 0.0;
+    for(int z = 0; z < nz; ++z)
+      for(int y = 0; y < n; ++y)
+        for(int x = 0; x < n; ++x) {
+          const double r = std::hypot(x + 0.5 - 0.5 * n, y + 0.5 - 0.5 * n);
+          if(r > ro) mask[x + static_cast<size_t>(n) * (y + n * z)] = 1;
+          else if(r >= ri) fluidCells += 1.0;
+        }
+    LBMEngine engine;
+    engine.config   = cfg;
+    engine.cellSize = 1.0f;
+    engine.dt       = 1.0f;
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    ColliderSet cols;
+    cols.addCylinder({0.5f * n, 0.5f * n, 0.5f * nz}, static_cast<float>(ri),
+                     static_cast<float>(nz), 0.0f, 0.0f, {0, 0, 0},
+                     glm::quat(1, 0, 0, 0),
+                     {0, 0, static_cast<float>(speed / ri)});
+    engine.setColliders(cols);
+    h.run(engine, 2000);
+    const LBMStats s = engine.computeStats();
+    CHECK(s.finite);
+    CHECK(s.maxSpeed > 0.5 * speed); // 内筒が流体を引きずっている
+    CHECK(std::abs(s.mass / fluidCells - 1.0) < 1e-3);
+    engine.cleanup();
+  }
 }

@@ -8,6 +8,16 @@
 // mode 1: B の 2x2x2 ブロック平均を粗いセルに書く
 // mode 2: 低周波成分だけを粗いシミュレーションの値へ寄せる (B → A)。細部 (高周波) は移流で作られたまま残る
 // #define: UPRES_MODE (3 は物がある粗いセルの印を付ける段)
+// #define: PYRO_SPARSE_UPRES (高解像度場を active-brick 8^3 + dense brick-map で確保。
+//   mode 0/2 は確保 brick 分だけ dispatch し、A の読みは前回 map (欠落 brick は正確に 0)、
+//   B/A の書きは今回 map。mode 1 は B を今回 map 経由で読む。mode 3 は密と共通)
+// #define: PYRO_UPRES_EXACT (移流と補正の融合積和を禁止する。密と疎で同じ式が同じ丸めになり
+//   ビット一致する。指定しないときの結果は変えないので、既定の密では付けない)
+#ifdef PYRO_UPRES_EXACT
+#define EXACT precise
+#else
+#define EXACT
+#endif
 #ifndef UPRES_MODE
 #define UPRES_MODE 0
 #endif
@@ -21,6 +31,7 @@ layout(push_constant) uniform PC {
     uvec4 res;  // 粗い格子の解像度
     vec4 p0;    // dt, 粗いセル幅, 乱流の強さ, 低周波を寄せる速さ [1/s]
     vec4 p1;    // 表面の放射冷却 [1/s], 不透明度 [1/m/密度], 光路長 [m], 時刻
+    uint mapPrev, mapCur, listIdx, statsIdx; // PYRO_SPARSE_UPRES のみ
 } pc;
 
 const int NN = 32; // PyroEngine.cpp の kNoiseN
@@ -82,6 +93,61 @@ vec4 catmull(float t) {
     return 0.5 * vec4(-t3 + 2.0 * t2 - t, 3.0 * t3 - 5.0 * t2 + 2.0, -3.0 * t3 + 4.0 * t2 + t, t3 - t2);
 }
 
+#ifdef PYRO_SPARSE_UPRES
+const uint SPARSE_MISSING = 0xFFFFFFFFu;
+
+uvec3 sparseBrickRes() { return (pc.res.xyz + 3u) / 4u; }
+
+// 高解像度座標 c (clamp 済み) の A 場を前回 map 経由で読む。欠落 brick は正確に 0。
+vec3 readHiA(ivec3 c) {
+    uvec3 b = uvec3(c) >> 3u;
+    uvec3 nb = sparseBrickRes();
+    uint slot = buffers[pc.mapPrev].data[b.x + nb.x * (b.y + nb.y * b.z)];
+    if (slot == SPARSE_MISSING) return vec3(0.0);
+    uvec3 l = uvec3(c) & 7u;
+    uint p = slot * 512u + l.x + 8u * (l.y + 8u * l.z);
+    return vec3(readFloat(pc.densA, p), readFloat(pc.tempA, p), readFloat(pc.flameA, p));
+}
+
+// mode 1 (疎): B の子セル平均。子 2^3 は同一 brick 内に収まる。
+void sparseLow(ivec3 c, ivec3 n) {
+    if (any(greaterThanEqual(c, n))) return;
+    uint e = CELL(c, pc.res.xyz);
+    if (readFloat(pc.maskIdx, e) == 0.0) {
+        writeFloat(pc.lowD, e, 0.0); writeFloat(pc.lowT, e, 0.0); writeFloat(pc.lowF, e, 0.0);
+        return;
+    }
+    uvec3 b = uvec3(c) >> 2u;
+    uvec3 nb = sparseBrickRes();
+    uint slot = buffers[pc.mapCur].data[b.x + nb.x * (b.y + nb.y * b.z)];
+    if (slot == SPARSE_MISSING) { // 容量超過で落とした brick
+        writeFloat(pc.lowD, e, 0.0); writeFloat(pc.lowT, e, 0.0); writeFloat(pc.lowF, e, 0.0);
+        return;
+    }
+    uvec3 l = (uvec3(c) & 3u) * 2u;
+    uint base = slot * 512u + l.x + 8u * (l.y + 8u * l.z);
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 8; k++) {
+        uint p = base + uint(k & 1) + 8u * uint((k >> 1) & 1) + 64u * uint((k >> 2) & 1);
+        sum += vec3(readFloat(pc.densB, p), readFloat(pc.tempB, p), readFloat(pc.flameB, p));
+    }
+    sum *= 0.125;
+    writeFloat(pc.lowD, e, sum.x); writeFloat(pc.lowT, e, sum.y); writeFloat(pc.lowF, e, sum.z);
+}
+
+#endif
+
+// 高解像度の A 場を座標 (範囲内) で読む。移流の計算式は密・疎で共有し、
+// 読み出し先だけを切り替える (式を分けると GPU のコンパイラの融合積和の
+// 掛かり方が変わり、結果がビット一致しなくなる)。
+#ifdef PYRO_SPARSE_UPRES
+vec3 hiA(ivec3 q, uint id) { return readHiA(q); }
+float hiDensA(ivec3 q) { return readHiA(q).x; }
+#else
+vec3 hiA(ivec3 q, uint id) { return vec3(readFloat(pc.densA, id), readFloat(pc.tempA, id), readFloat(pc.flameA, id)); }
+float hiDensA(ivec3 q) { return readFloat(pc.densA, CELL(q, pc.res.xyz * 2u)); }
+#endif
+
 // 高解像度場の tricubic (周囲 8 点の範囲に制限して振動を防ぐ)
 // 軸ごとの clamp 済み座標と重みを先に計算し、タップ添字は和で作る (加算順序は従来と同一)。
 vec3 sampleHi(ivec3 i, vec3 f, ivec3 n) {
@@ -95,20 +161,41 @@ vec3 sampleHi(ivec3 i, vec3 f, ivec3 n) {
     }
     for (int y = 0; y < 4; y++)
         for (int x = 0; x < 4; x++) wxy[x + 4 * y] = wx[x] * wy[y];
-    vec3 acc = vec3(0.0), lo = vec3(1e30), hi = vec3(-1e30);
+    EXACT vec3 acc = vec3(0.0); vec3 lo = vec3(1e30), hi = vec3(-1e30);
     for (int z = 0; z < 4; z++)
         for (int y = 0; y < 4; y++)
             for (int x = 0; x < 4; x++) {
                 uint id = cx[x] + cy[y] + cz[z];
-                vec3 v = vec3(readFloat(pc.densA, id), readFloat(pc.tempA, id), readFloat(pc.flameA, id));
+                vec3 v = hiA(clamp(i + ivec3(x - 1, y - 1, z - 1), ivec3(0), n - 1), id);
                 acc += v * (wxy[x + 4 * y] * wz[z]);
                 if (x >= 1 && x <= 2 && y >= 1 && y <= 2 && z >= 1 && z <= 2) { lo = min(lo, v); hi = max(hi, v); }
             }
     return clamp(acc, lo, hi);
 }
 
+
 void main() {
+#ifdef PYRO_SPARSE_UPRES
+    if (UPRES_MODE == 1) { sparseLow(ivec3(gl_GlobalInvocationID.xyz), ivec3(pc.res.xyz)); return; }
+#endif
     ivec3 c = ivec3(gl_GlobalInvocationID.xyz);
+#ifdef PYRO_SPARSE_UPRES
+    uint sparseId = 0u;
+    if (UPRES_MODE == 0 || UPRES_MODE == 2) {
+        // 確保 brick のセルだけを担当する。dispatch は容量 brick 分で、未割当 slot は
+        // 何もしない (保持 brick の slot は不変なので mapCur との照合で判定する)
+        uint tid = (gl_GlobalInvocationID.z * 8u + gl_GlobalInvocationID.y) * (gl_NumWorkGroups.x * 8u) + gl_GlobalInvocationID.x;
+        uint slot = tid >> 9u;
+        uint local = tid & 511u;
+        uvec3 nb = sparseBrickRes();
+        uint brick = buffers[pc.listIdx].data[slot];
+        if (brick >= nb.x * nb.y * nb.z) return;
+        if (buffers[pc.mapCur].data[brick] != slot) return;
+        ivec3 bc = ivec3(int(brick % nb.x), int((brick / nb.x) % nb.y), int(brick / (nb.x * nb.y)));
+        c = bc * 8 + ivec3(int(local & 7u), int((local >> 3) & 7u), int(local >> 6));
+        sparseId = slot * 512u + local;
+    }
+#endif
     ivec3 n = ivec3(pc.res.xyz), nh = n * 2;
     float dt = pc.p0.x, h = pc.p0.y;
 
@@ -148,9 +235,15 @@ void main() {
         writeFloat(pc.lowD, id, sum.x); writeFloat(pc.lowT, id, sum.y); writeFloat(pc.lowF, id, sum.z);
         return;
     }
+#ifdef PYRO_SPARSE_UPRES
+    // 奇数格子では brick が格子からはみ出すので、はみ出し分は 0 で埋める
+    uint id = sparseId;
+    if (any(greaterThanEqual(c, nh)) || readFloat(pc.maskIdx, CELL(c / 2, pc.res.xyz)) == 0.0) {
+#else
     if (any(greaterThanEqual(c, nh))) return;
     uint id = CELL(c, uvec3(nh));
     if (readFloat(pc.maskIdx, CELL(c / 2, pc.res.xyz)) == 0.0) {
+#endif
         uint db = UPRES_MODE == 0 ? pc.densB : pc.densA, tb = UPRES_MODE == 0 ? pc.tempB : pc.tempA, fb = UPRES_MODE == 0 ? pc.flameB : pc.flameA;
         writeFloat(db, id, 0.0); writeFloat(tb, id, 0.0); writeFloat(fb, id, 0.0);
         return;
@@ -158,7 +251,7 @@ void main() {
     vec3 g = (vec3(c) + 0.5) * 0.5 - 0.5; // 粗い格子の添字座標
 
     if (UPRES_MODE == 2) {
-        vec3 v = vec3(readFloat(pc.densB, id), readFloat(pc.tempB, id), readFloat(pc.flameB, id));
+        EXACT vec3 v = vec3(readFloat(pc.densB, id), readFloat(pc.tempB, id), readFloat(pc.flameB, id));
         Tri tg = coarseTri(g);
         vec3 C = vec3(sampleCoarse(pc.densC, tg), sampleCoarse(pc.tempC, tg), sampleCoarse(pc.flameC, tg));
         vec3 L = vec3(sampleCoarse(pc.lowD, tg), sampleCoarse(pc.lowT, tg), sampleCoarse(pc.lowF, tg));
@@ -188,16 +281,22 @@ void main() {
     vec3 drift = vec3(3.1, 5.7, 4.3) * pc.p1.w;
     // 波長 6 と 3 粗セルの 2 オクターブ (振幅は Kolmogorov 則の k^-1/3)
     vec3 sub = amp * (noiseAt(ph * (8.0 / 6.0) + drift) + 0.79 * noiseAt(ph * (8.0 / 3.0) + drift.zxy + 13.0));
-    vec3 dep = vec3(c) - (u + sub) * (dt * 2.0 / h);
+    EXACT vec3 dep = vec3(c) - (u + sub) * (dt * 2.0 / h);
     ivec3 i = ivec3(floor(dep));
     vec3 f = dep - vec3(i);
     bool any_ = false;
     for (int k = 0; k < 8 && !any_; k++) {
+#ifdef PYRO_SPARSE_UPRES
+        vec3 vq = readHiA(clamp(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1) * 3 - 1, ivec3(0), nh - 1));
+        vec3 vq2 = readHiA(clamp(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), ivec3(0), nh - 1));
+        any_ = vq.x > 1e-4 || vq.y > 1.0 || vq2.x > 1e-4 || vq2.y > 1.0 || vq2.z > 1e-4;
+#else
         uint q = hiId(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1) * 3 - 1, nh);
         uint q2 = hiId(i + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), nh);
         any_ = readFloat(pc.densA, q) > 1e-4 || readFloat(pc.tempA, q) > 1.0 || readFloat(pc.densA, q2) > 1e-4 || readFloat(pc.tempA, q2) > 1.0 || readFloat(pc.flameA, q2) > 1e-4;
+#endif
     }
-    vec3 v = any_ ? sampleHi(i, f, nh) : vec3(0.0);
+    EXACT vec3 v = any_ ? sampleHi(i, f, nh) : vec3(0.0);
     // 表面の放射冷却: 周囲に煤が少ない (放射が逃げる) 所ほど速く冷え、黒い外殻と熱い裂け目ができる
     if (pc.p1.x > 0.0 && v.y > 50.0) {
         int r = max(1, int(pc.p1.z * 2.0 / h + 0.5));
@@ -206,7 +305,7 @@ void main() {
             ivec3 o = ivec3(0);
             o[k >> 1] = (k & 1) != 0 ? r : -r;
             ivec3 q = c + o;
-            float rho = any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, nh)) ? 0.0 : readFloat(pc.densA, CELL(q, uvec3(nh)));
+            float rho = any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, nh)) ? 0.0 : hiDensA(q);
             esc += exp(-pc.p1.y * pc.p1.z * rho);
         }
         v.y *= exp(-pc.p1.x * dt * esc / 6.0);

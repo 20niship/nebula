@@ -65,6 +65,19 @@ struct PyroConfig {
   float radLength    = 0.6f; // 逃げる度合いを調べる距離 [m]
 
   // ── 高解像度場 (upres=2) ──
+  // sparseUpres: 高解像度場 6 本 (密度・温度・炎 × A/B、密では 192 B/cell) を
+  // active-brick 8^3 (粗格子 4^3) + dense brick-map の疎表現で確保する。
+  // 確保 brick は既存 hiMask のある粗セルを含む brick のみで、欠落 brick の読みは
+  // 正確に 0。容量が足りれば密 upres とビット一致する。容量超過時は既存 brick を
+  // 優先して保持し、新規 brick のうち brick 添字の大きい側から落とす
+  // (落とした数は sparseUpresStats().overflowBricks で検出できる)。
+  // sparse on では getOutput*Buffer() は例外を投げる。密場が要る場合は
+  // materializeOutput() か sparseUpresInfo() の疎表現を直接使うこと。
+  // upresExact: upres の移流・補正で融合積和を禁止し、密と疎がビット一致する丸めにする。
+  // sparseUpres on では常に有効。密で true にすると既定 (false) と最下位ビット程度の差が出る。
+  bool upresExact            = false;
+  bool sparseUpres           = false; // init() 前。upres=2 が必要
+  float sparseUpresCapacity  = 0.35f; // init() 前。全 brick 数に対する確保割合 (0,1]。1.0 で全 brick 確保
   int upresEvery   = 1;    // step() 何回 (サブステップ込み) ごとに進めるか
   float upresTurb  = 1.0f; // 格子より細かい渦の強さ
   float upresRate  = 4.0f; // 低周波成分を粗い計算へ寄せる速さ [1/s]

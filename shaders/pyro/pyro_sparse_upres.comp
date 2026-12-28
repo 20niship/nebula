@@ -1,0 +1,163 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#extension GL_GOOGLE_include_directive : enable
+#include "pyro/pyro_pass_common.glsl"
+
+// 疎 upres (PYRO_SPARSE_UPRES) の brick 確保と密展開。
+// brick は高解像度格子で 8^3 セル (粗格子 4^3)。確保判定は既存 hiMask
+// (pyro_upres.comp mode 3) を種にし、mask のある粗セルを含む brick を確保する。
+// 割当は決定的: 保持 brick は前回の slot を維持し、新規 brick は brick 添字順に
+// 空き slot (保持 brick が使っていない slot、slot 順) へ割り当てる。atomic は使わない
+// (prefix sum のみ)。容量超過時は新規 brick のうち添字の大きい側から落とし、
+// 落とした数は stats[2] に残る。
+//
+// #define: SPARSE_MODE
+//   0 classify      : brick ごとに needed / 新規フラグを書く
+//   1 scanBlock     : 256 要素ブロックの inclusive prefix sum (ブロック合計も書く)
+//   2 scanAdd       : 前ブロックまでの合計を足す
+//   3 clearFree     : 空き slot フラグを 1 にする
+//   4 scatterRetained: 保持 brick の slot の空きフラグを落とす
+//   5 buildFreeList : 空き slot を slot 順に並べる
+//   6 finalizeStats : needed/active/overflow を確定する (1 スレッド)
+//   7 assign        : mapCur と brickList を書く (保持 brick の slot は不変なので
+//                     active slot は [0, active) に詰まっているとは限らない。
+//                     読み手は mapCur[brick] == slot で有効性を確認すること)
+//   8 materialize   : 疎な A 場を密バッファへ展開する (欠落 brick は 0)
+//   9 indirectArgs  : upres の indirect dispatch 引数を書く
+#ifndef SPARSE_MODE
+#define SPARSE_MODE 0
+#endif
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint maskIdx, mapPrev, mapCur, listIdx;
+    uint neededIdx, scanIdx, freeScanIdx, freeListIdx;
+    uint statsIdx, blockSumsIdx, capacity, brickCount;
+    uvec4 res;      // 粗い格子の解像度
+    uvec4 brickRes; // brick 格子の解像度
+    uint bufIdx, bufOff, n, sumsOff; // scan 用
+    uint densA, tempA, flameA, densDense;
+    uint tempDense, flameDense, pad0, pad1;
+} pc;
+
+const uint MISSING = 0xFFFFFFFFu;
+
+ivec3 brickCoord(uint b) {
+    ivec3 c;
+    c.x = int(b % pc.brickRes.x);
+    uint t = b / pc.brickRes.x;
+    c.y = int(t % pc.brickRes.y);
+    c.z = int(t / pc.brickRes.y);
+    return c;
+}
+
+#if SPARSE_MODE == 1
+shared uint sScan[256];
+#endif
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+
+#if SPARSE_MODE == 0
+    if (id >= pc.brickCount) return;
+    ivec3 bc = brickCoord(id);
+    bool needed = false;
+    for (int z = 0; z < 4 && !needed; z++)
+        for (int y = 0; y < 4 && !needed; y++)
+            for (int x = 0; x < 4 && !needed; x++) {
+                ivec3 c = bc * 4 + ivec3(x, y, z);
+                if (any(greaterThanEqual(c, ivec3(pc.res.xyz)))) continue;
+                needed = readFloat(pc.maskIdx, CELL(c, pc.res.xyz)) != 0.0;
+            }
+    buffers[pc.neededIdx].data[id] = needed ? 1u : 0u;
+    bool isNew = needed && buffers[pc.mapPrev].data[id] == MISSING;
+    buffers[pc.scanIdx].data[id] = isNew ? 1u : 0u;
+#elif SPARSE_MODE == 1
+    uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+    sScan[gl_LocalInvocationID.x] = i < pc.n ? buffers[pc.bufIdx].data[pc.bufOff + i] : 0u;
+    barrier();
+    for (uint offset = 1u; offset < 256u; offset <<= 1u) {
+        uint v = gl_LocalInvocationID.x >= offset ? sScan[gl_LocalInvocationID.x - offset] : 0u;
+        barrier();
+        sScan[gl_LocalInvocationID.x] += v;
+        barrier();
+    }
+    if (i < pc.n) buffers[pc.bufIdx].data[pc.bufOff + i] = sScan[gl_LocalInvocationID.x];
+    if (gl_LocalInvocationID.x == 255u)
+        buffers[pc.blockSumsIdx].data[pc.sumsOff + gl_WorkGroupID.x] = sScan[255];
+#elif SPARSE_MODE == 2
+    if (id >= pc.n || gl_WorkGroupID.x == 0u) return;
+    buffers[pc.bufIdx].data[pc.bufOff + id] += buffers[pc.blockSumsIdx].data[pc.sumsOff + gl_WorkGroupID.x - 1u];
+#elif SPARSE_MODE == 3
+    if (id >= pc.capacity) return;
+    buffers[pc.freeScanIdx].data[id] = 1u;
+#elif SPARSE_MODE == 4
+    if (id >= pc.brickCount) return;
+    uint slot = buffers[pc.mapPrev].data[id];
+    if (slot != MISSING && buffers[pc.neededIdx].data[id] != 0u)
+        buffers[pc.freeScanIdx].data[slot] = 0u;
+#elif SPARSE_MODE == 5
+    if (id >= pc.capacity) return;
+    uint incl = buffers[pc.freeScanIdx].data[id]; // inclusive scan 済み
+    uint prev = id > 0u ? buffers[pc.freeScanIdx].data[id - 1u] : 0u;
+    if (incl > prev) buffers[pc.freeListIdx].data[incl - 1u] = id;
+#elif SPARSE_MODE == 6
+    if (id != 0u) return;
+    uint prevActive = buffers[pc.statsIdx].data[1];
+    uint newCount = pc.brickCount > 0u ? buffers[pc.scanIdx].data[pc.brickCount - 1u] : 0u;
+    uint freeCount = pc.capacity > 0u ? buffers[pc.freeScanIdx].data[pc.capacity - 1u] : 0u;
+    uint needed = (pc.capacity - freeCount) + newCount; // 保持 brick 数 + 新規 brick 数
+    uint activeCount = min(needed, pc.capacity);
+    buffers[pc.statsIdx].data[0] = needed;
+    buffers[pc.statsIdx].data[1] = activeCount;
+    buffers[pc.statsIdx].data[2] = needed - activeCount;
+    buffers[pc.statsIdx].data[3] = prevActive;
+    buffers[pc.statsIdx].data[4] = freeCount;
+    buffers[pc.statsIdx].data[5] = pc.capacity;
+    buffers[pc.statsIdx].data[6] = pc.brickCount;
+    buffers[pc.statsIdx].data[7] = 0u; // mode 7 が使用中 slot の上端を書く
+#elif SPARSE_MODE == 7
+    if (id >= pc.brickCount) return;
+    if (buffers[pc.neededIdx].data[id] == 0u) {
+        buffers[pc.mapCur].data[id] = MISSING;
+        return;
+    }
+    uint slot = buffers[pc.mapPrev].data[id];
+    if (slot == MISSING) {
+        uint rank = buffers[pc.scanIdx].data[id] - 1u; // 新規 brick の添字順の順位
+        uint freeCount = buffers[pc.statsIdx].data[4];
+        if (rank < freeCount) slot = buffers[pc.freeListIdx].data[rank];
+    }
+    buffers[pc.mapCur].data[id] = slot;
+    if (slot != MISSING) {
+        buffers[pc.listIdx].data[slot] = id;
+        atomicMax(buffers[pc.statsIdx].data[7], slot + 1u); // 最大値は実行順に依らない
+    }
+#elif SPARSE_MODE == 9
+    if (id != 0u) return;
+    // upres mode 0/2 の indirect dispatch 引数 (1 slot = 2 workgroup)。容量ではなく
+    // 使用中 slot の上端まで起動するので、容量を大きく取っても遅くならない
+    buffers[pc.statsIdx].data[8] = buffers[pc.statsIdx].data[7] * 2u;
+    buffers[pc.statsIdx].data[9] = 1u;
+    buffers[pc.statsIdx].data[10] = 1u;
+#elif SPARSE_MODE == 8
+    uvec3 nh = pc.res.xyz * 2u;
+    if (id >= nh.x * nh.y * nh.z) return;
+    uvec3 c;
+    c.x = id % nh.x;
+    uint t = id / nh.x;
+    c.y = t % nh.y;
+    c.z = t / nh.y;
+    uvec3 b = c >> 3u;
+    uint slot = buffers[pc.mapCur].data[b.x + pc.brickRes.x * (b.y + pc.brickRes.y * b.z)];
+    vec3 v = vec3(0.0);
+    if (slot != MISSING) {
+        uvec3 l = c & 7u;
+        uint p = slot * 512u + l.x + 8u * (l.y + 8u * l.z);
+        v = vec3(readFloat(pc.densA, p), readFloat(pc.tempA, p), readFloat(pc.flameA, p));
+    }
+    writeFloat(pc.densDense, id, v.x);
+    writeFloat(pc.tempDense, id, v.y);
+    writeFloat(pc.flameDense, id, v.z);
+#endif
+}

@@ -81,6 +81,15 @@ struct UpresPC {
   uint32_t velIdx, densC, tempC, flameC, densA, tempA, flameA, densB, tempB, flameB, lowD, lowT, lowF, noiseIdx, pad0, maskIdx;
   glm::uvec4 res;
   glm::vec4 p0, p1;
+  uint32_t mapPrev, mapCur, listIdx, statsIdx; // PYRO_SPARSE_UPRES のみ
+};
+// pyro_sparse_upres.comp 用 (brick 確保・scan・密展開)
+struct SparsePC {
+  uint32_t maskIdx, mapPrev, mapCur, listIdx, neededIdx, scanIdx, freeScanIdx, freeListIdx;
+  uint32_t statsIdx, blockSumsIdx, capacity, brickCount;
+  glm::uvec4 res, brickRes;
+  uint32_t bufIdx, bufOff, n, sumsOff;
+  uint32_t densA, tempA, flameA, densDense, tempDense, flameDense, pad0, pad1;
 };
 struct MGPC {
   uint32_t presIdx, divIdx, sdfIdx, level, mgP, mgRhs, mgSolid, pad0, offF, offC, color, openMask;
@@ -144,7 +153,7 @@ ShaderDefines PyroEngine::solidDefines() const {
   return d;
 }
 
-void PyroEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* pcData, uint32_t pcSize, glm::uvec3 groups, const char* label) {
+void PyroEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* pcData, uint32_t pcSize, glm::uvec3 groups, const char* label, VkBuffer indirect, VkDeviceSize indirectOffset) {
 #ifdef NEBULA_GPU_PROFILING
   const bool prof = profEnabled_ && profQueryIndex_ + 1 < kProfMaxQueries;
   if(prof) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, profPool_, profQueryIndex_);
@@ -162,7 +171,8 @@ void PyroEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* p
     descBound_ = true;
   }
   vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize, pcData);
-  vkCmdDispatch(cmd, groups.x, groups.y, groups.z);
+  if(indirect != VK_NULL_HANDLE) vkCmdDispatchIndirect(cmd, indirect, indirectOffset);
+  else vkCmdDispatch(cmd, groups.x, groups.y, groups.z);
   computeBarrier(cmd);
 #ifdef NEBULA_GPU_PROFILING
   if(prof) {
@@ -188,6 +198,9 @@ void PyroEngine::checkConfig() const {
   if(config.combustion && !config.scalars) throw std::runtime_error("PyroEngine: combustion requires scalars");
   if(config.upres == 2 && !config.scalars) throw std::runtime_error("PyroEngine: upres requires scalars");
   if(config.upres != 1 && config.upres != 2) throw std::runtime_error("PyroEngine: upres must be 1 or 2");
+  if(config.sparseUpres && config.upres != 2) throw std::runtime_error("PyroEngine: sparseUpres requires upres=2");
+  if(config.sparseUpres && !(config.sparseUpresCapacity > 0.0f && config.sparseUpresCapacity <= 1.0f))
+    throw std::runtime_error("PyroEngine: sparseUpresCapacity must be in (0, 1]");
 }
 
 void PyroEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool descriptorPool, VkCommandPool cmdPool, VkQueue queue, const std::string& shaderDir) {
@@ -248,11 +261,36 @@ void PyroEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool 
   }
   if(locked_.upres == 2) {
     const uint32_t NH = NC * 8u;
-    hiDens_[0] = add("hiDensA", sizeof(float), NH), hiDens_[1] = add("hiDensB", sizeof(float), NH);
-    hiTemp_[0] = add("hiTempA", sizeof(float), NH), hiTemp_[1] = add("hiTempB", sizeof(float), NH);
-    hiFlame_[0] = add("hiFlameA", sizeof(float), NH), hiFlame_[1] = add("hiFlameB", sizeof(float), NH);
+    uint32_t hiCells  = NH;
+    if(locked_.sparseUpres) {
+      // brick は高解像度 8^3 = 粗格子 4^3。高解像度場 6 本は容量 brick 分の pool になる
+      brickRes_       = (res + 3u) / 4u;
+      brickCount_     = brickRes_.x * brickRes_.y * brickRes_.z;
+      brickCapacity_  = std::clamp(uint32_t(std::ceil(double(locked_.sparseUpresCapacity) * brickCount_)), 1u, brickCount_);
+      hiCells         = brickCapacity_ * 512u;
+      hiMapPrev_      = 0;
+      blockSumsCount_ = 16;
+      for(uint32_t n = brickCount_; n > 256u; n = (n + 255u) / 256u) blockSumsCount_ += (n + 255u) / 256u;
+    }
+    hiDens_[0] = add("hiDensA", sizeof(float), hiCells), hiDens_[1] = add("hiDensB", sizeof(float), hiCells);
+    hiTemp_[0] = add("hiTempA", sizeof(float), hiCells), hiTemp_[1] = add("hiTempB", sizeof(float), hiCells);
+    hiFlame_[0] = add("hiFlameA", sizeof(float), hiCells), hiFlame_[1] = add("hiFlameB", sizeof(float), hiCells);
     lowD_ = add("hiLowD", sizeof(float), NC), lowT_ = add("hiLowT", sizeof(float), NC), lowF_ = add("hiLowF", sizeof(float), NC);
     upresMask_ = add("hiMask", sizeof(float), NC);
+    if(locked_.sparseUpres) {
+      hiBrickMap_[0] = add("hiBrickMap0", sizeof(uint32_t), brickCount_);
+      hiBrickMap_[1] = add("hiBrickMap1", sizeof(uint32_t), brickCount_);
+      const std::vector<uint32_t> missing(brickCount_, 0xFFFFFFFFu);
+      attrBuf_.upload("hiBrickMap0", missing.data(), missing.size() * sizeof(uint32_t), cmdPool_, queue_);
+      attrBuf_.upload("hiBrickMap1", missing.data(), missing.size() * sizeof(uint32_t), cmdPool_, queue_);
+      hiBrickList_      = add("hiBrickList", sizeof(uint32_t), brickCapacity_);
+      hiBrickNeeded_    = add("hiBrickNeeded", sizeof(uint32_t), brickCount_);
+      hiBrickScan_      = add("hiBrickScan", sizeof(uint32_t), brickCount_);
+      hiBrickFreeScan_ = add("hiBrickFreeScan", sizeof(uint32_t), brickCapacity_);
+      hiBrickFreeList_ = add("hiBrickFreeList", sizeof(uint32_t), brickCapacity_);
+      hiBrickStats_     = add("hiBrickStats", sizeof(uint32_t), 12); // [8..10] は indirect 引数
+      hiBrickBlockSums_ = add("hiBrickBlockSums", sizeof(uint32_t), blockSumsCount_);
+    }
   }
 
   buoyancy_          = std::make_shared<BuoyancyForce>();
@@ -273,6 +311,12 @@ void PyroEngine::cleanup() {
   cleanupEngineBase();
   // 次の init() のために戻す
   colliderSDFIdx_ = rotSdfIdx_ = solidMaskIdx_ = 0;
+  hiBrickMap_[0] = hiBrickMap_[1] = hiBrickList_ = hiBrickNeeded_ = hiBrickScan_ = 0;
+  hiBrickFreeScan_ = hiBrickFreeList_ = hiBrickStats_ = hiBrickBlockSums_ = 0;
+  hiDense_[0] = hiDense_[1] = hiDense_[2] = 0;
+  brickRes_ = glm::uvec3(0);
+  brickCount_ = brickCapacity_ = blockSumsCount_ = 0;
+  hiMapPrev_ = 0;
   hasCollider_ = moving_ = solidDirty_ = false;
   extraForceDefines_.clear();
   time_ = upresDt_ = 0.0f;
@@ -516,13 +560,150 @@ void PyroEngine::post(VkCommandBuffer cmd, const detail::PyroSimPC& pc) {
   dispatch(cmd, pipeline("pyro/pyro_post.comp", d), &p, sizeof(p), {nGroups(), 1u, 1u}, "post");
 }
 
+void PyroEngine::dispatchScan(VkCommandBuffer cmd, uint32_t bufIdx, uint32_t n, const char* label) {
+  // inclusive prefix sum。256 要素ブロック scan + ブロック合計の再帰 scan + 加算。
+  struct Level {
+    uint32_t buf, off, len, sumsOff;
+  };
+  std::vector<Level> levels;
+  uint32_t buf = bufIdx, off = 0, len = n, sumsOff = 0;
+  while(true) {
+    SparsePC p{};
+    p.statsIdx = hiBrickStats_, p.blockSumsIdx = hiBrickBlockSums_;
+    p.bufIdx = buf, p.bufOff = off, p.n = len, p.sumsOff = sumsOff;
+    dispatch(cmd, pipeline("pyro/pyro_sparse_upres.comp", {{"SPARSE_MODE", "1"}}), &p, sizeof(p), {grp(len, 256u), 1u, 1u}, label);
+    if(len <= 256u) break;
+    levels.push_back({buf, off, len, sumsOff});
+    const uint32_t nBlocks = grp(len, 256u);
+    buf = hiBrickBlockSums_, off = sumsOff, len = nBlocks, sumsOff += nBlocks;
+  }
+  for(auto it = levels.rbegin(); it != levels.rend(); ++it) {
+    SparsePC p{};
+    p.statsIdx = hiBrickStats_, p.blockSumsIdx = hiBrickBlockSums_;
+    p.bufIdx = it->buf, p.bufOff = it->off, p.n = it->len, p.sumsOff = it->sumsOff;
+    dispatch(cmd, pipeline("pyro/pyro_sparse_upres.comp", {{"SPARSE_MODE", "2"}}), &p, sizeof(p), {grp(it->len, 256u), 1u, 1u}, label);
+  }
+}
+
+void PyroEngine::allocateSparseBricks(VkCommandBuffer cmd) {
+  const glm::uvec3 r = gridRes();
+  SparsePC p{};
+  p.maskIdx = upresMask_, p.mapPrev = hiBrickMap_[hiMapPrev_], p.mapCur = hiBrickMap_[1 - hiMapPrev_];
+  p.listIdx = hiBrickList_, p.neededIdx = hiBrickNeeded_, p.scanIdx = hiBrickScan_;
+  p.freeScanIdx = hiBrickFreeScan_, p.freeListIdx = hiBrickFreeList_;
+  p.statsIdx = hiBrickStats_, p.blockSumsIdx = hiBrickBlockSums_;
+  p.capacity = brickCapacity_, p.brickCount = brickCount_;
+  p.res = glm::uvec4(r, 0u), p.brickRes = glm::uvec4(brickRes_, 0u);
+  auto run = [&](int mode, uint32_t n, const char* label) {
+    dispatch(cmd, pipeline("pyro/pyro_sparse_upres.comp", {{"SPARSE_MODE", std::to_string(mode)}}), &p, sizeof(p), {grp(std::max(n, 1u), 256u), 1u, 1u}, label);
+  };
+  run(0, brickCount_, "upres_sparse_classify");       // needed / 新規フラグ
+  dispatchScan(cmd, hiBrickScan_, brickCount_, "upres_sparse_scan");
+  run(3, brickCapacity_, "upres_sparse_alloc");       // 空きフラグ初期化
+  run(4, brickCount_, "upres_sparse_alloc");          // 保持 slot の空きフラグを落とす
+  dispatchScan(cmd, hiBrickFreeScan_, brickCapacity_, "upres_sparse_scan");
+  run(5, brickCapacity_, "upres_sparse_alloc");       // 空き slot 一覧 (slot 順)
+  run(6, 1, "upres_sparse_alloc");                    // stats 確定
+  run(7, brickCount_, "upres_sparse_alloc");          // mapCur / list 書き込み
+  run(9, 1, "upres_sparse_alloc");                    // indirect 引数
+  VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+
 void PyroEngine::upres(VkCommandBuffer cmd, float dt) {
   const glm::uvec3 r = gridRes();
   UpresPC p{velIdx_[cur_], densityIdx_[cur_], temperatureIdx_[cur_], flameIdx_, hiDens_[0], hiTemp_[0], hiFlame_[0], hiDens_[1], hiTemp_[1], hiFlame_[1], lowD_, lowT_, lowF_, noiseIdx_, 0u, upresMask_,
-            glm::uvec4(r, 0u), glm::vec4(dt, cellSize, config.upresTurb, config.upresRate), glm::vec4(config.upresShell, config.radEscape ? config.radOpacity : 0.0f, config.radLength, time_)};
+            glm::uvec4(r, 0u), glm::vec4(dt, cellSize, config.upresTurb, config.upresRate), glm::vec4(config.upresShell, config.radEscape ? config.radOpacity : 0.0f, config.radLength, time_),
+            hiBrickMap_[hiMapPrev_], hiBrickMap_[1 - hiMapPrev_], hiBrickList_, hiBrickStats_};
   static const char* kUpresLabels[4] = {"upres_advect", "upres_low", "upres_correct", "upres_mask"};
-  for(int mode : {3, 0, 1, 2}) // 3: 物がある粗いセルの印
-    dispatch(cmd, pipeline("pyro/pyro_upres.comp", {{"UPRES_MODE", std::to_string(mode)}}), &p, sizeof(p), grp3(mode == 1 || mode == 3 ? r : r * 2u), kUpresLabels[mode]);
+  dispatch(cmd, pipeline("pyro/pyro_upres.comp", {{"UPRES_MODE", "3"}}), &p, sizeof(p), grp3(r), kUpresLabels[3]);
+  if(locked_.sparseUpres) allocateSparseBricks(cmd);
+  for(int mode : {0, 1, 2}) {
+    ShaderDefines d{{"UPRES_MODE", std::to_string(mode)}};
+    glm::uvec3 groups = grp3(mode == 1 ? r : r * 2u);
+    if(config.upresExact || locked_.sparseUpres) d.push_back({"PYRO_UPRES_EXACT", "1"});
+    VkBuffer indirect = VK_NULL_HANDLE;
+    if(locked_.sparseUpres) {
+      d.push_back({"PYRO_SPARSE_UPRES", "1"});
+      if(mode != 1) indirect = attrBuf_.getBuffer("hiBrickStats"); // 使用中 slot の上端まで
+    }
+    dispatch(cmd, pipeline("pyro/pyro_upres.comp", d), &p, sizeof(p), groups, kUpresLabels[mode], indirect, 8 * sizeof(uint32_t));
+  }
+  if(locked_.sparseUpres) hiMapPrev_ = 1 - hiMapPrev_; // 今回の map が次回の A の配置になる
+}
+
+// ── 疎 upres の出力 API ───────────────────────────────────────────────────
+
+VkBuffer PyroEngine::getOutputDensityBuffer() const {
+  if(locked_.sparseUpres) throw std::runtime_error("PyroEngine: getOutputDensityBuffer is unavailable with sparseUpres; use materializeOutput() or sparseUpresInfo()");
+  return locked_.upres == 2 ? attrBuf_.getBuffer("hiDensA") : getDensityBuffer();
+}
+VkBuffer PyroEngine::getOutputTemperatureBuffer() const {
+  if(locked_.sparseUpres) throw std::runtime_error("PyroEngine: getOutputTemperatureBuffer is unavailable with sparseUpres; use materializeOutput() or sparseUpresInfo()");
+  return locked_.upres == 2 ? attrBuf_.getBuffer("hiTempA") : getTemperatureBuffer();
+}
+VkBuffer PyroEngine::getOutputFlameBuffer() const {
+  if(locked_.sparseUpres) throw std::runtime_error("PyroEngine: getOutputFlameBuffer is unavailable with sparseUpres; use materializeOutput() or sparseUpresInfo()");
+  return locked_.upres == 2 ? attrBuf_.getBuffer("hiFlameA") : getFlameBuffer();
+}
+
+PyroEngine::SparseUpresInfo PyroEngine::sparseUpresInfo() const {
+  SparseUpresInfo info;
+  if(!locked_.sparseUpres) return info;
+  info.enabled         = true;
+  info.brickRes        = brickRes_;
+  info.totalBricks     = brickCount_;
+  info.capacityBricks  = brickCapacity_;
+  info.brickMap        = attrBuf_.getBuffer(hiMapPrev_ == 0 ? "hiBrickMap0" : "hiBrickMap1");
+  info.brickList       = attrBuf_.getBuffer("hiBrickList");
+  info.stats           = attrBuf_.getBuffer("hiBrickStats");
+  info.poolDensity     = attrBuf_.getBuffer("hiDensA");
+  info.poolTemperature = attrBuf_.getBuffer("hiTempA");
+  info.poolFlame       = attrBuf_.getBuffer("hiFlameA");
+  const uint64_t cap = brickCapacity_, nb = brickCount_;
+  info.allocatedBytes  = 6 * cap * 512 * 4      // pool 6 本
+                       + 2 * nb * 4             // brickMap 2 面
+                       + nb * 4 * 2             // needed + scan
+                       + cap * 4 * 3            // list + freeScan + freeList
+                       + uint64_t(blockSumsCount_) * 4 + 12 * 4;
+  if(hiDense_[0] != 0) info.materializeBytes = 3ull * totalCells() * 8 * 4;
+  return info;
+}
+
+PyroEngine::SparseUpresStats PyroEngine::sparseUpresStats() const {
+  SparseUpresStats s;
+  if(!locked_.sparseUpres) return s;
+  uint32_t raw[8] = {};
+  readBufferToCPU(attrBuf_.getBuffer("hiBrickStats"), raw, sizeof(raw));
+  s.neededBricks = raw[0], s.activeBricks = raw[1], s.overflowBricks = raw[2];
+  return s;
+}
+
+PyroEngine::OutputBuffers PyroEngine::materializeOutput(VkCommandBuffer cmd) {
+  if(!locked_.sparseUpres) return {getOutputDensityBuffer(), getOutputTemperatureBuffer(), getOutputFlameBuffer()};
+  if(hiDense_[0] == 0) {
+    const uint32_t NH = totalCells() * 8u;
+    hiDense_[0] = attrBuf_.addAttribute("hiDenseDens", sizeof(float), NH);
+    hiDense_[1] = attrBuf_.addAttribute("hiDenseTemp", sizeof(float), NH);
+    hiDense_[2] = attrBuf_.addAttribute("hiDenseFlame", sizeof(float), NH);
+  }
+  SparsePC p{};
+  p.mapCur = hiBrickMap_[hiMapPrev_]; // 現在の A の配置
+  p.statsIdx = hiBrickStats_, p.blockSumsIdx = hiBrickBlockSums_;
+  p.capacity = brickCapacity_, p.brickCount = brickCount_;
+  p.res = glm::uvec4(gridRes(), 0u), p.brickRes = glm::uvec4(brickRes_, 0u);
+  p.densA = hiDens_[0], p.tempA = hiTemp_[0], p.flameA = hiFlame_[0];
+  p.densDense = hiDense_[0], p.tempDense = hiDense_[1], p.flameDense = hiDense_[2];
+  // step() の外から呼ばれるので bind 省略の状態をリセットして明示的に積む
+  lastPipeline_ = nullptr;
+  descBound_    = false;
+  dispatch(cmd, pipeline("pyro/pyro_sparse_upres.comp", {{"SPARSE_MODE", "8"}}), &p, sizeof(p),
+           {grp(totalCells() * 8u, 256u), 1u, 1u}, "upres_sparse_materialize");
+  lastPipeline_ = nullptr;
+  descBound_    = false;
+  return {attrBuf_.getBuffer("hiDenseDens"), attrBuf_.getBuffer("hiDenseTemp"), attrBuf_.getBuffer("hiDenseFlame")};
 }
 
 // ── GPUパス単位プロファイリング ──────────────────────────────────────────
@@ -638,8 +819,9 @@ void PyroEngine::step(VkCommandBuffer cmd, float dt) {
   FrameMark;
   checkConfig();
   const PyroConfig &c = config, &l = locked_;
-  if(c.scalars != l.scalars || c.vorticity != l.vorticity || c.expansion != l.expansion || c.macCormack != l.macCormack || c.multigrid != l.multigrid || c.upres != l.upres)
-    throw std::runtime_error("PyroEngine: scalars / vorticity / expansion / macCormack / multigrid / upres cannot change after init()");
+  if(c.scalars != l.scalars || c.vorticity != l.vorticity || c.expansion != l.expansion || c.macCormack != l.macCormack || c.multigrid != l.multigrid || c.upres != l.upres ||
+     c.sparseUpres != l.sparseUpres || c.sparseUpresCapacity != l.sparseUpresCapacity)
+    throw std::runtime_error("PyroEngine: scalars / vorticity / expansion / macCormack / multigrid / upres / sparseUpres cannot change after init()");
   updateForceDefines();
   lastPipeline_ = nullptr;
   descBound_    = false;

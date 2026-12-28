@@ -157,7 +157,8 @@ struct LBMConfig {
   std::array<double, 3> solidVelocity{0.0, 0.0, 0.0};
 
   // sparse brick: 一辺 brickSize の brick 単位で、流体を含まない brick の
-  // dispatch を省略する。0 で無効 (全セル dispatch)。
+  // dispatch を省略する。0 で無効 (全セル dispatch)。確保量は減らない
+  // (分布関数・flags は密格子のまま、brick リスト分だけ増える)。
   int brickSize = 0;
   // 全域質量補正の間隔 [step]。0 で無効 (既定)。正の値では、その
   // 間隔ごとに流体総質量を GPU reduction で測り、初期質量との比で
@@ -173,6 +174,24 @@ struct LBMConfig {
   // Fast プリセットでも自動では有効にしない: fan の周方向速度 (r=60) が
   // 合格範囲を外れたため (docs/LBM.md)。
   int massCorrectionInterval = 0;
+  // sparse blocks (真の疎確保): 一辺 sparseBlockSize (2 の冪、4/8/16/32)
+  // のブロック単位で、流体セルとその近傍 (最大速度以内の
+  // スロット) を含む
+  // ブロックだけに分布関数を確保する。非活性ブロックの人口は静止平衡
+  // w_i を暗黙値として読み書きを省略するため、密格子と結果が一致する
+  // (FP16 でも格納ビット列が同じスロットに置かれるだけ)。flags は
+  // 1 B/cell のまま密に持つ。0 で無効 (既定、従来と同一)。
+  // 制約 (validateConfig / init / setColliders で理由付きエラー):
+  //   - domain decomposition と併用不可 (タイルごとのブロック表が未実装)
+  //   - Collider と併用不可 (flags が毎ステップ変わり、非活性ブロック
+  //     内に新たに流体セルが現れる場合を静的ブロック表で保証できない)
+  //   - 固体・非活性マスクは init() 前に設定すること。init() 後に
+  //     マスクを変えて活性ブロック数が確保容量を超える場合はエラー
+  //     (容量内ならブロック表を作り直して追従する)
+  // brickSize (dispatch 省略) とは併用でき、疎な領域では併用が推奨
+  // (確保量と dispatch 数の両方が減る)。slow_list は容量 4 B/cell の
+  // 密リストを持つため sparse blocks 有効時は無効化される。
+  int sparseBlockSize = 0;
   // domain decomposition: 各軸のタイル数 (1,1,1 で無効)。
   // 単一 GPU 上でタイルごとに別バッファを持ち、halo exchange カーネルで
   // 境界層を交換する。AA/AB 両対応、sparse とは併用不可 (brick リストが
@@ -247,6 +266,12 @@ struct LBMMemoryReport {
   size_t totalBytes = 0;
   double bytesPerCell = 0.0;          // 理論値 (halo 固定費を除く)
   double allocatedBytesPerCell = 0.0; // 実確保量 / 公称セル数
+  // sparse blocks (config.sparseBlockSize > 0 のときのみ非ゼロ)。
+  // compactCells は分布関数を確保したセル数 (活性ブロック数 x
+  // ブロック内セル数。確保容量が活性分より大きい場合は容量側)。
+  size_t sparseTotalBlocks  = 0;
+  size_t sparseActiveBlocks = 0;
+  size_t sparseCompactCells = 0;
   std::string describe() const;
 };
 

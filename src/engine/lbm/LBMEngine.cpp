@@ -229,6 +229,15 @@ BufferLayout bufferLayout(const LBMConfig& cfg, const LBMLatticeInfo& info,
   return layout;
 }
 
+// sparse blocks 有効時は内部 x 寸法をブロック一辺の倍数へパディングする
+// (行テーブル引きを除算なしにするため。lbm_common.glsl 参照)。
+// 無効時はそのまま返す。
+int sparsePaddedInternalX(const LBMConfig& cfg, int internalX) {
+  if(cfg.sparseBlockSize <= 0) return internalX;
+  const int bs = cfg.sparseBlockSize;
+  return ((internalX + bs - 1) / bs) * bs;
+}
+
 std::vector<size_t> tileInternalCells(const LBMConfig& cfg,
                                       const LBMLatticeInfo& info) {
   const auto hv = haloVec(info);
@@ -236,7 +245,8 @@ std::vector<size_t> tileInternalCells(const LBMConfig& cfg,
   for(const auto& sz : splitAxis(cfg.nz, cfg.tiles[2]))
     for(const auto& sy : splitAxis(cfg.ny, cfg.tiles[1]))
       for(const auto& sx : splitAxis(cfg.nx, cfg.tiles[0]))
-        out.push_back(static_cast<size_t>(sx.second + 2 * hv[0]) *
+        out.push_back(static_cast<size_t>(
+                          sparsePaddedInternalX(cfg, sx.second + 2 * hv[0])) *
                       static_cast<size_t>(sy.second + 2 * hv[1]) *
                       static_cast<size_t>(sz.second + 2 * hv[2]));
   return out;
@@ -265,9 +275,27 @@ size_t slowAuxBytesFor(size_t cells) {
 }
 
 bool slowListEligible(const LBMConfig& cfg) {
+  // sparse blocks (真の疎確保) では slow リスト容量 4 B/cell の密確保が
+  // 省メモリの趣旨に反するため無効化する (dispatch 省略は brickSize との
+  // 併用で代替する)
   return cfg.streaming == LBMStreaming::AA &&
          cfg.storage == LBMStorage::FP16 && cfg.brickSize == 0 &&
+         cfg.sparseBlockSize == 0 &&
          cfg.tiles[0] == 1 && cfg.tiles[1] == 1 && cfg.tiles[2] == 1;
+}
+
+// sparse blocks の行テーブルバイト数 (単一タイル前提。エントリ数は
+// (パディング済み内部 x 寸法 / 一辺) x 内部 y 寸法 x 内部 z 寸法で、
+// 4/bs B/cell)。無効時は 0。
+size_t sparseBlockTableBytes(const LBMConfig& cfg, const LBMLatticeInfo& info) {
+  if(cfg.sparseBlockSize <= 0) return 0;
+  const auto hv = haloVec(info);
+  const size_t bs = static_cast<size_t>(cfg.sparseBlockSize);
+  const size_t nbX =
+      static_cast<size_t>(sparsePaddedInternalX(cfg, cfg.nx + 2 * hv[0])) / bs;
+  const size_t iy = static_cast<size_t>(cfg.ny + 2 * hv[1]);
+  const size_t iz = static_cast<size_t>(cfg.nz + 2 * hv[2]);
+  return nbX * iy * iz * sizeof(uint32_t);
 }
 
 // 分割するか決める。判定対象は init() 時点で分かる論理バッファ
@@ -275,18 +303,23 @@ bool slowListEligible(const LBMConfig& cfg) {
 // 初期場 / Collider バッファ。後から追加されるバッファ (Collider を
 // init 後に有効化、メッシュ SDF、初期場を init 後に設定) が単一上限を
 // 超える場合は、確保時に理由付きエラーにする。
+// distCells: タイルごとの分布関数セル数 (sparse blocks 時は圧縮セル数。
+// 空なら internals と同じ密確保として扱う)
 SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cells,
                     const std::vector<size_t>& internals, bool native16,
                     bool includeCollider, bool includeInitField,
-                    bool includeSlowList) {
+                    bool includeSlowList,
+                    const std::vector<size_t>& distCells = {}) {
   SplitPlan plan;
   plan.threshold  = cfg.maxBufferBytes != 0 ? cfg.maxBufferBytes : kAutoSplitThreshold;
   plan.chunkBytes = std::min(floorPow2Size(plan.threshold), kMaxChunkBytes);
   plan.chunkLog2  = log2Pow2Size(plan.chunkBytes);
   const BufferLayout layout = bufferLayout(cfg, info, native16);
   auto exceeds = [&](size_t bytes) { return bytes > plan.threshold; };
-  for(size_t internal : internals) {
-    if(exceeds(layout.planes * internal * layout.distElem)) plan.split = true;
+  for(size_t ti = 0; ti < internals.size(); ++ti) {
+    const size_t internal = internals[ti];
+    const size_t distCell = distCells.empty() ? internal : distCells[ti];
+    if(exceeds(layout.planes * distCell * layout.distElem)) plan.split = true;
     if(exceeds(ceilDivSize(internal, layout.auxElem) * layout.auxElem)) plan.split = true;
     if(includeCollider) {
       if(exceeds(internal * 12)) plan.split = true; // wallVel
@@ -294,6 +327,7 @@ SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cel
         plan.split = true; // baseFlags
     }
   }
+  if(exceeds(sparseBlockTableBytes(cfg, info))) plan.split = true;
   if(exceeds(cells * 16)) plan.split = true; // macro (遅延確保だが予約する)
   if(includeInitField && exceeds(cells * 16)) plan.split = true;
   if(cfg.brickSize > 0 && exceeds(totalBrickCount(cfg) * 12)) plan.split = true;
@@ -321,15 +355,18 @@ size_t linearChunkCount(size_t bytes, size_t elem, const SplitPlan& plan) {
 size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cells,
                      const std::vector<size_t>& internals, bool native16,
                      const SplitPlan& plan, bool colliders, bool includeInitField,
-                     size_t extraChunks, bool includeSlowList) {
+                     size_t extraChunks, bool includeSlowList,
+                     const std::vector<size_t>& distCells = {}) {
   const BufferLayout layout = bufferLayout(cfg, info, native16);
   const size_t nDistBuf     = (cfg.streaming == LBMStreaming::AB) ? 2 : 1;
   size_t total              = extraChunks;
-  for(size_t internal : internals) {
+  for(size_t ti = 0; ti < internals.size(); ++ti) {
+    const size_t internal = internals[ti];
+    const size_t distCell = distCells.empty() ? internal : distCells[ti];
     size_t distChunks = 1;
     if(plan.split) {
       const size_t chunkElems = plan.chunkBytes / layout.distElem;
-      distChunks              = layout.planes * ceilDivSize(internal, chunkElems);
+      distChunks              = layout.planes * ceilDivSize(distCell, chunkElems);
     }
     total += nDistBuf * distChunks;
     total += linearChunkCount(internal, layout.auxElem, plan); // flags
@@ -342,6 +379,9 @@ size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t ce
   if(includeInitField) total += linearChunkCount(cells * 16, layout.auxElem, plan);
   if(cfg.brickSize > 0)
     total += linearChunkCount(totalBrickCount(cfg) * 12, layout.auxElem, plan);
+  if(cfg.sparseBlockSize > 0)
+    total += linearChunkCount(sparseBlockTableBytes(cfg, info),
+                              layout.auxElem, plan);
   if(cfg.computeSolidForce) {
     total += linearChunkCount(cells * 12, layout.auxElem, plan);
     total += linearChunkCount(ceilDivSize(cells, 256) * 16, layout.auxElem, plan);
@@ -427,11 +467,28 @@ void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
   if(cfg.brickSize < 0 || cfg.brickSize == 1) fail("brickSize must be 0 (disabled) or >= 2");
   if(cfg.massCorrectionInterval < 0)
     fail("massCorrectionInterval must be >= 0 (0 = disabled)");
+  if(cfg.massCorrectionInterval > 0 && cfg.sparseBlockSize > 0)
+    fail("massCorrectionInterval cannot be combined with sparseBlockSize "
+         "(the mass passes are not verified on compact storage)");
   if(cfg.massCorrectionInterval > 0 && cfg.brickSize > 0)
     fail("massCorrectionInterval cannot be combined with sparse brickSize "
          "(the mass reduction walks the owned cell set, which the brick "
          "dispatch does not cover)");
   const bool decomposed = cfg.tiles[0] > 1 || cfg.tiles[1] > 1 || cfg.tiles[2] > 1;
+  if(cfg.sparseBlockSize != 0) {
+    const int bs = cfg.sparseBlockSize;
+    if(bs < 4 || bs > 32 || (bs & (bs - 1)) != 0)
+      fail("sparseBlockSize must be 0 (disabled) or a power of two in [4, 32] "
+           "(got " + std::to_string(bs) + ")");
+    if(bs < info.maxSpeed)
+      fail("sparseBlockSize must be >= lattice max speed (" +
+           std::to_string(info.maxSpeed) +
+           ") so one-block dilation covers every neighbour slot");
+    if(decomposed)
+      fail("sparse blocks (sparseBlockSize) cannot be combined with domain "
+           "decomposition (per-tile block tables and halo exchange between "
+           "different compact layouts are not implemented)");
+  }
   if(cfg.brickSize > 0 && decomposed)
     fail("sparse brick skipping cannot be combined with domain decomposition "
          "(the brick list is built in global coordinates and a brick may span "
@@ -465,7 +522,8 @@ void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
   for(const auto& sx : splitAxis(cfg.nx, cfg.tiles[0]))
     for(const auto& sy : splitAxis(cfg.ny, cfg.tiles[1]))
       for(const auto& sz : splitAxis(cfg.nz, cfg.tiles[2])) {
-        const size_t ix = static_cast<size_t>(sx.second + 2 * hv[0]);
+        const size_t ix = static_cast<size_t>(
+            sparsePaddedInternalX(cfg, sx.second + 2 * hv[0]));
         const size_t iy = static_cast<size_t>(sy.second + 2 * hv[1]);
         const size_t iz = static_cast<size_t>(sz.second + 2 * hv[2]);
         // 軸長異常: 座標は int、fast path の strideZ = ix*iy は int32
@@ -497,16 +555,21 @@ void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
                                                     false, 0,
                                                     slowListEligible(cfg)));
   }
-  if(!splitCertain) {
-    for(size_t internal : internals)
-      if(internal > std::numeric_limits<uint32_t>::max() /
-                        static_cast<size_t>(info.q))
-        fail("tile internal cell count too large for uint32 plane-offset "
-             "indexing without split buffers; set config.maxBufferBytes "
-             "small enough to force split buffers (or use domain "
-             "domain decomposition)");
+  // sparse blocks では分布関数の実確保量がマスク依存で validateConfig
+  // からは分からないため、plane offset 上限と bindless 予算は init() が
+  // 圧縮セル数で再検査する (ここでは密確保前提の保守的判定をしない)
+  if(cfg.sparseBlockSize == 0) {
+    if(!splitCertain) {
+      for(size_t internal : internals)
+        if(internal > std::numeric_limits<uint32_t>::max() /
+                          static_cast<size_t>(info.q))
+          fail("tile internal cell count too large for uint32 plane-offset "
+               "indexing without split buffers; set config.maxBufferBytes "
+               "small enough to force split buffers (or use domain "
+               "domain decomposition)");
+    }
+    if(minBuffers > MAX_BINDLESS_BUFFERS) fail(bindlessBudgetMessage(minBuffers));
   }
-  if(minBuffers > MAX_BINDLESS_BUFFERS) fail(bindlessBudgetMessage(minBuffers));
 }
 
 ShaderDefines LBMEngine::baseDefines() const {
@@ -532,6 +595,9 @@ ShaderDefines LBMEngine::baseDefines() const {
     defines.push_back({"LBM_STORAGE_FP32", "1"});
   }
   if(config.les) defines.push_back({"LBM_LES", "1"});
+  // sparse blocks (真の疎確保。既定 off。有効時は全 LBM カーネルが
+  // lbmDistAddr 経由でブロック表を引くため auxDefines にも残す)
+  if(config.sparseBlockSize > 0) defines.push_back({"LBM_SPARSE_BLOCKS", "1"});
   // 出口 sponge 層 (既定 off。有効な面だけ define を付け、step カーネルの
   // 衝突後・streaming 前に人口を参照平衡へ緩和する。設定は init 前に
   // 行うこと。既定構成では define が付かず従来と同一)
@@ -603,7 +669,7 @@ bool LBMEngine::hasBenchDefine(const char* name) const {
 bool LBMEngine::implicitWallsEnabled() const {
   return config.preset == LBMPreset::Fast &&
          config.streaming == LBMStreaming::AA && !config.computeSolidForce &&
-         config.brickSize == 0 && !decomposed_ &&
+         config.brickSize == 0 && config.sparseBlockSize == 0 && !decomposed_ &&
          config.solidVelocity == std::array<double, 3>{0.0, 0.0, 0.0};
 }
 
@@ -637,6 +703,7 @@ bool LBMEngine::slowListActive() const {
   // そのまま slow_list を使う。clearColliders() 後も GPU 構築経路の
   // まま flags に対応するリストを作る)。
   if(config.brickSize > 0) return false; // sparse
+  if(config.sparseBlockSize > 0) return false; // 疎確保 (リスト容量が密)
   if(config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1)
     return false; // domain decomposition
   // 既定は AA + FP16 のみ (AB は実 GPU 実測で -7〜8%)。
@@ -1024,7 +1091,17 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
       throw std::runtime_error(
           "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
           "domain decomposition");
+    if(config.sparseBlockSize > 0)
+      throw std::runtime_error(
+          "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
+          "sparse blocks (the slow list capacity is a dense 4 B/cell)");
   }
+  if(config.sparseBlockSize > 0 && collidersEnabled_)
+    throw std::runtime_error(
+        "LBMEngine: sparse blocks (sparseBlockSize) cannot be combined with "
+        "colliders (collider flags change every step, so a static block "
+        "table cannot guarantee that newly exposed fluid cells lie in "
+        "allocated blocks; use a static solid/inactive mask instead)");
   for(const auto& e : emitters_) validateEmitter(*e);
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   shaderDir_  = shaderDir;
@@ -1064,21 +1141,40 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
   (void)transferChunkBytes(); // hostTransferChunkBytes の妥当性検査
   ensureMaskBits();
 
+  // sparse blocks: 現在のマスクからブロック表を構築し、分布関数の
+  // 確保容量 (圧縮セル数) を確定する。流体が無い場合も 1 ブロック分は
+  // 確保する (plane stride 0 を避ける)
+  std::vector<size_t> distCells;
+  if(config.sparseBlockSize > 0) {
+    const size_t bs         = static_cast<size_t>(config.sparseBlockSize);
+    const size_t blockCells = (info.dim == 2) ? bs * bs : bs * bs * bs;
+    const size_t active     = buildSparseBlockTable();
+    sparseCompactCells_     = std::max<size_t>(active, 1) * blockCells;
+    if(sparseCompactCells_ > std::numeric_limits<uint32_t>::max())
+      throw std::runtime_error(
+          "LBMEngine: sparse blocks compact cell count exceeds uint32 "
+          "shader indexing; increase sparseBlockSize or shrink the domain");
+    distCells = {sparseCompactCells_};
+  }
+
   // 分割バッファ計画を確定し、bindless 予算を実 variant で検査する
   // (validateConfig は native/packed 両 variant の保守的判定のみ)。
   const std::vector<size_t> internals = tileInternalCells(config, info);
   const SplitPlan plan = planSplit(config, info, cells(), internals, fp16Native_,
                                    collidersEnabled_, initialField_ != nullptr,
-                                   slowListActive());
+                                   slowListActive(), distCells);
   split_          = plan.split;
   chunkBytes_     = plan.chunkBytes;
   chunkLog2_      = plan.chunkLog2;
   splitThreshold_ = plan.threshold;
   // validateConfig は Collider / bench define を知らない保守的判定の
   // ため、実 variant で分割しないことが確定した時点でタイル内部
-  // セル数の旧上限 ((2^32-1)/Q) を再検査する
-  if(!split_)
-    for(size_t internal : internals)
+  // セル数の旧上限 ((2^32-1)/Q) を再検査する。sparse blocks では
+  // plane offset は圧縮セル数基準になる
+  if(!split_) {
+    const std::vector<size_t>& planeCells =
+        distCells.empty() ? internals : distCells;
+    for(size_t internal : planeCells)
       if(internal > std::numeric_limits<uint32_t>::max() /
                         static_cast<size_t>(info.q))
         throw std::runtime_error(
@@ -1086,11 +1182,12 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
             "plane-offset indexing without split buffers; set "
             "config.maxBufferBytes small enough to force split buffers "
             "(or use domain decomposition)");
+  }
   {
     const size_t buffers = countBindless(config, info, cells(), internals,
                                          fp16Native_, plan, collidersEnabled_,
                                          initialField_ != nullptr, 0,
-                                         slowListActive());
+                                         slowListActive(), distCells);
     if(buffers > MAX_BINDLESS_BUFFERS)
       throw std::runtime_error("LBMEngine: " + bindlessBudgetMessage(buffers));
   }
@@ -1110,12 +1207,17 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
         Tile tile;
         tile.origin   = {sx.first, sy.first, sz.first};
         tile.size     = {sx.second, sy.second, sz.second};
-        tile.internal = {sx.second + 2 * hv[0], sy.second + 2 * hv[1], sz.second + 2 * hv[2]};
+        tile.internal = {sparsePaddedInternalX(config, sx.second + 2 * hv[0]),
+                         sy.second + 2 * hv[1], sz.second + 2 * hv[2]};
         tile.internalCells = static_cast<size_t>(tile.internal[0]) * tile.internal[1] *
                              tile.internal[2];
         const std::string suffix = "_t" + std::to_string(tileIndex++);
         const VkDeviceSize elem  = static_cast<VkDeviceSize>(layout.distElem);
-        tile.distBytes = layout.planes * tile.internalCells * layout.distElem;
+        // sparse blocks では分布関数だけ圧縮セル数分を確保する
+        // (flags は密のまま)。単一タイル前提は validateConfig が保証する
+        const size_t distCellCount =
+            distCells.empty() ? tile.internalCells : distCells[0];
+        tile.distBytes = layout.planes * distCellCount * layout.distElem;
         auto allocDist = [&](const std::string& name,
                              std::vector<std::string>& chunkNames) {
           chunkNames.clear();
@@ -1123,17 +1225,17 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
             chunkNames.push_back(name);
             return attrBuf_.addAttribute(
                 name, elem,
-                static_cast<uint32_t>(layout.planes * tile.internalCells));
+                static_cast<uint32_t>(layout.planes * distCellCount));
           }
           // plane ごとにチャンク化 (lbm_common.glsl の lbmDistAddr と対応)
           const size_t chunkElems  = chunkBytes_ / layout.distElem;
-          const size_t nChunks     = ceilDivSize(tile.internalCells, chunkElems);
+          const size_t nChunks     = ceilDivSize(distCellCount, chunkElems);
           uint32_t base            = 0;
           size_t slot              = 0;
           for(size_t plane = 0; plane < layout.planes; ++plane)
             for(size_t c = 0; c < nChunks; ++c, ++slot) {
               const size_t elems =
-                  std::min(chunkElems, tile.internalCells - c * chunkElems);
+                  std::min(chunkElems, distCellCount - c * chunkElems);
               const std::string chunkName = name + "_p" + std::to_string(plane) +
                                             "_c" + std::to_string(c);
               const uint32_t idx = attrBuf_.addAttribute(
@@ -1169,6 +1271,13 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
                                  static_cast<size_t>(totalBricks_) * 12,
                                  brickListBytes_, brickListChunkNames_);
     hasBrickList_ = true;
+  }
+  if(config.sparseBlockSize > 0) {
+    sparseBlockIdx_ = addAuxBuffer(
+        "lbmSparseBlockTable", sparseBlockTableBytes(config, info),
+        sparseBlockBytes_, sparseBlockChunkNames_);
+    hasSparseBlocks_ = true;
+    uploadSparseRowTable();
   }
   if(slowListActive()) {
     // slow セルリスト (担当セル線形添字 uint32 × 全セル分を上限に確保。
@@ -1274,6 +1383,13 @@ void LBMEngine::cleanup() {
   forceScratchBytes_ = forcePartialsBytes_ = 0;
   totalBricks_ = 0;
   activeBrickCount_ = 0;
+  hasSparseBlocks_ = false;
+  sparseBlockIdx_ = 0;
+  sparseBlockBytes_ = 0;
+  sparseBlockChunkNames_.clear();
+  sparseBlockTable_.clear();
+  sparseBlockGrid_ = {0, 0, 0};
+  sparseTotalBlocks_ = sparseActiveBlocks_ = sparseCompactCells_ = 0;
   prevRecordedColliders_.clear();
   colliderFlagsValid_   = false;
   slowListValid_        = false;
@@ -1618,10 +1734,135 @@ void LBMEngine::runSync(const std::function<void(VkCommandBuffer)>& record) {
   vkFreeCommandBuffers(device_, cmdPool_, 1, &cmd);
 }
 
+size_t LBMEngine::buildSparseBlockTable() {
+  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
+  const auto hv              = haloVec(info);
+  const int bs               = config.sparseBlockSize;
+  const int internal[3]      = {
+      sparsePaddedInternalX(config, config.nx + 2 * hv[0]),
+      config.ny + 2 * hv[1], config.nz + 2 * hv[2]};
+  size_t nb[3];
+  for(int axis = 0; axis < 3; ++axis)
+    nb[axis] = (static_cast<size_t>(internal[axis]) + bs - 1) / bs;
+  sparseBlockGrid_   = {nb[0], nb[1], nb[2]};
+  sparseTotalBlocks_ = nb[0] * nb[1] * nb[2];
+  // 人口スロットが実際に読まれるのは流体セル自身と、その近傍
+  // (最大速度以内。AA 奇相の反射スロット・halo スロット・Zou-He ghost
+  // を含む) だけなので、流体セルの近傍ボックス (Chebyshev 距離
+  // maxSpeed) と交わるブロックだけを活性化する。ブロック単位の膨張
+  // (1 層) より活性ブロックが少なくなる。周期軸では巻き戻し先の
+  // スロット (反対側の固体セル・halo) も活性化するため、境界近傍の
+  // 流体セルはドメイン寸法だけずらした中心でも印付けする。
+  std::vector<uint8_t> neededBlock(sparseTotalBlocks_, 0);
+  ensureMaskBits();
+  const int ms        = info.maxSpeed;
+  const int dims[3]   = {config.nx, config.ny, config.nz};
+  for(int z = 0; z < config.nz; ++z)
+    for(int y = 0; y < config.ny; ++y)
+      for(int x = 0; x < config.nx; ++x) {
+        const size_t nidx = static_cast<size_t>(x) +
+                            static_cast<size_t>(config.nx) *
+                                (y + static_cast<size_t>(config.ny) * z);
+        if(solidAt(nidx) || inactiveAt(nidx)) continue;
+        const int coord[3] = {x, y, z};
+        // 軸ごとの中心オフセット候補 (通常は 0 のみ。周期境界の近傍では
+        // 巻き戻し先を指す +/- dims も加える)
+        int offsets[3][3];
+        int nOffsets[3];
+        for(int axis = 0; axis < 3; ++axis) {
+          offsets[axis][0] = 0;
+          nOffsets[axis]   = 1;
+          if(axis < info.dim && config.periodic[axis]) {
+            if(coord[axis] < ms) offsets[axis][nOffsets[axis]++] = dims[axis];
+            if(coord[axis] >= dims[axis] - ms)
+              offsets[axis][nOffsets[axis]++] = -dims[axis];
+          }
+        }
+        for(int oz = 0; oz < nOffsets[2]; ++oz)
+          for(int oy = 0; oy < nOffsets[1]; ++oy)
+            for(int ox = 0; ox < nOffsets[0]; ++ox) {
+              const int off[3] = {offsets[0][ox], offsets[1][oy], offsets[2][oz]};
+              size_t blo[3], bhi[3];
+              bool outside = false;
+              for(int axis = 0; axis < 3; ++axis) {
+                const int center = coord[axis] + off[axis] + hv[axis];
+                const int lo     = std::max(center - ms, 0);
+                const int hi     = std::min(center + ms, internal[axis] - 1);
+                if(lo > hi) { outside = true; break; }
+                blo[axis] = static_cast<size_t>(lo) / bs;
+                bhi[axis] = static_cast<size_t>(hi) / bs;
+              }
+              if(outside) continue;
+              for(size_t bz = blo[2]; bz <= bhi[2]; ++bz)
+                for(size_t by = blo[1]; by <= bhi[1]; ++by)
+                  for(size_t bx = blo[0]; bx <= bhi[0]; ++bx)
+                    neededBlock[bx + nb[0] * (by + nb[1] * bz)] = 1;
+            }
+      }
+  sparseBlockTable_.assign(sparseTotalBlocks_, 0xffffffffu);
+  const size_t blockCells = (info.dim == 2) ? static_cast<size_t>(bs) * bs
+                                             : static_cast<size_t>(bs) * bs * bs;
+  size_t active = 0;
+  for(size_t b = 0; b < sparseTotalBlocks_; ++b) {
+    if(!neededBlock[b]) continue;
+    sparseBlockTable_[b] = static_cast<uint32_t>(active * blockCells);
+    ++active;
+  }
+  sparseActiveBlocks_ = active;
+  return active;
+}
+
+void LBMEngine::uploadSparseRowTable() {
+  // 行テーブル: エントリ k = bx + nbX * (y + iy * z) に対して
+  // 圧縮添字 - lx を持つ (lbm_common.glsl 参照)。非活性ブロックの
+  // エントリは 0xffffffff のままにする。
+  const Tile& tile = tiles_[0];
+  const int bs     = config.sparseBlockSize;
+  const auto& nb   = sparseBlockGrid_;
+  const size_t iy  = static_cast<size_t>(tile.internal[1]);
+  const size_t iz  = static_cast<size_t>(tile.internal[2]);
+  std::vector<uint32_t> table(nb[0] * iy * iz, 0xffffffffu);
+  for(size_t bz = 0; bz < nb[2]; ++bz)
+    for(size_t by = 0; by < nb[1]; ++by)
+      for(size_t bx = 0; bx < nb[0]; ++bx) {
+        const uint32_t base = sparseBlockTable_[bx + nb[0] * (by + nb[1] * bz)];
+        if(base == 0xffffffffu) continue;
+        const size_t yEnd = std::min((by + 1) * static_cast<size_t>(bs), iy);
+        const size_t zEnd = std::min((bz + 1) * static_cast<size_t>(bs), iz);
+        for(size_t z = bz * bs; z < zEnd; ++z)
+          for(size_t y = by * bs; y < yEnd; ++y) {
+            const size_t ly = y - by * bs;
+            const size_t lz = z - bz * bs;
+            table[bx + nb[0] * (y + iy * z)] =
+                base + static_cast<uint32_t>(bs * ly + bs * bs * lz);
+          }
+      }
+  uploadChunked(sparseBlockChunkNames_, table.data(),
+                table.size() * sizeof(uint32_t));
+}
+
 void LBMEngine::uploadFlagsAndInitial() {
   colliderFlagsValid_ = false; // flags は静的分へ戻る
   slowListValid_      = false;
   massTargetCaptured_ = false; // 再初期化後は目標質量を測り直す
+  if(hasSparseBlocks_) {
+    // マスク変更に追従してブロック表を作り直す。確保容量 (init 時の
+    // 活性ブロック数) を超える場合は分布関数バッファを確保し直せない
+    // ため理由付きエラーにする (マスクは init() 前に設定すること)
+    const LBMLatticeInfo& info0 = lbmLatticeInfo(config.lattice);
+    const size_t bs             = static_cast<size_t>(config.sparseBlockSize);
+    const size_t blockCells     = (info0.dim == 2) ? bs * bs : bs * bs * bs;
+    const size_t active         = buildSparseBlockTable();
+    if(active * blockCells > sparseCompactCells_)
+      throw std::runtime_error(
+          "LBMEngine: sparse blocks active block count grew beyond the "
+          "allocated capacity (" +
+          std::to_string(active) + " blocks > " +
+          std::to_string(sparseCompactCells_ / blockCells) +
+          " blocks); set the solid/inactive mask before init() so the "
+          "compact distribution buffer is sized for it");
+    uploadSparseRowTable();
+  }
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const auto hv                = haloVec(info);
   const int dims[3]            = {config.nx, config.ny, config.nz};
@@ -1972,6 +2213,12 @@ detail::LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint3
   pc.solidVelZ = static_cast<float>(config.solidVelocity[2]);
   pc.auxIdx    = 0;
   pc.brickSize = static_cast<uint32_t>(std::max(config.brickSize, 0));
+  if(hasSparseBlocks_) {
+    // LBMSimPC.h 参照: halo 専用フィールドを疎確保用に流用する
+    pc.srcIy      = sparseBlockIdx_;
+    pc.srcIz      = static_cast<uint32_t>(sparseCompactCells_);
+    pc.srcOriginX = log2Pow2Size(static_cast<size_t>(config.sparseBlockSize));
+  }
   pc.globalNx  = static_cast<uint32_t>(config.nx);
   pc.globalNy  = static_cast<uint32_t>(config.ny);
   pc.globalNz  = static_cast<uint32_t>(config.nz);
@@ -2430,9 +2677,12 @@ void LBMEngine::checkBufferBudget(size_t extraChunks, bool withColliders) const 
     plan.threshold  = splitThreshold_;
     plan.chunkBytes = chunkBytes_;
     plan.chunkLog2  = chunkLog2_;
+    const std::vector<size_t> distCells =
+        hasSparseBlocks_ ? std::vector<size_t>{sparseCompactCells_}
+                         : std::vector<size_t>{};
     buffers = countBindless(cfg, info, cellCount, internals, fp16Native_, plan,
                             colliders, includeInitField, extra,
-                            hasSlowList_ || slowListActive());
+                            hasSlowList_ || slowListActive(), distCells);
   } else {
     // init 前は FP16 native 対応が未定のため両 variant の小さい方で判定し、
     // 実 variant の最終判定は init() で行う
@@ -2521,6 +2771,12 @@ void LBMEngine::ensureColliderBuffers() {
 
 void LBMEngine::setColliders(const ColliderSet& cols) {
   validateUnits();
+  if(config.sparseBlockSize > 0 && cols.count() > 0)
+    throw std::runtime_error(
+        "LBMEngine::setColliders: sparse blocks (sparseBlockSize) cannot be "
+        "combined with colliders (collider flags change every step, so a "
+        "static block table cannot guarantee that newly exposed fluid cells "
+        "lie in allocated blocks; use a static solid/inactive mask instead)");
   if(cols.count() > 64)
     throw std::runtime_error("LBMEngine::setColliders: at most 64 colliders are "
                              "supported (got " +
@@ -2972,8 +3228,9 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       // Zou-He 補正が要るのは境界層のセルだけなので、面ごとの
       // スラブだけ dispatch する (従来は全領域 dispatch で大半の
       // スレッドが座標判定で return していた)。結果は同一。
-      // sparse (brick 座標復元) と LBM_BENCH_ZOUHE_FULL では従来どおり。
-      const bool slab = config.brickSize == 0 &&
+      // sparse (brick 座標復元)、sparse blocks (push constant の src* を
+      // ブロック表に使う) と LBM_BENCH_ZOUHE_FULL では従来どおり。
+      const bool slab = config.brickSize == 0 && config.sparseBlockSize == 0 &&
                         !hasBenchDefine("LBM_BENCH_ZOUHE_FULL");
       for(const Tile& tile : tiles_) {
         if(!slab) {
@@ -3658,10 +3915,49 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
   // 巻き戻し先の担当スロット側を周期 wrap して読む。巻き戻し先が
   // 隣接タイルにある場合は pre-exchange 済みの halo コピーが正。
   const int dims[3] = {config.nx, config.ny, config.nz};
+  // sparse blocks: plane は圧縮セル数 stride で、圧縮添字 -> 内部添字の
+  // 逆引き表をホストに作る (検証用 API の一時配列。容量分で、
+  // 非活性・余剰スロットは 0xffffffff として scatter を省略する。
+  // 非活性ブロックのスロットが流体セルの人口に対応することはない:
+  // 対応するならそのスロットは流体の近傍にあり活性ブロック内にある)
+  std::vector<uint32_t> compactToInternal;
+  if(hasSparseBlocks_) {
+    compactToInternal.assign(sparseCompactCells_, 0xffffffffu);
+    const int bs = config.sparseBlockSize;
+    const auto& nb = sparseBlockGrid_;
+    for(size_t bz = 0; bz < nb[2]; ++bz)
+      for(size_t by = 0; by < nb[1]; ++by)
+        for(size_t bx = 0; bx < nb[0]; ++bx) {
+          const uint32_t base =
+              sparseBlockTable_[bx + nb[0] * (by + nb[1] * bz)];
+          if(base == 0xffffffffu) continue;
+          for(int lz = 0; lz < bs; ++lz)
+            for(int ly = 0; ly < bs; ++ly)
+              for(int lx = 0; lx < bs; ++lx) {
+                const size_t ix = bx * bs + lx;
+                const size_t iy = by * bs + ly;
+                const size_t iz = bz * bs + lz;
+                const Tile& tile0 = tiles_[0];
+                if(ix >= static_cast<size_t>(tile0.internal[0]) ||
+                   iy >= static_cast<size_t>(tile0.internal[1]) ||
+                   iz >= static_cast<size_t>(tile0.internal[2]))
+                  continue; // 内部格子端のはみ出し (スロットは未使用)
+                const size_t local =
+                    static_cast<size_t>(lx) +
+                    static_cast<size_t>(bs) * (ly + static_cast<size_t>(bs) * lz);
+                if(base + local >= sparseCompactCells_) continue;
+                compactToInternal[base + local] = static_cast<uint32_t>(
+                    ix + static_cast<size_t>(tile0.internal[0]) *
+                             (iy + static_cast<size_t>(tile0.internal[1]) * iz));
+              }
+        }
+  }
   for(const Tile& tile : tiles_) {
+    const size_t planeCells =
+        hasSparseBlocks_ ? sparseCompactCells_ : tile.internalCells;
     const size_t chunkElems =
-        split_ ? chunkBytes_ / layout.distElem : tile.internalCells;
-    const size_t nChunks = ceilDivSize(tile.internalCells, chunkElems);
+        split_ ? chunkBytes_ / layout.distElem : planeCells;
+    const size_t nChunks = ceilDivSize(planeCells, chunkElems);
     auto scatter = [&](int dir, const int local[3], float v) {
       int global[3];
       for(int axis = 0; axis < 3; ++axis) {
@@ -3693,8 +3989,8 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
     };
     for(size_t plane = 0; plane < layout.planes; ++plane) {
       size_t idx = 0;
-      while(idx < tile.internalCells) {
-        size_t blockEnd = std::min(tile.internalCells,
+      while(idx < planeCells) {
+        size_t blockEnd = std::min(planeCells,
                                    idx + std::max<size_t>(1, chunkBytes / layout.distElem));
         if(split_)
           blockEnd = std::min(blockEnd, (idx / chunkElems + 1) * chunkElems);
@@ -3707,15 +4003,24 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
               n * layout.distElem);
         } else {
           downloadBufferRange(attrBuf_.getBuffer(tile.distChunkNames[cur_][0]),
-                              (plane * tile.internalCells + idx) * layout.distElem,
+                              (plane * planeCells + idx) * layout.distElem,
                               raw.data(), n * layout.distElem);
         }
-        int ix = static_cast<int>(idx % static_cast<size_t>(tile.internal[0]));
-        int iy = static_cast<int>((idx / static_cast<size_t>(tile.internal[0])) %
-                                  static_cast<size_t>(tile.internal[1]));
-        int iz = static_cast<int>(idx / (static_cast<size_t>(tile.internal[0]) *
-                                         static_cast<size_t>(tile.internal[1])));
         for(size_t k = 0; k < n; ++k) {
+          size_t internalIdx = idx + k;
+          if(hasSparseBlocks_) {
+            const uint32_t mapped = compactToInternal[idx + k];
+            if(mapped == 0xffffffffu) continue;
+            internalIdx = mapped;
+          }
+          const int ix = static_cast<int>(
+              internalIdx % static_cast<size_t>(tile.internal[0]));
+          const int iy = static_cast<int>(
+              (internalIdx / static_cast<size_t>(tile.internal[0])) %
+              static_cast<size_t>(tile.internal[1]));
+          const int iz = static_cast<int>(
+              internalIdx / (static_cast<size_t>(tile.internal[0]) *
+                             static_cast<size_t>(tile.internal[1])));
           const int local[3] = {ix - hv[0], iy - hv[1], iz - hv[2]};
           if(config.storage == LBMStorage::FP32) {
             float v;
@@ -3738,10 +4043,6 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
               scatter(dir, local,
                       decodeHalf(h) + static_cast<float>(info.w[dir]));
             }
-          }
-          if(++ix == tile.internal[0]) {
-            ix = 0;
-            if(++iy == tile.internal[1]) { iy = 0; ++iz; }
           }
         }
         idx = blockEnd;
@@ -4027,11 +4328,15 @@ LBMMemoryReport LBMEngine::memoryReport() const {
     r.flagBytes += tile.flagsBytes;
   }
   r.auxiliaryBytes = macroBytes_ + initFieldBytes_ + brickListBytes_ +
+                     sparseBlockBytes_ +
                      forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
                      meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_ +
                      renderStagingBytes_ + slowListBytes_ + slowAuxBytes_ +
                      massAuxBytes_ +
                      flagStatsBytes_;
+  r.sparseTotalBlocks  = sparseTotalBlocks_;
+  r.sparseActiveBlocks = sparseActiveBlocks_;
+  r.sparseCompactCells = sparseCompactCells_;
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;

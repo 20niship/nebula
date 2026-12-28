@@ -104,7 +104,9 @@ LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は G
   `--sponge-width` / `--sponge-strength` で有効化できる。
   Zou-He の辺・角セルは対向人口が不定なため平衡近似 `w_i*rho` で代用する。
 - sparse brick skip: 流体を含まない brick の dispatch を省略する
-  (brick リスト dispatch。非活性マスク対応)。
+  (brick リスト dispatch。非活性マスク対応。確保量は密のまま)。
+  確保量自体を減らす真の疎確保は sparse blocks
+  (`config.sparseBlockSize`。「メモリ量」節参照)。
 - domain decomposition: 単一 GPU 上でタイルごとに別バッファを持ち、
   halo exchange カーネルで境界を跨いだ人口を転送する (方向スロット単位)。
   AA/AB 両対応、sparse と併用不可 (brick リストは全体座標で構築され、
@@ -354,6 +356,77 @@ slow_list が有効な構成 (既定は AA + FP16、sparse / decomposition 時�
 無効) では slow セルリストの確保容量 4 B/cell が auxiliary に加わる
 (理論値の表は分布関数+flags のみ。Collider 併用時は補助バッファ
 (4 + ceil(cells/256)) * 4 bytes がさらに加わる)。
+
+### sparse blocks (真の疎確保、既定 off)
+
+既存 sparse brick (`config.brickSize`) は dispatch 省略のみで、分布関数・
+flags の確保量は密格子のまま (brick リスト分だけ増える)。
+`config.sparseBlockSize` (2 の冪、4/8/16/32) は真の疎確保で、内部格子
+(halo 込み) を一辺 `sparseBlockSize` のブロックに割り、流体セルの近傍
+ボックス (Chebyshev 距離 = 格子の最大速度。AA 奇相の反射スロット・halo・
+Zou-He ghost を含む) と交わるブロックだけに分布関数を確保する。
+シェーダーは define `LBM_SPARSE_BLOCKS` で切り替え、全カーネルの分布関数
+アクセスが集約されている `lbm_common.glsl` の `lbmDistAddr` が行テーブル
+(非活性は `0xffffffff`) を引いて圧縮添字へ変換する。内部 x 寸法は
+ブロック一辺の倍数へパディングされ、圧縮添字は
+`table[internalIdx >> log2(B)] + (internalIdx & (B-1))` で除算なしに
+求まる (表は `4/B` B/cell)。
+非活性ブロックの人口は静止平衡 `w_i` を暗黙値とし、読みは `w_i`、書きは
+省略する (密格子でも流体に接しないスロットは初期値 `w_i` のまま読まれない
+ため、結果は密格子と一致する。FP16 でも格納ビット列が同じスロットに
+置かれるだけ)。flags は 1 B/cell のまま密に持つ。
+
+確保量 (理論): 活性ブロック比率を `a`、ブロック一辺を `B` とすると
+分布関数は密の約 `a` 倍 + 行テーブル `4/B` B/cell (B=8 で 0.5)。
+D3Q19 AA FP16 では公称セルあたり
+`38 * (圧縮セル数/公称セル数) + 1 (flags) + 4/B` B/cell になる。
+ただし圧縮セル数はブロック単位に切り上がるため、流体比率が高く
+ブロック端の無駄が大きい場合は密より増えることもある
+(`memoryReport()` / `sparseBlockStats()` で実確保量を確認すること。
+薄い流体領域では小さい `B` が有利)。
+dispatch 数自体は減らないため、疎な領域では `brickSize` (dispatch 省略)
+との併用が推奨。slow_list は容量 4 B/cell の密リストを持つため疎確保時は
+無効化される。
+
+制約: domain decomposition・Collider とは併用不可 (理由付きエラー。
+Collider は flags が毎ステップ変わり、新たに現れる流体セルが確保済み
+ブロック内にあることを静的ブロック表で保証できないため)。
+固体・非活性マスクは `init()` 前に設定すること (init 後のマスク変更は
+確保容量内の場合だけ追従し、超える場合は理由付きエラー)。
+全セル流体に近いケースでは削減できず、ブロック端の切り上げで少し増える。
+Collider が使えないため回転ファンや Taylor-Couette には適用できない。
+補助バッファの疎化は未実装。
+
+RTX 3060、D3Q19 FP16 256^3 (周期 x、体積力、200 step)。MLUPS は公称セル
+基準。「密」は `sparseBlockSize=0, brickSize=0`、「密+brick」は
+`brickSize=8`、「疎」は `sparseBlockSize=8, brickSize=8`:
+
+| ケース (流体率) | streaming | 密 | 密+brick | 疎 | 分布 B/cell 密 → 疎 |
+|---|---|---:|---:|---:|---:|
+| sphere (37%) | AA | 5748 | 3260 | 2951 | 38.9 → 17.1 |
+| half (49%) | AA | 6485 | 3319 | 2630 | 38.9 → 21.3 |
+| full (100%) | AA | 3688 | 1705 | 1312 | 38.9 → 41.7 |
+| sphere (37%) | AB | 4631 | 4609 | 5195 | 77.8 → 34.2 |
+| half (49%) | AB | 6657 | 5064 | 4852 | 77.8 → 42.7 |
+| full (100%) | AB | 3818 | 2557 | 2413 | 77.8 → 83.4 |
+
+密との人口最大差 (128^3、51 step) は FP16 で 1.5e-5、FP32 で 0。
+AA では slow_list が無効になるため、速度は既定の密構成の半分前後まで
+下がる。メモリが足りないときに使う opt-in の機能。
+
+計測は `examples/lbm_sparse_bench.cpp`:
+
+```bash
+./build/lbm_sparse_bench --case sphere --grid 256 --sparse-block 8 --brick 8
+./build/lbm_sparse_bench --case sphere --grid 256 --sparse-block 0
+./build/lbm_sparse_bench --case half --grid 256 --sparse-block 4 --brick 8 --check-steps 20
+```
+
+合格基準の目安: `--check-steps` の人口最大差が FP16 で 1e-4 未満
+(FP32 は 1e-6 未満)、`distribution MiB` が活性ブロック比率どおりに
+減ること、MLUPS (公称) が密+brick 省略比で大きく落ちないこと
+(間接参照の表引きが人口アクセスごとに加わるため、流体セル基準の
+MLUPS は密より低下しうる。実 GPU 実測で判定する)。
 
 ### ホストメモリ (Phase 2 項目3)
 
@@ -893,7 +966,7 @@ u_θ/U (r = 60) が 0.4747 となり合格範囲 0.450〜0.469 を外れるた�
 ## Zou-He 補正の境界スラブ dispatch
 
 Zou-He 面の補正は境界の 1 層だけが対象なので、面ごとのスラブだけを
-dispatch する (sparse brick 併用時は全領域のまま)。角のセルは複数のスラブに
+dispatch する (sparse brick / sparse blocks 併用時は全領域のまま)。角のセルは複数のスラブに
 入るため、面の順に barrier を挟む。人口は全領域 dispatch とビット一致する
 (`LBM_BENCH_ZOUHE_FULL` で切り替え、テストあり)。
 

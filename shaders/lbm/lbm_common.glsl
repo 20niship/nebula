@@ -18,7 +18,19 @@
 //               uint16_t 配列、無ければ packHalf2x16 で uint32 に
 //               方向ペア詰め + atomic 半ワード更新にフォールバックする。
 //   LES       : LBM_LES (Smagorinsky)
-//   sparse    : LBM_SPARSE (brick リスト dispatch)
+//   sparse    : LBM_SPARSE (brick リスト dispatch。確保量は密のまま)
+//   疎確保    : LBM_SPARSE_BLOCKS (真の疎ブロック確保。流体+近傍スロットを
+//               含むブロックだけに分布関数を確保し、lbmDistAddr が
+//               行テーブル (pc.srcIy) を引いて圧縮添字へ変換する。
+//               pc.srcIz = 圧縮セル数 (plane stride)、pc.srcOriginX =
+//               ブロック一辺の log2。内部 x 寸法はブロック一辺の倍数へ
+//               パディングされるため、圧縮添字は
+//               table[internalIdx >> log2] + (internalIdx & (bs-1))
+//               で求まり除算が要らない (表は 4/bs B/cell)。
+//               非活性ブロック (表の値 0xffffffff) の人口は静止平衡
+//               w_i を暗黙値とし、読みは w_i、書きは省略する。
+//               flags は密のまま。decomposition / Collider とは併用不可
+//               (ホストが弾く) ため、pc.src* の halo 用途と競合しない)
 //   固体力    : LBM_SOLID_FORCE (運動量交換をセルごとにスクラッチへ書く)
 //   Phase 1 ベンチ専用 (既定 off、物理結果は正しくない):
 //               LBM_BENCH_NO_FLAGS / NO_FASTPATH / NO_COLLIDE / NO_READ /
@@ -312,12 +324,33 @@ void lbmWriteWallVel(uint internalIdx, vec3 v) {
 // internalIdx & (2^s - 1) を指す (s = チャンクあたり要素数の log2、
 // nChunks = ceil(internalCells / 2^s))。plane offset の uint32 溢れが
 // 消えるため、タイル内部セル数の (2^32-1)/Q 上限を外せる。
-void lbmDistAddr(uint bufIdx, int dir, uint internalIdx, uint internalCells,
+//
+// LBM_SPARSE_BLOCKS 時は internalIdx を行テーブル経由で圧縮添字へ
+// 変換し、plane stride は圧縮セル数 pc.srcIz になる (引数
+// internalCells は使わない)。戻り値 false は非活性ブロックで、
+// 呼び出し側は読みを静止平衡 w_i、書きを省略として扱う。
+// 内部 x 寸法 pc.ix はブロック一辺 bs = 2^pc.srcOriginX の倍数へ
+// パディングされているため、internalIdx = bs * k + lx (lx < bs) と
+// 分解でき、k が (ブロック x 添字, y, z) を一意に決める。行テーブル
+// table[k] は圧縮添字から lx を引いた値 (非活性は 0xffffffff) を持ち、
+// 圧縮添字 = table[k] + lx で除算なしに求まる。
+bool lbmDistAddr(uint bufIdx, int dir, uint internalIdx, uint internalCells,
                  out uint buf, out uint off) {
 #if defined(LBM_STORAGE_FP16) && !defined(LBM_FP16_NATIVE)
     uint plane = uint(dir >> 1); // 方向ペア詰め
 #else
     uint plane = uint(dir);
+#endif
+    uint cellIdx = internalIdx;
+    uint planeCells = internalCells;
+#ifdef LBM_SPARSE_BLOCKS
+    {
+        const uint bsLog2 = uint(pc.srcOriginX);
+        uint entry = lbmBufReadU32(pc.srcIy, internalIdx >> bsLog2);
+        if (entry == 0xffffffffu) { buf = bufIdx; off = 0u; return false; }
+        cellIdx = entry + (internalIdx & ((1u << bsLog2) - 1u));
+        planeCells = pc.srcIz;
+    }
 #endif
 #ifdef LBM_SPLIT_BUFFERS
 #if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
@@ -326,17 +359,22 @@ void lbmDistAddr(uint bufIdx, int dir, uint internalIdx, uint internalCells,
     const uint s = uint(LBM_CHUNK_BYTES_LOG2 - 2); // 要素 4 bytes
 #endif
     uint mask = (1u << s) - 1u;
-    uint nChunks = (internalCells >> s) + ((internalCells & mask) != 0u ? 1u : 0u);
-    buf = bufIdx + plane * nChunks + (internalIdx >> s);
-    off = internalIdx & mask;
+    uint nChunks = (planeCells >> s) + ((planeCells & mask) != 0u ? 1u : 0u);
+    buf = bufIdx + plane * nChunks + (cellIdx >> s);
+    off = cellIdx & mask;
 #else
     buf = bufIdx;
-    off = plane * internalCells + internalIdx;
+    off = plane * planeCells + cellIdx;
 #endif
+    return true;
 }
 float lbmReadDistCells(uint bufIdx, int dir, uint internalIdx, uint internalCells) {
     uint buf, off;
-    lbmDistAddr(bufIdx, dir, internalIdx, internalCells, buf, off);
+    // 非活性ブロック (疎確保) は静止平衡 w_i を暗黙値とする。密格子では
+    // init が固体・ghost スロットを w_i で埋め、流体に接しないスロットは
+    // その後も読まれないため、結果は密格子と一致する
+    if (!lbmDistAddr(bufIdx, dir, internalIdx, internalCells, buf, off))
+        return LBM_W[dir];
 #if defined(LBM_BENCH_NO_FP16_CONVERT) && defined(LBM_STORAGE_FP16)
     // Phase 1 ベンチ専用: half 変換を省き、格納ビット列をそのまま数値化する。
     // メモリアクセス量・粒度は同じで、変換命令のコストだけを分離する。
@@ -360,7 +398,8 @@ float lbmReadDistCells(uint bufIdx, int dir, uint internalIdx, uint internalCell
 }
 void lbmWriteDistCells(uint bufIdx, int dir, uint internalIdx, float v, uint internalCells) {
     uint buf, off;
-    lbmDistAddr(bufIdx, dir, internalIdx, internalCells, buf, off);
+    if (!lbmDistAddr(bufIdx, dir, internalIdx, internalCells, buf, off))
+        return; // 非活性ブロックへの書きは省略 (読み側は w_i を返す)
 #if defined(LBM_BENCH_NO_FP16_CONVERT) && defined(LBM_STORAGE_FP16)
     // Phase 1 ベンチ専用 (読み側の注記参照)。atomic 半ワード更新も含めて
     // 変換・競合回避のコストを分離するため、packed 経路でも素の書き込みにする。
@@ -401,8 +440,13 @@ void lbmWriteDist(uint bufIdx, int dir, uint internalIdx, float v) {
 void lbmCopyDistRaw(uint bufIdx, int dir, uint srcIdx, uint dstIdx) {
     uint icells = lbmInternalCells();
     uint srcBuf, srcOff, dstBuf, dstOff;
-    lbmDistAddr(bufIdx, dir, srcIdx, icells, srcBuf, srcOff);
-    lbmDistAddr(bufIdx, dir, dstIdx, icells, dstBuf, dstOff);
+    bool srcActive = lbmDistAddr(bufIdx, dir, srcIdx, icells, srcBuf, srcOff);
+    bool dstActive = lbmDistAddr(bufIdx, dir, dstIdx, icells, dstBuf, dstOff);
+    if (!dstActive) return; // 非活性ブロックへのコピーは省略
+    if (!srcActive) {       // 暗黙値 w_i を書く (通常は到達しない)
+        lbmWriteDist(bufIdx, dir, dstIdx, LBM_W[dir]);
+        return;
+    }
 #if defined(LBM_STORAGE_FP16) && !defined(LBM_FP16_NATIVE)
     // 方向ペア詰め: 自分の half だけ atomic で差し替える
     uint srcWord = buffers[srcBuf].data[srcOff];

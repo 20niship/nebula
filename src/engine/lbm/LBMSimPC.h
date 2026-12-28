@@ -62,7 +62,12 @@ struct LBMSimPC {
   // halo カーネルでは faceParam[0].xyz=スラブの担当領域内オフセット。
   float faceParam[24];
 
-  // 208..243 halo カーネル専用: コピー元タイルの内部寸法と担当原点
+  // 208..243 halo カーネル専用: コピー元タイルの内部寸法と担当原点。
+  // sparse blocks (LBM_SPARSE_BLOCKS、decomposition と併用不可) では
+  // srcIy = ブロック表バッファ、srcIz = 圧縮セル数 (plane stride)、
+  // srcOriginX = ブロック一辺の log2 として流用する (buildPC が設定)。
+  // srcIx は slow_list GPU 構築の補助バッファ / flagstats の部分和
+  // オフセットにも使われるため、疎確保では使わない。
   uint32_t srcIx;     // 208
   uint32_t srcIy;     // 212
   uint32_t srcIz;     // 216

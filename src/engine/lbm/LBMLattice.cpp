@@ -118,13 +118,23 @@ bool parseLBMLattice(const std::string& s, LBMLattice& out) {
 }
 
 std::string LBMMemoryReport::describe() const {
-  char buf[512];
+  char buf[768];
   std::snprintf(buf, sizeof(buf),
                 "cells=%zu internalCells=%zu distribution=%zuB flags=%zuB auxiliary=%zuB "
                 "total=%zuB bytes/cell(theoretical)=%.1f allocated/cell=%.2f",
                 cells, internalCells, distributionBytes, flagBytes, auxiliaryBytes,
                 totalBytes, bytesPerCell, allocatedBytesPerCell);
-  return buf;
+  std::string out = buf;
+  if(sparseTotalBlocks > 0) {
+    std::snprintf(buf, sizeof(buf),
+                  " sparseBlocks=%zu/%zu compactCells=%zu (%.1f%% of internal)",
+                  sparseActiveBlocks, sparseTotalBlocks, sparseCompactCells,
+                  internalCells ? 100.0 * static_cast<double>(sparseCompactCells) /
+                                      static_cast<double>(internalCells)
+                                : 0.0);
+    out += buf;
+  }
+  return out;
 }
 
 } // namespace nebula

@@ -432,6 +432,170 @@ TEST_CASE("LBM AA vs AB, sparse vs dense, decomposition vs single") {
   CHECK(maxDiff(ab.first, decomposed.first) < 1e-6);
 }
 
+TEST_CASE("LBM sparse blocks match dense and reduce allocation") {
+  // 真の疎確保 (sparseBlockSize): 流体+膨張層を含むブロックだけに
+  // 分布関数を確保する。非活性ブロックの人口は静止平衡 w_i を暗黙値と
+  // するため、人口は密格子と一致し (FP32 はほぼビット一致、FP16 は
+  // 閾値 1e-4)、分布関数の確保量だけが減ることを確認する。
+  Harness h;
+  const int nx = 96, ny = 64, nz = 64;
+  std::vector<uint8_t> solid(static_cast<size_t>(nx) * ny * nz, 0);
+  std::vector<uint8_t> inactive(static_cast<size_t>(nx) * ny * nz, 0);
+  for(int z = 0; z < nz; ++z)
+    for(int y = 0; y < ny; ++y)
+      for(int x = 0; x < nx; ++x) {
+        const size_t i = static_cast<size_t>(x) + nx * (y + static_cast<size_t>(ny) * z);
+        if(z >= 32) inactive[i] = 1; // 上半分は非活性 (遠方場の代表)
+        const double dx = x - 32.0, dy = y - 32.0, dz = z - 16.0;
+        if(dx * dx + dy * dy + dz * dz < 64.0) solid[i] = 1;
+      }
+  struct Result {
+    std::vector<float> pops;
+    LBMMemoryReport mem;
+    LBMEngine::LBMSparseBlockStats blocks;
+    bool slowList = false;
+  };
+  auto runCase = [&](const LBMConfig& cfg, int steps) {
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.setSolidMask(solid);
+    engine.setInactiveMask(inactive);
+    engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+    h.initEngine(engine);
+    h.run(engine, steps);
+    Result r;
+    engine.readPopulations(r.pops);
+    r.mem      = engine.memoryReport();
+    r.blocks   = engine.sparseBlockStats();
+    r.slowList = engine.slowListActive();
+    engine.cleanup();
+    return r;
+  };
+  auto maxDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i] - b[i])));
+    return d;
+  };
+
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, nx, ny, nz);
+  cfg.periodic  = {true, false, false};
+  cfg.bodyForce = {1e-5, 0.0, 0.0};
+  cfg.streaming = LBMStreaming::AA;
+  cfg.storage   = LBMStorage::FP32;
+  auto dense    = runCase(cfg, 51); // 奇数ステップ (AA 奇相 readback)
+  cfg.sparseBlockSize = 8;
+  auto sparse         = runCase(cfg, 51);
+  CHECK(maxDiff(dense.pops, sparse.pops) < 1e-6);
+  CHECK(sparse.blocks.activeBlocks > 0);
+  CHECK(sparse.blocks.activeBlocks < sparse.blocks.totalBlocks);
+  CHECK(sparse.mem.distributionBytes < dense.mem.distributionBytes * 3 / 4);
+  CHECK(sparse.mem.sparseCompactCells == sparse.blocks.compactCells);
+  // flags は密のまま (内部 x 寸法のパディング分だけ僅かに増える)
+  CHECK(sparse.mem.flagBytes >= dense.mem.flagBytes);
+  CHECK(sparse.mem.flagBytes < dense.mem.flagBytes * 11 / 10);
+
+  // AB + FP16 + brick dispatch 省略との併用 (FP16 閾値は 1e-4)
+  cfg.streaming = LBMStreaming::AB;
+  cfg.storage   = LBMStorage::FP16;
+  cfg.sparseBlockSize = 0;
+  auto denseAb        = runCase(cfg, 50);
+  cfg.sparseBlockSize = 4;
+  cfg.brickSize       = 8;
+  auto sparseAb       = runCase(cfg, 50);
+  CHECK(maxDiff(denseAb.pops, sparseAb.pops) < 1e-4);
+  CHECK(sparseAb.mem.distributionBytes < denseAb.mem.distributionBytes);
+  CHECK(!sparseAb.slowList); // 疎確保では slow_list は無効
+
+  // Zou-He 入口/出口 + 非活性領域 (2D)
+  {
+    const int mx = 96, my = 32;
+    std::vector<uint8_t> inact2(static_cast<size_t>(mx) * my, 0);
+    for(int y = 24; y < my; ++y)
+      for(int x = 0; x < mx; ++x) inact2[static_cast<size_t>(x) + mx * y] = 1;
+    auto run2d = [&](int sparseBlock) {
+      LBMConfig c   = baseConfig(LBMLattice::D2Q9, mx, my, 1);
+      c.periodic    = {false, false, true};
+      c.faces[0].type     = LBMFaceBC::ZouHeVelocity;
+      c.faces[0].velocity = {0.05, 0.0, 0.0};
+      c.faces[1].type     = LBMFaceBC::ZouHeDensity;
+      c.faces[1].density  = 1.0;
+      c.sparseBlockSize   = sparseBlock;
+      LBMEngine engine;
+      engine.config = c;
+      engine.setInactiveMask(inact2);
+      engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
+      h.initEngine(engine);
+      h.run(engine, 201);
+      std::vector<float> pops;
+      engine.readPopulations(pops);
+      engine.cleanup();
+      return pops;
+    };
+    CHECK(maxDiff(run2d(0), run2d(8)) < 1e-6);
+  }
+
+  // 多速度格子 (D2Q13、最大速度 2): 近傍ボックスが反射スロットを
+  // 含むことを密格子との一致で確認する
+  {
+    const int mx = 64, my = 48;
+    std::vector<uint8_t> inact(static_cast<size_t>(mx) * my, 0);
+    for(int y = 32; y < my; ++y)
+      for(int x = 0; x < mx; ++x) inact[static_cast<size_t>(x) + mx * y] = 1;
+    auto runMs = [&](int sparseBlock) {
+      LBMConfig c       = baseConfig(LBMLattice::D2Q13, mx, my, 1);
+      c.periodic        = {true, false, true};
+      c.bodyForce       = {1e-5, 0.0, 0.0};
+      c.sparseBlockSize = sparseBlock;
+      LBMEngine engine;
+      engine.config = c;
+      engine.setInactiveMask(inact);
+      engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+      h.initEngine(engine);
+      h.run(engine, 51);
+      std::vector<float> pops;
+      engine.readPopulations(pops);
+      engine.cleanup();
+      return pops;
+    };
+    CHECK(maxDiff(runMs(0), runMs(4)) < 1e-6);
+  }
+
+  // 不正な組み合わせは理由付きエラー
+  cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 32);
+  cfg.sparseBlockSize = 6; // 2 の冪でない
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.sparseBlockSize = 2; // 範囲外
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.sparseBlockSize = 8;
+  cfg.tiles           = {2, 1, 1}; // decomposition と併用不可
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.tiles = {1, 1, 1};
+  CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
+  {
+    // Collider 併用と、init 後に活性ブロックが容量を超えるマスク変更
+    cfg.periodic = {false, false, false};
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.setInactiveMask(
+        std::vector<uint8_t>(static_cast<size_t>(32) * 32 * 32, 0));
+    std::vector<uint8_t> half(static_cast<size_t>(32) * 32 * 32, 0);
+    for(int z = 16; z < 32; ++z)
+      for(int y = 0; y < 32; ++y)
+        for(int x = 0; x < 32; ++x)
+          half[static_cast<size_t>(x) + 32 * (y + 32 * z)] = 1;
+    engine.setInactiveMask(half);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    ColliderSet cols;
+    cols.addSphere({16, 16, 8}, 4.0f, 0.3f, 0.0f);
+    CHECK_THROWS(engine.setColliders(cols));
+    CHECK_THROWS(engine.setInactiveMask(
+        std::vector<uint8_t>(static_cast<size_t>(32) * 32 * 32, 0)));
+    engine.cleanup();
+  }
+}
+
 
 TEST_CASE("LBM AA domain decomposition matches single domain") {
   // Phase 2 項目2: AA 分解 (偶相後 pre-exchange + 奇相後 post-exchange) が

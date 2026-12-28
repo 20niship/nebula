@@ -41,6 +41,13 @@ namespace nebula {
 // (init の fp16NativeSupported)、無ければ packHalf2x16 方向ペア詰め +
 // atomic 半ワード更新にフォールバックする (奇数 Q では確保量が増える)。
 //
+// sparse blocks (config.sparseBlockSize > 0、既定 off) は真の疎確保で、
+// 流体とその近傍スロットを含むブロックだけに分布関数を確保する (LBM_SPARSE_BLOCKS。
+// 非活性ブロックの人口は静止平衡 w_i を暗黙値として lbm_common.glsl の
+// lbmDistAddr が読み書きを省略する)。既存 sparse brick (brickSize) は
+// dispatch 省略のみで確保量が減らない点が異なる。両者は併用できる。
+// decomposition / Collider とは併用不可 (理由は LBMLattice.h)。
+//
 // domain decomposition は単一 GPU 上のタイル分割 + halo exchange カーネル
 // (AA/AB 両対応、sparse と併用不可)。AA は相依存の 2 種 exchange を使う:
 // 偶相後に隣接タイル担当セルの opp スロットを halo へ入れる pre-exchange
@@ -334,8 +341,22 @@ public:
   std::pair<int, int> brickStats() const {
     return {totalBricks_, activeBrickCount_};
   }
+  // sparse blocks (真の疎確保) の (総ブロック数, 活性ブロック数,
+  // 確保した圧縮セル数)。sparseBlockSize=0 のときは (0,0,0)。
+  // 圧縮セル数は確保容量基準 (init 後のマスク変更で活性が減っても
+  // 容量は戻らない)。分布関数の実確保量は memoryReport() を参照。
+  struct LBMSparseBlockStats {
+    size_t totalBlocks  = 0;
+    size_t activeBlocks = 0;
+    size_t compactCells = 0;
+  };
+  LBMSparseBlockStats sparseBlockStats() const {
+    return {sparseTotalBlocks_, sparseActiveBlocks_, sparseCompactCells_};
+  }
   // 分布関数バッファ。分割バッファ時は先頭チャンク (plane 0 の先頭) のみを
   // 返す (全体は複数 SSBO に分かれるため単一 VkBuffer では表せない)。
+  // sparse blocks 時は圧縮レイアウト (plane stride = 圧縮セル数) の
+  // バッファを返す。
   VkBuffer getDistBuffer() const;
   // slow_list (slow セルだけ別 dispatch) が現在有効か。既定は
   // AA + FP16 のみ有効で、sparse / decomposition 時は従来経路に
@@ -513,6 +534,20 @@ private:
   size_t forceScratchBytes_ = 0, forcePartialsBytes_ = 0;
   int totalBricks_ = 0;
   int activeBrickCount_ = 0; // 活性 brick 数 (リスト自体は常駐させない)
+  // sparse blocks (真の疎確保)。sparseBlockTable_ は内部格子 (halo 込み、
+  // x は一辺の倍数へパディング) を一辺 sparseBlockSize で割った
+  // ブロックごとの圧縮添字先頭 (非活性は 0xffffffff) のホスト側表で、
+  // readPopulations の逆引きに使う。GPU へは行テーブルへ展開して
+  // 常駐させる (4/sparseBlockSize B/cell)。
+  bool hasSparseBlocks_ = false;
+  uint32_t sparseBlockIdx_ = 0;
+  size_t sparseBlockBytes_ = 0;
+  std::vector<std::string> sparseBlockChunkNames_;
+  std::vector<uint32_t> sparseBlockTable_;
+  std::array<size_t, 3> sparseBlockGrid_{0, 0, 0}; // 軸ごとのブロック数
+  size_t sparseTotalBlocks_  = 0;
+  size_t sparseActiveBlocks_ = 0;
+  size_t sparseCompactCells_ = 0; // 確保容量 (活性ブロック上限 x ブロック内セル数)
 
   // Emitter / Collider
   std::vector<std::shared_ptr<Emitter>> emitters_;
@@ -592,6 +627,14 @@ private:
   uint32_t flagStaticFaces_ = 0;     // flags を作ったときの staticFaceMask()
   void recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre);
   void uploadFlagsAndInitial();
+  // 現在の固体・非活性マスクから sparse blocks のブロック表を構築する
+  // (流体セルの近傍ボックスと交わるブロック。周期軸は巻き戻し先の
+  // スロットも活性化する)。戻り値は活性ブロック数。表は
+  // sparseBlockTable_ に入り、GPU へのアップロードは呼び出し側が行う。
+  size_t buildSparseBlockTable();
+  // ブロック表 (sparseBlockTable_) をシェーダーが引く行テーブルへ展開して
+  // アップロードする (lbm_common.glsl の LBM_SPARSE_BLOCKS 参照)
+  void uploadSparseRowTable();
   // 補助バッファ確保 (分割時は線形チャンク化し、先頭チャンク index を返す。
   // chunkNames に全チャンク名が入る。分割なしは要素 1 個)
   uint32_t addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes,

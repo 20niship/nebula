@@ -319,6 +319,7 @@ add_pyro_example(lbm_moving_body examples/lbm_moving_body.cpp)
 add_pyro_example(lbm_moving_bench examples/lbm_moving_bench.cpp)
 add_pyro_example(lbm_tc_verify    examples/lbm_tc_verify.cpp)
 add_pyro_example(lbm_render      examples/lbm_render.cpp)
+add_pyro_example(lbm_sparse_bench examples/lbm_sparse_bench.cpp)
 add_pyro_example(pyro_cow_blast   examples/pyro_cow_blast.cpp)
 add_pyro_example(pyro_explosion   examples/pyro_explosion.cpp)
 

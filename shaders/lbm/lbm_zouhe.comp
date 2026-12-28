@@ -21,7 +21,11 @@ void main() {
     // 二重補正にならない。
     ivec3 local = lbmCellCoord(gid);
     if (!lbmCellInDomain(local)) return; // sparse brick 端のはみ出し
-    ivec3 cell = local + ivec3(pc.srcOriginX, pc.srcOriginY, pc.srcOriginZ);
+    // 全領域 dispatch (srcIx = 0) では src* を原点に使わない
+    // (sparse blocks はブロック表の情報を srcOriginX などに置く)
+    ivec3 cell = local;
+    if (pc.srcIx != 0u)
+        cell += ivec3(pc.srcOriginX, pc.srcOriginY, pc.srcOriginZ);
     if (lbmFlag(lbmInternalIndex(cell)) != LBM_FLUID) return;
     ivec3 global = lbmGlobalCoord(cell);
     ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));

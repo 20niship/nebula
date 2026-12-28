@@ -247,10 +247,16 @@ size_t totalBrickCount(const LBMConfig& cfg) {
 // AB では -7〜8% のため、既定は AA + FP16 のみに限定する。sparse
 // (brick リスト dispatch と担当セル集合が二重になる) と domain
 // decomposition (タイルごとの slow リスト・halo 担当が未実装) では
-// 従来経路にフォールバックする。Collider は flags が毎ステップ変わり
-// 静的 flags から構築したリストが陳腐化するため対象外 (判定は
-// LBMEngine::slowListActive() 側。validateConfig は Collider の有無を
-// 知らないため、ここでは cfg だけで決まる条件を返す)。
+// 従来経路にフォールバックする。Collider 併用時は flags が毎ステップ
+// 変わるため、リストを毎ステップ GPU 構築する (lbm_slowlist.comp の
+// count/prefix/scatter + indirect dispatch)。validateConfig は
+// Collider の有無を知らないため、ここでは cfg だけで決まる条件を返す。
+// Collider 併用 slow_list の補助バッファ量: indirect 引数 + 総数 +
+// workgroup ごとの count/offset (lbm_slowlist.comp 参照)
+size_t slowAuxBytesFor(size_t cells) {
+  return (4 + ceilDivSize(cells, 256)) * sizeof(uint32_t);
+}
+
 bool slowListEligible(const LBMConfig& cfg) {
   return cfg.streaming == LBMStreaming::AA &&
          cfg.storage == LBMStorage::FP16 && cfg.brickSize == 0 &&
@@ -291,6 +297,8 @@ SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cel
   if(includeCollider && exceeds(64 * sizeof(ColliderPrimitive))) plan.split = true;
   // slow リストは担当セル線形添字 uint32 × 全セル分を上限に確保する
   if(includeSlowList && exceeds(cells * 4)) plan.split = true;
+  if(includeSlowList && includeCollider && exceeds(slowAuxBytesFor(cells)))
+    plan.split = true; // slow 補助 (indirect + group offset)
   return plan;
 }
 
@@ -333,8 +341,11 @@ size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t ce
   }
   if(colliders)
     total += linearChunkCount(64 * sizeof(ColliderPrimitive), layout.auxElem, plan);
-  if(includeSlowList)
+  if(includeSlowList) {
     total += linearChunkCount(cells * 4, layout.auxElem, plan);
+    if(colliders)
+      total += linearChunkCount(slowAuxBytesFor(cells), layout.auxElem, plan);
+  }
   return total;
 }
 
@@ -588,13 +599,11 @@ bool LBMEngine::wallLeanEnabled() const {
 
 bool LBMEngine::slowListActive() const {
   if(hasBenchDefine("LBM_BENCH_NO_SLOW_LIST")) return false;
-  // フォールバック条件 (理由は slowListEligible のコメント参照):
-  // Collider 有効時は flags が毎ステップ再構築され、静的 flags から
-  // 構築した slow リストが陳腐化する。init 後に Collider を有効化した
-  // 場合もここで従来経路に戻る (リストバッファは確保済みのまま残るが
-  // dispatch しない。clearColliders() 後も collidersEnabled_ は
-  // ラッチしたままなので slow_list には戻らない)。
-  if(collidersEnabled_) return false;
+  // フォールバック条件 (理由は slowListEligible のコメント参照)。
+  // Collider 併用時はリストを毎ステップ GPU 構築するため対象に含む
+  // (init 後に有効化した場合も、補助バッファ確保と variant 切替で
+  // そのまま slow_list を使う。clearColliders() 後も GPU 構築経路の
+  // まま flags に対応するリストを作る)。
   if(config.brickSize > 0) return false; // sparse
   if(config.tiles[0] > 1 || config.tiles[1] > 1 || config.tiles[2] > 1)
     return false; // domain decomposition
@@ -638,8 +647,12 @@ void LBMEngine::createPipelines() {
     load(set.stepFast, "lbm/lbm_step.comp", fastDefines);
     ShaderDefines slowDefines = stepDefines;
     slowDefines.push_back({"LBM_STEP_SLOW_ONLY", "1"});
-    if(slowListActive())
+    if(slowListActive()) {
       slowDefines.push_back({"LBM_SLOW_LIST_KERNEL", "1"});
+      // Collider 併用時はリスト総数を GPU 補助バッファから読む
+      if(collidersEnabled_)
+        slowDefines.push_back({"LBM_SLOW_LIST_GPU_COUNT", "1"});
+    }
     load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
   }
   if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", aux);
@@ -930,15 +943,11 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
         "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST and "
         "LBM_BENCH_NO_SLOW_LIST are contradictory");
   if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) {
-    // 明示的に強制有効化した場合は、フォールバック条件 (Collider /
-    // sparse / decomposition) との併用を黙って従来経路にせず理由付き
-    // エラーにする (計測対象を取り違えないため)。既定有効 (AA + FP16)
-    // の場合は同じ条件で従来経路にフォールバックする
-    // (slowListActive() 参照)。
-    if(collidersEnabled_)
-      throw std::runtime_error(
-          "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
-          "colliders (slow cell list is built from static flags)");
+    // 明示的に強制有効化した場合は、フォールバック条件 (sparse /
+    // decomposition) との併用を黙って従来経路にせず理由付きエラーに
+    // する (計測対象を取り違えないため)。既定有効 (AA + FP16) の
+    // 場合は同じ条件で従来経路にフォールバックする
+    // (slowListActive() 参照)。Collider 併用は GPU リスト構築で対応する。
     if(config.brickSize > 0)
       throw std::runtime_error(
           "LBMEngine::benchDefines: LBM_BENCH_SLOW_LIST does not support "
@@ -1117,6 +1126,7 @@ void LBMEngine::cleanup() {
     kv.second.reduce.cleanup();
     kv.second.collider.cleanup();
     kv.second.flagStats.cleanup();
+    for(auto& k : kv.second.slowList) k.cleanup();
     for(auto& bySolids : kv.second.render)
       for(auto& k : bySolids) k.cleanup();
     kv.second.renderQField.cleanup();
@@ -1151,6 +1161,8 @@ void LBMEngine::cleanup() {
   hasMacro_ = hasInitField_ = hasBrickList_ = false;
   hasForceScratch_ = hasForcePartials_ = false;
   hasSlowList_ = false; slowListCount_ = 0; slowListBytes_ = 0;
+  hasSlowAux_ = false; slowAuxIdx_ = 0; slowAuxBytes_ = 0;
+  slowAuxChunkNames_.clear();
   hasRenderImage_ = hasRenderQField_ = false;
   renderQFieldBytes_ = 0;
   renderImageBytes_ = renderImageTotalBytes_ = 0;
@@ -1603,7 +1615,9 @@ void LBMEngine::uploadFlagsAndInitial() {
                : static_cast<uint8_t>(LBMCellFlag::Fluid);
   };
   const bool wallLean = wallLeanEnabled();
-  const bool slowList = slowListActive();
+  // Collider 有効時は slow リストを毎ステップ GPU 構築するので、
+  // ホスト構築は Collider 無効時だけ行う
+  const bool slowList = slowListActive() && !collidersEnabled_;
   std::vector<uint32_t> slowCells;
   if(slowList) slowCells.reserve(cells() / 16);
   std::vector<uint8_t> flagBuf(chunkBytes);
@@ -1840,14 +1854,67 @@ void LBMEngine::dispatchGroups(VkCommandBuffer cmd, ComputePipeline& k, const de
   k.dispatchRaw(cmd, attrBuf_.descriptorSet, &pc, sizeof(detail::LBMSimPC), groupsX, groupsY);
 }
 
-void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const detail::LBMSimPC& pc,
-                         uint32_t count) {
+uint32_t LBMEngine::workgroupSize() const {
   // 既定は 256。LBM_WORKGROUP (Phase 1 ベンチ) 指定時のみ変わる。
   uint32_t wg = 256u;
   for(const std::string& d : benchDefines)
     if(d.rfind("LBM_WORKGROUP=", 0) == 0) wg = static_cast<uint32_t>(std::stoul(d.substr(14)));
   if(wg == 0) throw std::runtime_error("LBMEngine::benchDefines: LBM_WORKGROUP must be > 0");
+  return wg;
+}
+
+void LBMEngine::dispatch(VkCommandBuffer cmd, ComputePipeline& k, const detail::LBMSimPC& pc,
+                         uint32_t count) {
+  const uint32_t wg = workgroupSize();
   dispatchGroups(cmd, k, pc, (count + wg - 1u) / wg);
+}
+
+ComputePipeline& LBMEngine::slowListPipeline(int kind) {
+  PipelineSet& set = pipelines();
+  if(!set.slowListLoaded[kind]) {
+    // リスト構築カーネルは workgroup 256 固定 (flagstats と同じ理由で
+    // bench の LBM_WORKGROUP は渡さない)
+    ShaderDefines defines;
+    for(const auto& d : baseDefines())
+      if(d.first != "LBM_WORKGROUP") defines.push_back(d);
+    const char* names[3] = {"LBM_SLOWLIST_COUNT", "LBM_SLOWLIST_PREFIX",
+                            "LBM_SLOWLIST_SCATTER"};
+    defines.push_back({names[kind], "1"});
+    set.slowList[kind].init(device_, attrBuf_.descriptorSetLayout,
+                            shaderDir_ + "/lbm/lbm_slowlist.comp.spv", defines);
+    set.slowListLoaded[kind] = true;
+  }
+  return set.slowList[kind];
+}
+
+// Collider 併用 slow_list: flags から slow リストを GPU 構築し、
+// indirect dispatch 引数まで作る (count/prefix/scatter)。
+// 呼び出し側でこの後に slow カーネルを indirect dispatch する。
+void LBMEngine::recordSlowListCompaction(VkCommandBuffer cmd, uint32_t parity) {
+  const Tile& tile = tiles_[0]; // slow_list は単一タイルのみ
+  const uint32_t owned = static_cast<uint32_t>(cells());
+  detail::LBMSimPC pc = buildPC(tile, owned, parity);
+  pc.macroIdx = slowAuxIdx_;
+  const uint32_t groups = (owned + 255u) / 256u;
+  dispatchGroups(cmd, slowListPipeline(0), pc, groups); // count
+  computeBarrier(cmd);
+  detail::LBMSimPC prefixPc = pc;
+  prefixPc.brickSize = workgroupSize(); // slow カーネルの workgroup
+  dispatchGroups(cmd, slowListPipeline(1), prefixPc, 1); // prefix
+  computeBarrier(cmd);
+  detail::LBMSimPC scatterPc = pc;
+  scatterPc.auxIdx = slowListIdx_;
+  dispatchGroups(cmd, slowListPipeline(2), scatterPc, groups); // scatter
+  // indirect 引数とリスト・総数の読みへの可視化
+  VkMemoryBarrier b{};
+  b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+  b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+                    VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
 void LBMEngine::recordHaloExchange(VkCommandBuffer cmd, bool aaPre) {
@@ -2236,6 +2303,14 @@ void LBMEngine::ensureColliderBuffers() {
   colliderIdx_ = addAuxBuffer("lbmColliders", 64 * sizeof(ColliderPrimitive),
                               colliderBytes_, colliderChunkNames_);
   hasColliderBuffers_ = true;
+  // Collider 併用 slow_list の補助バッファ (indirect 引数 + 総数 +
+  // workgroup offset)。slow_list 無効構成では確保しない。
+  if(slowListActive() && !hasSlowAux_) {
+    const size_t bytes = (4 + (cells() + 255) / 256) * sizeof(uint32_t);
+    slowAuxIdx_ = addAuxBuffer("lbmSlowAux", bytes, slowAuxBytes_,
+                               slowAuxChunkNames_);
+    hasSlowAux_ = true;
+  }
   if(copyFromCurrentFlags) {
     // init 後に初めて有効化された場合: 現在の flags は静的分だけなので、
     // そのまま baseFlags の土台にできる (GPU コピー)。
@@ -2530,7 +2605,24 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
         // 書き込み先スロットは担当セルで一意に決まるため barrier 不要。
         // slow セルが無い場合 (周期空箱等) は fast dispatch のみ。
         dispatch(cmd, pipelines().stepFast, pc, count);
-        if(slowListCount_ > 0) {
+        if(collidersEnabled_) {
+          // flags が毎ステップ変わるためリストを GPU 構築して
+          // indirect dispatch する (総数は補助バッファ word 3)。
+          recordSlowListCompaction(cmd, parity);
+          detail::LBMSimPC slowPc = pc;
+          slowPc.totalCells       = count;
+          slowPc.auxIdx           = slowListIdx_;
+          slowPc.srcIx            = static_cast<int>(slowAuxIdx_);
+          ComputePipeline& k      = pipelines().stepSlow;
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                  k.pipelineLayout, 0, 1,
+                                  &attrBuf_.descriptorSet, 0, nullptr);
+          vkCmdPushConstants(cmd, k.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+                             0, sizeof(detail::LBMSimPC), &slowPc);
+          vkCmdDispatchIndirect(
+              cmd, attrBuf_.getBuffer(slowAuxChunkNames_[0]), 0);
+        } else if(slowListCount_ > 0) {
           detail::LBMSimPC slowPc   = pc;
           slowPc.totalCells = slowListCount_;
           slowPc.auxIdx     = slowListIdx_;
@@ -3529,7 +3621,8 @@ LBMMemoryReport LBMEngine::memoryReport() const {
   r.auxiliaryBytes = macroBytes_ + initFieldBytes_ + brickListBytes_ +
                      forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
                      meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_ +
-                     renderStagingBytes_ + slowListBytes_ + flagStatsBytes_;
+                     renderStagingBytes_ + slowListBytes_ + slowAuxBytes_ +
+                     flagStatsBytes_;
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;

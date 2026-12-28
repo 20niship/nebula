@@ -36,9 +36,11 @@
 //   slow_list : LBM_STEP_FAST_ONLY / LBM_STEP_SLOW_ONLY (fast/slow 別
 //               カーネル) + LBM_SLOW_LIST_KERNEL (slow 側が aux の
 //               セルリストを引く)。AA + FP16 のみ既定有効で、
-//               Collider / sparse / decomposition 時はホストが
-//               付けず従来の単一 dispatch に戻る (実 GPU 実測で
-//               AB は -7〜8% のため AA + FP16 に限定。docs/LBM.md)
+//               sparse / decomposition 時はホストが付けず従来の
+//               単一 dispatch に戻る (実 GPU 実測で AB は -7〜8% の
+//               ため AA + FP16 に限定。docs/LBM.md)。Collider 併用時は
+//               リストを毎ステップ GPU 構築し (lbm_slowlist.comp)、
+//               LBM_SLOW_LIST_GPU_COUNT で総数を補助バッファから読む
 //   壁・固体  : LBM_WALL_LEAN (既定。slow path をオフセット添字化し、
 //               「壁面のみ slow」印 0x40 のセルでは近傍 flag 読みを
 //               省く。実 GPU 実測で既定化。§10)

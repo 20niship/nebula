@@ -102,20 +102,24 @@ public:
   //   LBM_BENCH_NO_WALL_LEAN: lean 化を止めて従来 slow path に戻す
   //     (効果切り分け用。結果は既定と一致する)
   //   LBM_BENCH_WALL_LEAN: 旧名。既定化後は付けても既定と同一
-  // slow_list (fast セルは全領域 dispatch、slow セルはホスト構築の
-  // slow セルリストだけを別 dispatch する) は実 GPU 実測
+  // slow_list (fast セルは全領域 dispatch、slow セルは slow セル
+  // リストだけを別 dispatch する) は実 GPU 実測
   // (RTX 3060、256^3: cavity AA_FP16 +69% / zouhe AA_FP16 +34%、
   // AB では -7〜8%) により AA + FP16 のみ既定有効になった
-  // (slowListActive() 参照)。Collider / sparse / decomposition 時は
-  // 従来の単一 dispatch にフォールバックする (理由は同関数の
-  // コメント)。リストバッファは全セル分 (4 B/cell) を上限に確保し
-  // memoryReport() の auxiliary に計上する (実使用は slow 比率分)。
+  // (slowListActive() 参照)。sparse / decomposition 時は従来の
+  // 単一 dispatch にフォールバックする (理由は同関数のコメント)。
+  // Collider 併用時は flags が毎ステップ変わるため、リストを毎
+  // ステップ GPU 構築する (lbm_slowlist.comp の count/prefix/scatter
+  // + indirect dispatch)。リストバッファは全セル分 (4 B/cell) を
+  // 上限に確保し memoryReport() の auxiliary に計上する
+  // (実使用は slow 比率分。Collider 併用時は補助バッファ
+  // (4 + ceil(cells/256)) * 4 bytes が加わる)。
   //   LBM_BENCH_NO_SLOW_LIST: 既定の slow_list を止めて従来経路に
   //     戻す (効果切り分け・A/B 計測用。結果は既定と一致する)
   //   LBM_BENCH_SLOW_LIST: AA + FP16 以外の構成でも強制有効化する
-  //     (再計測用。Collider / sparse / decomposition 併用は
-  //     フォールバックせず理由付きエラー。NO_SLOW_LIST との同時
-  //     指定もエラー)
+  //     (再計測用。sparse / decomposition 併用はフォールバックせず
+  //     理由付きエラー。NO_SLOW_LIST との同時指定もエラー。
+  //     Collider 併用は GPU リスト構築で対応する)
   //   LBM_BENCH_FORCE_PACKED_FP16: FP16 native 対応デバイスでも
   //     packed (方向ペア詰め + atomic) 経路を強制する切り分け用
   //   LBM_BENCH_NO_COLLIDER_SKIP: 形状・壁速度が変わらない Collider
@@ -334,15 +338,16 @@ public:
   // 返す (全体は複数 SSBO に分かれるため単一 VkBuffer では表せない)。
   VkBuffer getDistBuffer() const;
   // slow_list (slow セルだけ別 dispatch) が現在有効か。既定は
-  // AA + FP16 のみ有効で、Collider / sparse / decomposition 時は
-  // 従来経路にフォールバックする (init 後に Collider を有効化した
-  // 場合も false になる)。bench define での強制 on/off は
-  // benchDefines の説明を参照。
+  // AA + FP16 のみ有効で、sparse / decomposition 時は従来経路に
+  // フォールバックする。Collider 併用時も有効で、リストは毎ステップ
+  // GPU 構築する。bench define での強制 on/off は benchDefines の
+  // 説明を参照。
   bool slowListActive() const;
-  // 直近の flags 構築時点の slow セル数 (slow_list 無効時は 0 のまま。
-  // 固体マスク変更で再構築されると更新される)
+  // ホスト構築リストの slow セル数 (Collider 無効時のみ。Collider
+  // 併用時はリストが GPU 上にありホストは数を持たないため 0。
+  // その場合の slow 比率は computeFlagStats() で測る)
   uint32_t slowCellCount() const {
-    return slowListActive() ? slowListCount_ : 0;
+    return (slowListActive() && !collidersEnabled_) ? slowListCount_ : 0;
   }
   // 分割バッファ variant が有効か / チャンクバイト数 (分割なしは 0)
   bool splitBuffers() const { return split_; }
@@ -402,6 +407,9 @@ private:
     ComputePipeline colliderAABB; // 物体 AABB dispatch 版 (既定)
     ComputePipeline flagStats;  // flags 種別集計 (遅延生成、計測専用)
     bool flagStatsLoaded = false;
+    // Collider 併用 slow リスト GPU 構築 (count/prefix/scatter、遅延生成)
+    ComputePipeline slowList[3];
+    bool slowListLoaded[3] = {};
     // GPU レンダリング (遅延生成、既定 off)。添字は
     // [方式 (0=Volume, 1=QIso)][drawSolids (0/1)]
     ComputePipeline render[2][2];
@@ -452,6 +460,12 @@ private:
   uint32_t slowListCount_ = 0;
   size_t slowListBytes_ = 0;
   std::vector<std::string> slowListChunkNames_;
+  // Collider 併用 slow_list の補助バッファ (indirect 引数 + 総数 +
+  // workgroup offset。Collider バッファ確保時に slow_list 有効なら確保)
+  bool hasSlowAux_ = false;
+  uint32_t slowAuxIdx_ = 0;
+  size_t slowAuxBytes_ = 0;
+  std::vector<std::string> slowAuxChunkNames_;
   bool hasRenderImage_ = false, hasRenderQField_ = false;
   uint32_t macroIdx_ = 0, initFieldIdx_ = 0, brickListIdx_ = 0;
   uint32_t forceScratchIdx_ = 0, forcePartialsIdx_ = 0;
@@ -534,6 +548,9 @@ private:
   void checkColliderBufferFit() const; // wallVel 等が単一上限・添字上限に収まるか
   ComputePipeline& emitPipeline(EmitterShape shape);
   ComputePipeline& flagStatsPipeline();
+  ComputePipeline& slowListPipeline(int kind); // 0=count 1=prefix 2=scatter
+  void recordSlowListCompaction(VkCommandBuffer cmd, uint32_t parity);
+  uint32_t workgroupSize() const;
   // 線形チャンク化する補助バッファの bindless 本数 (予算検査用)
   size_t auxChunkCount(size_t bytes) const;
   // pass 計測用タイムスタンプを 1 個記録する (計測無効時は no-op)。

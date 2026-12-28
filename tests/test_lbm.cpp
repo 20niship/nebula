@@ -1821,10 +1821,8 @@ TEST_CASE("LBM wall lean slow path matches legacy slow path (wall/solid cases)")
                                                           LBMStorage::FP16}
                               : std::vector<LBMStorage>{LBMStorage::FP32})) {
         const Result ref = runCase(kind, streaming, storage, 1);
-        // slow_list 強制は Collider 併用不可 (kind 4 は既定のみ。
-        // AA + FP16 では Collider 有効化で従来経路にフォールバックする)
-        for(int mode : (kind == 4 ? std::vector<int>{0}
-                                  : std::vector<int>{0, 3})) {
+        // slow_list 強制は Collider 併用でも GPU リスト構築で動く
+        for(int mode : {0, 3}) {
           const Result got = runCase(kind, streaming, storage, mode);
           CAPTURE(kind);
           CAPTURE(mode);
@@ -1852,28 +1850,14 @@ TEST_CASE("LBM wall lean slow path matches legacy slow path (wall/solid cases)")
     CHECK(engine.computeStats().finite);
     engine.cleanup();
   }
-  // slow_list 強制 (LBM_BENCH_SLOW_LIST) は Collider 併用を理由付きで弾く
-  // (既定有効の AA + FP16 では弾かずフォールバックする。下の専用テスト参照)
-  {
-    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 16, 16, 16);
-    LBMEngine engine;
-    engine.config = cfg;
-    engine.benchDefines = {"LBM_BENCH_SLOW_LIST"};
-    ColliderSet cols;
-    cols.addSphere({8.0f, 8.0f, 8.0f}, 3.0f);
-    engine.setColliders(cols);
-    h.initCtx();
-    CHECK_THROWS(engine.init(h.ctx.device, h.ctx.allocator, h.ctx.descriptorPool,
-                             h.ctx.commandPool, h.ctx.computeQueue, SHADERS,
-                             h.ctx.supportsFp16Native));
-  }
 }
 
 TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
   // slow_list は AA + FP16 のみ既定有効 (実 GPU 実測: cavity AA_FP16
-  // +69% / zouhe AA_FP16 +34%、AB は -7〜8%)。Collider / sparse /
-  // decomposition 時は従来の単一 dispatch にフォールバックし、結果は
-  // 従来経路 (LBM_BENCH_NO_SLOW_LIST) と一致すること。FP16 の閾値は
+  // +69% / zouhe AA_FP16 +34%、AB は -7〜8%)。sparse / decomposition
+  // 時は従来の単一 dispatch にフォールバックし、結果は従来経路
+  // (LBM_BENCH_NO_SLOW_LIST) と一致すること。Collider 併用時は
+  // リストを GPU 構築して有効のまま。FP16 の閾値は
   // 実 GPU の丸め差を考慮した既存教訓の 1e-4 (lavapipe の一致だけで
   // 決めない)。
   Harness h;
@@ -1909,7 +1893,7 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
     cfg.storage   = LBMStorage::FP16;
     checkActive(cfg, {}, false, true); // AA + FP16: 既定有効
     checkActive(cfg, {"LBM_BENCH_NO_SLOW_LIST"}, false, false);
-    checkActive(cfg, {}, true, false); // Collider: フォールバック
+    checkActive(cfg, {}, true, true); // Collider: GPU リスト構築で有効
     LBMConfig c = cfg;
     c.storage   = LBMStorage::FP32;
     checkActive(c, {}, false, false); // AA + FP32: 無効
@@ -2019,8 +2003,9 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
       }
     }
 
-  // ── Collider フォールバック (init 前 / init 後) ─────────────────────
-  // 既定有効構成でもエラーにならず従来経路で動き、結果が一致すること。
+  // ── Collider 併用 (init 前 / init 後) ───────────────────────────────
+  // GPU リスト構築で slow_list が有効なまま動き、結果が従来経路と
+  // 一致すること。
   auto runCollider = [&](bool colliderBeforeInit, bool noSlowList) {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
     cfg.periodic  = {false, false, false};
@@ -2034,11 +2019,11 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
     cols.addSphere({12.0f, 12.0f, 12.0f}, 4.0f, 0.3f, 0.0f, {0.01f, 0.0f, 0.0f});
     if(colliderBeforeInit) engine.setColliders(cols);
     h.initEngine(engine);
-    CHECK(engine.slowListActive() == (!colliderBeforeInit && !noSlowList));
+    CHECK(engine.slowListActive() == !noSlowList);
     h.run(engine, 5);
     if(!colliderBeforeInit) {
-      engine.setColliders(cols); // ここで従来経路にフォールバックする
-      CHECK(!engine.slowListActive());
+      engine.setColliders(cols); // GPU リスト構築経路へ切り替わる
+      CHECK(engine.slowListActive() == !noSlowList);
     }
     h.run(engine, 26); // 合計 31 step (奇数)
     std::vector<float> rho, vel;
@@ -3085,5 +3070,79 @@ TEST_CASE("LBM collider pass skip for invariant shapes") {
     CHECK(engine.colliderPassStats().first == 5);
     CHECK(engine.computeStats().finite);
     engine.cleanup();
+  }
+}
+
+TEST_CASE("LBM slow list with colliders matches single dispatch") {
+  // Collider 併用 slow_list (GPU リスト構築 + indirect dispatch) が
+  // 従来の単一 dispatch (LBM_BENCH_NO_SLOW_LIST) と一致すること。
+  // 回転ファン相当 (hub 円柱 + 羽根箱 8 枚) で slow セルが毎ステップ
+  // 移動する条件。AA + FP16 既定と、強制有効化した AB + FP32 の両方。
+  // FP16 閾値は実 GPU 丸め差を考慮した 1e-4、FP32 は 1e-6。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  auto runFan = [&](LBMStreaming streaming, LBMStorage storage, bool noSlowList,
+                    bool colliderAfterInit) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 20);
+    cfg.streaming = streaming;
+    cfg.storage   = storage;
+    cfg.periodic  = {false, false, false};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(noSlowList)
+      engine.benchDefines = {"LBM_BENCH_NO_SLOW_LIST"};
+    else if(streaming == LBMStreaming::AB)
+      engine.benchDefines = {"LBM_BENCH_SLOW_LIST"}; // 強制有効化
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    const float omega = 0.01f;
+    auto fanAt = [&](float angle) {
+      ColliderSet cols;
+      cols.addCylinder({24.0f, 24.0f, 10.0f}, 5.0f, 6.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(angle, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      for(int i = 0; i < 8; ++i) {
+        const float th = angle + i * glm::radians(45.0f);
+        cols.addBox({24.0f + 13.0f * std::cos(th),
+                     24.0f + 13.0f * std::sin(th), 10.0f},
+                    {7.0f, 0.7f, 5.0f}, 0.3f, 0.0f, {0, 0, 0},
+                    glm::angleAxis(th, glm::vec3(0, 0, 1)) *
+                        glm::angleAxis(glm::radians(30.0f), glm::vec3(1, 0, 0)),
+                    {0, 0, omega});
+      }
+      return cols;
+    };
+    if(!colliderAfterInit) engine.setColliders(fanAt(0.0f));
+    h.initEngine(engine);
+    CHECK(engine.slowListActive() == !noSlowList);
+    for(int i = 0; i < 25; ++i) {
+      engine.setColliders(fanAt(omega * i));
+      h.run(engine, 1);
+    }
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    CHECK(engine.computeStats().finite);
+    const LBMFlagStats fs = engine.computeFlagStats();
+    CHECK(fs.slow() > 0);
+    CHECK(fs.solid > 0);
+    engine.cleanup();
+    return std::pair{rho, vel};
+  };
+  for(auto [streaming, storage] :
+      {std::pair{LBMStreaming::AA, LBMStorage::FP16},
+       std::pair{LBMStreaming::AB, LBMStorage::FP32}}) {
+    const auto [rhoRef, velRef] = runFan(streaming, storage, true, false);
+    const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+    for(bool afterInit : {false, true}) {
+      const auto [rhoGot, velGot] = runFan(streaming, storage, false, afterInit);
+      CAPTURE(static_cast<int>(streaming));
+      CAPTURE(afterInit);
+      CHECK(maxFieldDiff(rhoGot, rhoRef) < tol);
+      CHECK(maxFieldDiff(velGot, velRef) < tol);
+    }
   }
 }

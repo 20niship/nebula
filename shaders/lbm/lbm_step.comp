@@ -17,6 +17,12 @@ void main() {
     uint gid = lbmGid();
     if (gid >= pc.totalCells) return;
 #ifdef LBM_SLOW_LIST_KERNEL
+#ifdef LBM_SLOW_LIST_GPU_COUNT
+    // Collider 併用時: リストは GPU 構築 (lbm_slowlist.comp) で、
+    // dispatch は indirect。総数は補助バッファ (pc.srcIx) の word 3
+    // にあり、それ以上の gid は何もしない。
+    if (gid >= lbmBufReadU32(uint(pc.srcIx), 3u)) return;
+#endif
     // slow セルリスト dispatch: gid はリスト添字。担当セル線形添字を
     // aux バッファから読んで座標へ戻す (% の被除数は uint で非負)。
     uint linear = lbmBufReadU32(pc.auxIdx, gid);

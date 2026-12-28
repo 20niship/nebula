@@ -346,9 +346,10 @@ FP16 格納は偏差形 `f_i - w_i` を half で格納し演算は FP32。
 atomic 半ワード更新するフォールバックになる (奇数 Q では確保量が理論値より
 増える。例: D3Q19 packed は分布関数 40 B/cell)。halo 層・macro・brick
 リスト・力集計等の固定費は `memoryReport()` が実確保量として別掲する。
-slow_list が有効な構成 (既定は AA + FP16、Collider / sparse /
-decomposition 時は無効) では slow セルリストの確保容量 4 B/cell が
-auxiliary に加わる (理論値の表は分布関数+flags のみ)。
+slow_list が有効な構成 (既定は AA + FP16、sparse / decomposition 時は
+無効) では slow セルリストの確保容量 4 B/cell が auxiliary に加わる
+(理論値の表は分布関数+flags のみ。Collider 併用時は補助バッファ
+(4 + ceil(cells/256)) * 4 bytes がさらに加わる)。
 
 ### ホストメモリ (Phase 2 項目3)
 
@@ -510,23 +511,30 @@ CPU 実行同士では FluidX3D (pocl) が本実装 (lavapipe) の約 1.3〜2.1 
   判定基準は `src/engine/lbm/LBMEngine.h` の `benchDefines` の説明を
   参照 (分岐なし書き込み variant は実 GPU で効果が無く削除済み)。
 - slow_list (AA + FP16 のみ既定): fast セルは全領域 dispatch
-  (slow path がコンパイル時に消えたカーネル)、slow セルはホストが
-  静的 flags から構築したセルリスト分だけ別 dispatch する。実 GPU
-  実測 (RTX 3060、256^3、ユーザー計測) で cavity AA_FP16 +69% /
-  zouhe AA_FP16 +34% だが AB では -7〜8% のため、既定有効は
-  AA + FP16 に限定し、他構成の define 集合・結果・速度は不変。
-  Collider (flags が毎ステップ再構築されリストが陳腐化する)・
-  sparse (brick リスト dispatch と担当セル集合が二重になる)・
-  domain decomposition (タイルごとのリスト・halo 担当が未実装) 時は
-  従来の単一 dispatch にフォールバックする。init 後に Collider を
-  有効化した場合もフォールバックし、clearColliders() 後も戻らない。
-  リストバッファは全セル分 4 B/cell を上限に確保し (実使用は slow
-  比率分。256^3・slow 2.3% で約 1.5 MB)、`memoryReport()` の
-  auxiliary に計上する。分布関数+flags の理論値 (D3Q19 AA FP16 で
-  39 B/cell) は不変だが、実確保量はこの分だけ増える。切り分けは
-  `LBM_BENCH_NO_SLOW_LIST` (従来経路) / `LBM_BENCH_SLOW_LIST`
-  (他構成でも強制。フォールバック条件との併用は理由付きエラー)。
-  有効状態は `slowListActive()`、slow セル数は `slowCellCount()`。
+  (slow path がコンパイル時に消えたカーネル)、slow セルはセル
+  リスト分だけ別 dispatch する。実 GPU 実測 (RTX 3060、256^3、
+  ユーザー計測) で cavity AA_FP16 +69% / zouhe AA_FP16 +34% だが
+  AB では -7〜8% のため、既定有効は AA + FP16 に限定し、他構成の
+  define 集合・結果・速度は不変。sparse (brick リスト dispatch と
+  担当セル集合が二重になる)・domain decomposition (タイルごとの
+  リスト・halo 担当が未実装) 時は従来の単一 dispatch に
+  フォールバックする。Collider 併用時は flags が毎ステップ変わる
+  ため、リストを毎ステップ GPU 構築する (`lbm_slowlist.comp` の
+  count/prefix/scatter + indirect dispatch。flags 読み 2 回分と
+  slow セル分のリスト書きが追加コスト。workgroup 内の順序は
+  atomic 到着順で変わりうるが、書き込み先スロットがセルごとに
+  一意なため結果は順序によらない)。init 後に Collider を有効化
+  した場合も GPU 構築経路へ切り替わり、clearColliders() 後も
+  そのまま flags に対応するリストを作る。リストバッファは全セル分
+  4 B/cell を上限に確保し (実使用は slow 比率分。256^3・slow 2.3%
+  で約 1.5 MB)、`memoryReport()` の auxiliary に計上する。
+  分布関数+flags の理論値 (D3Q19 AA FP16 で 39 B/cell) は不変だが、
+  実確保量はこの分だけ増える。切り分けは `LBM_BENCH_NO_SLOW_LIST`
+  (従来経路) / `LBM_BENCH_SLOW_LIST` (他構成でも強制。
+  フォールバック条件との併用は理由付きエラー)。有効状態は
+  `slowListActive()`、ホスト構築リストの slow セル数は
+  `slowCellCount()` (Collider 併用時は 0。比率は
+  `computeFlagStats()` で測る)。
 - 人口配列を `float[39]` 固定から `float[LBM_Q]` にし、レジスタ圧を削減。
 - 周期 wrap の剰余演算を条件付き加減算に置換。
 - 体積力がゼロのとき Guo ソース項の計算を省略 (一様分岐)。

@@ -139,6 +139,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/lbm/lbm_voxelize.comp
     ${SHADER_SRC_DIR}/lbm/lbm_render.comp
     ${SHADER_SRC_DIR}/lbm/lbm_flagstats.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_slowlist.comp
 )
 
 set(SHADER_SPV)

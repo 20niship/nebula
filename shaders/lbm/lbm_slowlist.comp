@@ -1,0 +1,106 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// Collider 有効時の slow セルリスト GPU 構築 (slow_list の AA + FP16
+// 既定を Collider 併用でも使うため)。flags は毎ステップ再構築される
+// ので、ホスト構築の静的リストは使えない。3 pass で決定的に詰める:
+//   LBM_SLOWLIST_COUNT   : workgroup ごとの slow セル数を数える
+//   LBM_SLOWLIST_PREFIX  : 排他 prefix sum + indirect dispatch 引数生成
+//   LBM_SLOWLIST_SCATTER : slow セルの線形添字をリストへ書く
+// 補助バッファ (pc.macroIdx) の配置:
+//   word 0..2 = indirect dispatch の group 数 (x, y, z)
+//   word 3    = slow セル総数 (slow カーネルが上限判定に読む)
+//   word 4+g  = workgroup g の slow 数 → prefix 後は開始オフセット
+// リスト本体は pc.auxIdx (scatter 時のみ)。pc.totalCells = 担当セル数、
+// prefix では pc.brickSize = slow カーネルの workgroup サイズ。
+// FP16 native の uint16_t SSBO では 32bit atomic が使えないため、
+// 全体 atomic append ではなく count/prefix/scatter 方式にする。
+// workgroup 内の順序だけ atomic の到着順で変わりうるが、slow セルの
+// 書き込み先スロットはセルごとに一意で読み書きが交錯しないため、
+// 結果は順序によらない。workgroup は 256 固定。
+// define なし (CMake の素の .spv 生成) では COUNT としてコンパイルする
+#if !defined(LBM_SLOWLIST_COUNT) && !defined(LBM_SLOWLIST_PREFIX) && \
+    !defined(LBM_SLOWLIST_SCATTER)
+#define LBM_SLOWLIST_COUNT
+#endif
+layout(local_size_x = 256) in;
+
+#ifdef LBM_SLOWLIST_PREFIX
+shared uint threadSums[256];
+#endif
+
+#if defined(LBM_SLOWLIST_COUNT) || defined(LBM_SLOWLIST_SCATTER)
+shared uint groupCount;
+
+bool isSlowCell(uint gid) {
+    // sparse の brick 経由座標ではなく担当セル線形添字から直接戻す
+    // (% の被除数は uint で非負)
+    ivec3 cell = ivec3(int(gid % pc.nx),
+                       int((gid / pc.nx) % pc.ny),
+                       int(gid / (pc.nx * pc.ny)));
+    uint raw = lbmFlagRaw(lbmInternalIndex(cell));
+    return (raw & LBM_FLAG_TYPE_MASK) == LBM_FLUID &&
+           (raw & LBM_FLAG_FAST) == 0u;
+}
+#endif
+
+void main() {
+#ifdef LBM_SLOWLIST_PREFIX
+    // 1 workgroup で全グループ分を走査する。グループ数は
+    // ceil(cells/256) で、最大規模でも 256 スレッド x 数百要素。
+    uint groups = (pc.totalCells + 255u) / 256u;
+    uint chunk = (groups + 255u) / 256u;
+    uint tid = gl_LocalInvocationID.x;
+    uint begin = tid * chunk;
+    uint end = min(begin + chunk, groups);
+    uint sum = 0u;
+    for (uint g = begin; g < end; ++g)
+        sum += lbmBufReadU32(pc.macroIdx, 4u + g);
+    threadSums[tid] = sum;
+    barrier();
+    if (tid == 0u) {
+        uint acc = 0u;
+        for (uint t = 0u; t < 256u; ++t) {
+            uint v = threadSums[t];
+            threadSums[t] = acc;
+            acc += v;
+        }
+        // indirect dispatch 引数と総数。slow カーネルの gid 上限は
+        // 総数で判定する (group 数は切り上げ)。
+        uint wg = max(pc.brickSize, 1u);
+        uint need = (acc + wg - 1u) / wg;
+        uint groupsX = min(need, 65535u);
+        uint groupsY = (groupsX == 0u) ? 0u : (need + groupsX - 1u) / groupsX;
+        lbmBufWriteU32(pc.macroIdx, 0u, groupsX);
+        lbmBufWriteU32(pc.macroIdx, 1u, groupsY);
+        lbmBufWriteU32(pc.macroIdx, 2u, 1u);
+        lbmBufWriteU32(pc.macroIdx, 3u, acc);
+    }
+    barrier();
+    uint offset = threadSums[tid];
+    for (uint g = begin; g < end; ++g) {
+        uint v = lbmBufReadU32(pc.macroIdx, 4u + g);
+        lbmBufWriteU32(pc.macroIdx, 4u + g, offset);
+        offset += v;
+    }
+#else
+    if (gl_LocalInvocationID.x == 0u) groupCount = 0u;
+    barrier();
+    uint gid = lbmGid();
+    bool slow = gid < pc.totalCells && isSlowCell(gid);
+    uint rank = 0u;
+    if (slow) rank = atomicAdd(groupCount, 1u);
+    barrier();
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#ifdef LBM_SLOWLIST_COUNT
+    if (gl_LocalInvocationID.x == 0u)
+        lbmBufWriteU32(pc.macroIdx, 4u + group, groupCount);
+#else // LBM_SLOWLIST_SCATTER
+    if (slow) {
+        uint base = lbmBufReadU32(pc.macroIdx, 4u + group);
+        lbmBufWriteU32(pc.auxIdx, base + rank, gid);
+    }
+#endif
+#endif
+}

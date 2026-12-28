@@ -458,6 +458,13 @@ private:
 
   PipelineSet& pipelines();
   ShaderDefines baseDefines() const;
+  // step 以外のカーネル (macro/init/halo/zouHe/reduce/collider/emit/
+  // render) 用 define。衝突モデル・LES・sponge・wall_lean は step
+  // カーネル (と lbm_common.glsl の lbmCollide/lbmSpongeDamp) だけが
+  // 使うため外す。外しても生成 SPIR-V はバイト一致する (未使用関数は
+  // 落ちる) ので結果は変わらず、shaderc コンパイルと pipeline 生成の
+  // variant 数だけが減る (テストの初期化時間短縮)。
+  ShaderDefines auxDefines() const;
   bool hasBenchDefine(const char* name) const;
   void createPipelines();
   void validateUnits() const;

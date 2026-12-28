@@ -503,6 +503,22 @@ ShaderDefines LBMEngine::baseDefines() const {
   return defines;
 }
 
+ShaderDefines LBMEngine::auxDefines() const {
+  // baseDefines から step 専用 define を除く (理由は LBMEngine.h)。
+  // bench define は lbm_common.glsl の人口読み書き (NO_FP16_CONVERT 等)
+  // や collider (NO_PERIODIC_FAST) に効くものがあるため残す。
+  ShaderDefines defines;
+  for(const auto& d : baseDefines()) {
+    const std::string& name = d.first;
+    if(name.rfind("LBM_COLLISION_", 0) == 0) continue;
+    if(name == "LBM_LES" || name == "LBM_WALL_LEAN") continue;
+    if(name == "LBM_SPONGE" || name.rfind("LBM_SPONGE_FACE", 0) == 0)
+      continue;
+    defines.push_back(d);
+  }
+  return defines;
+}
+
 bool LBMEngine::hasBenchDefine(const char* name) const {
   for(const std::string& d : benchDefines)
     if(d == name || d.rfind(std::string(name) + "=", 0) == 0) return true;
@@ -547,6 +563,7 @@ ComputePipeline& LBMEngine::forceTargetPipeline() { return pipelines().step; }
 
 void LBMEngine::createPipelines() {
   const ShaderDefines base = baseDefines();
+  const ShaderDefines aux  = auxDefines(); // step 以外 (auxDefines 参照)
   ShaderDefines stepDefines = base;
   if(config.brickSize > 0) stepDefines.push_back({"LBM_SPARSE", "1"});
   if(config.computeSolidForce) stepDefines.push_back({"LBM_SOLID_FORCE", "1"});
@@ -577,34 +594,34 @@ void LBMEngine::createPipelines() {
       slowDefines.push_back({"LBM_SLOW_LIST_KERNEL", "1"});
     load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
   }
-  if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", base);
-  load(set.macro, "lbm/lbm_macroscopic.comp", base);
-  load(set.init, "lbm/lbm_init.comp", base);
+  if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", aux);
+  load(set.macro, "lbm/lbm_macroscopic.comp", aux);
+  load(set.init, "lbm/lbm_init.comp", aux);
   if(decomposed_) {
-    load(set.halo, "lbm/lbm_halo.comp", base);
+    load(set.halo, "lbm/lbm_halo.comp", aux);
     if(config.streaming == LBMStreaming::AA) {
       // AA 偶相後の pre-exchange (隣接タイル担当セルの opp スロットを
       // halo へ)。奇相後の post-exchange は通常版 (AB と同型) を使う。
-      ShaderDefines preDefines = base;
+      ShaderDefines preDefines = aux;
       preDefines.push_back({"LBM_HALO_AA_PRE", "1"});
       load(set.haloPre, "lbm/lbm_halo.comp", preDefines);
     }
   }
   if(!decomposed_) {
-    ShaderDefines preDefines = base;
+    ShaderDefines preDefines = aux;
     preDefines.push_back({"LBM_PERIODIC_HALO_PRE", "1"});
     load(set.periodicHaloPre, "lbm/lbm_periodic_halo.comp", preDefines);
-    ShaderDefines postDefines = base;
+    ShaderDefines postDefines = aux;
     postDefines.push_back({"LBM_PERIODIC_HALO_POST", "1"});
     load(set.periodicHaloPost, "lbm/lbm_periodic_halo.comp", postDefines);
   }
-  if(config.computeSolidForce) load(set.reduce, "lbm/lbm_reduce.comp", base);
+  if(config.computeSolidForce) load(set.reduce, "lbm/lbm_reduce.comp", aux);
   if(collidersEnabled_) {
     // 既定は物体 AABB だけ dispatch する版 (Phase 1 実測で速度が戻り、
     // 結果は全領域版と一致)。全領域版はフォールバック用に併せて持つ
     // (AABB 版は箱 dispatch 前提のため、フォールバック時に使えない)。
-    load(set.collider, "lbm/lbm_collider.comp", base);
-    ShaderDefines aabbDefines = base;
+    load(set.collider, "lbm/lbm_collider.comp", aux);
+    ShaderDefines aabbDefines = aux;
     aabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
     load(set.colliderAABB, "lbm/lbm_collider.comp", aabbDefines);
   }
@@ -1301,7 +1318,7 @@ void LBMEngine::voxelizeTriangles(
   pipelineInfo.stage.module = cleanup.module;
   pipelineInfo.stage.pName  = "main";
   pipelineInfo.layout       = cleanup.pipelineLayout;
-  if(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
+  if(vkCreateComputePipelines(device_, ComputePipeline::pipelineCacheFor(device_), 1, &pipelineInfo, nullptr,
                               &cleanup.pipeline) != VK_SUCCESS)
     throw std::runtime_error("LBMEngine: voxelize pipeline failed");
 
@@ -1977,7 +1994,7 @@ ComputePipeline& LBMEngine::emitPipeline(EmitterShape shape) {
   PipelineSet& set = pipelines();
   const int idx    = static_cast<int>(shape);
   if(!set.emitLoaded[idx]) {
-    ShaderDefines defines = baseDefines();
+    ShaderDefines defines = auxDefines();
     defines.push_back({"LBM_EMIT_SHAPE", std::to_string(idx)});
     set.emit[idx].init(device_, attrBuf_.descriptorSetLayout,
                        shaderDir_ + "/lbm/lbm_emit.comp.spv", defines);
@@ -2530,7 +2547,7 @@ ComputePipeline& LBMEngine::renderPipeline(LBMRenderMode mode, bool drawSolids,
   const int solidIdx = drawSolids ? 1 : 0;
   if(created) *created = !set.renderLoaded[modeIdx][solidIdx];
   if(!set.renderLoaded[modeIdx][solidIdx]) {
-    ShaderDefines defines = baseDefines();
+    ShaderDefines defines = auxDefines();
     defines.push_back(
         {mode == LBMRenderMode::Volume ? "LBM_RENDER_VOLUME" : "LBM_RENDER_QISO",
          "1"});
@@ -2547,7 +2564,7 @@ ComputePipeline& LBMEngine::renderQFieldPipeline(bool* created) {
   PipelineSet& set = pipelines();
   if(created) *created = !set.renderQFieldLoaded;
   if(!set.renderQFieldLoaded) {
-    ShaderDefines defines = baseDefines();
+    ShaderDefines defines = auxDefines();
     defines.push_back({"LBM_RENDER_QFIELD", "1"});
     set.renderQField.init(device_, attrBuf_.descriptorSetLayout,
                           shaderDir_ + "/lbm/lbm_render.comp.spv", defines);

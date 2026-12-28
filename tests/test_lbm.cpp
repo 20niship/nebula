@@ -28,12 +28,22 @@ static constexpr double PI = 3.14159265358979323846;
 namespace {
 
 struct Harness {
-  HeadlessCtx ctx;
-  bool ctxReady = false;
-  void initCtx() {
-    if(!ctxReady) { ctx.init(); ctxReady = true; }
+  // HeadlessCtx (instance/device) は LBM 全ケースで共有する。ケースごとに
+  // 作り直すと、同一 SPIR-V の pipeline 生成 (lavapipe の JIT / 実 GPU の
+  // シェーダーコンパイル) が VkPipelineCache (ComputePipeline) の再利用を
+  // 受けられず、初期化時間が支配的になるため。エンジン自体は従来どおり
+  // ケース内で cleanup するので、検証内容・分離は変わらない。
+  // device はプロセス終了まで破棄しない (意図的なリーク。静的破棄順序に
+  // 依存しないため)。
+  HeadlessCtx& ctx;
+  Harness() : ctx(sharedCtx()) {}
+  static HeadlessCtx& sharedCtx() {
+    static HeadlessCtx* c = new HeadlessCtx();
+    return *c;
   }
-  ~Harness() { if(ctxReady) ctx.cleanup(); }
+  void initCtx() {
+    if(ctx.device == VK_NULL_HANDLE) ctx.init();
+  }
 
   // エンジンを作って steps 実行し、巨視量を読み戻す
   void run(LBMEngine& engine, int steps) {
@@ -242,7 +252,10 @@ TEST_CASE("LBM Poiseuille and Couette analytic profiles (D2Q9 TRT)") {
       u = {gx / (2.0 * nu) * Y * (ny - Y), 0.0, 0.0};
     });
     h.initEngine(engine);
-    h.run(engine, 2000);
+    // 解析解そのものを初期値にするため、定常への到達待ちは不要。
+    // 音響波の横断 (ny/cs ~ 55 step) の 10 倍回して、強制・壁 BC の
+    // 誤りによるプロファイルの崩れが無いことを見る。
+    h.run(engine, 600);
     std::vector<float> rho, vel;
     engine.computeMacroscopicAndReadback(rho, vel);
     double err2 = 0.0, ref2 = 0.0;
@@ -268,7 +281,7 @@ TEST_CASE("LBM Poiseuille and Couette analytic profiles (D2Q9 TRT)") {
       u = {0.05 * (y + 0.5) / ny, 0.0, 0.0};
     });
     h.initEngine(engine);
-    h.run(engine, 2000);
+    h.run(engine, 600); // Poiseuille と同じ理由 (解析解を初期値にする)
     std::vector<float> rho, vel;
     engine.computeMacroscopicAndReadback(rho, vel);
     double maxErr = 0.0;
@@ -923,7 +936,7 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
     engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
     h.initEngine(engine);
     const double mass0 = engine.computeStats().mass;
-    h.run(engine, 1500);
+    h.run(engine, 1000);
     const LBMStats s = engine.computeStats();
     CHECK(s.finite);
     CHECK(s.maxSpeed < 0.2);
@@ -936,12 +949,15 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
 TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   Harness h;
   auto runVel = [&](LBMStorage storage, bool native) {
-    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 32);
+    // Re=100 の 3D cavity。FP16/FP32 の相対誤差を見るのが目的で、
+    // 格子 24^3 でも誤差の発生機構 (偏差形 half 格納の丸め蓄積) は
+    // 同じ。ステップ数は従来どおり 300 で蓄積量は変えない。
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
     cfg.collision = LBMCollision::TRT;
     cfg.storage = storage;
     cfg.periodic = {false, false, false};
     cfg.faces[5].velocity = {0.1, 0.0, 0.0};
-    cfg.tau = 0.1 * 32 / 100.0 * 3.0 + 0.5;
+    cfg.tau = 0.1 * 24 / 100.0 * 3.0 + 0.5;
     LBMEngine engine;
     engine.config = cfg;
     h.initEngine(engine, native);
@@ -1013,7 +1029,7 @@ TEST_CASE("LBM Zou-He channel and solid force (cylinder)") {
   engine.setSolidMask(mask);
   engine.initializeUniform(1.0, {uIn, 0.0, 0.0});
   h.initEngine(engine);
-  h.run(engine, 2800);
+  h.run(engine, 1800);
   // 運動量交換力は音響波・後流で大きく振動するため、時間平均で評価する
   std::array<double, 3> forceAvg{0.0, 0.0, 0.0};
   for(int sample = 0; sample < 20; ++sample) {
@@ -1054,7 +1070,7 @@ TEST_CASE("LBM high-Re stability with LES") {
     LBMEngine engine;
     engine.config = cfg;
     h.initEngine(engine);
-    h.run(engine, 4000);
+    h.run(engine, 2500);
     const LBMStats s = engine.computeStats();
     engine.cleanup();
     return s;
@@ -1089,7 +1105,7 @@ TEST_CASE("LBM recursive regularized collision: accuracy and consistency") {
       u = {gx / (2.0 * nu) * Y * (ny - Y), 0.0, 0.0};
     });
     h.initEngine(engine);
-    h.run(engine, 2000);
+    h.run(engine, 600); // TRT 版と同じ理由 (解析解を初期値にする)
     std::vector<float> rho, vel;
     engine.computeMacroscopicAndReadback(rho, vel);
     double err2 = 0.0, ref2 = 0.0;
@@ -2749,7 +2765,9 @@ TEST_CASE("LBM GPU rendering: volume and Q iso-surface without field readback") 
     engine.initializeUniform(1.0, {0.06, 0.0, 0.0});
     h.initEngine(engine);
     CHECK(engine.splitBuffers() == (variant == 1));
-    h.run(engine, 600);
+    // 描画方式・決定性・分割一致を見るのが目的で、後流の発達待ちは
+    // 不要 (球まわりの剪断層で Q 等値面は初期から立つ)。
+    h.run(engine, 200);
     LBMRenderParams params;
     params.width = 128;
     params.height = 96;

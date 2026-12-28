@@ -26,7 +26,14 @@ readback、VTK/CSV 書き出しだけ。初期人口 (平衡分布) の構築も
 (define) でコンパイル時切替し、ホスト `Config` (enum) → define 集合 →
 pipeline variant キャッシュという `ComputePipeline::init` の ShaderDefines
 作法で対応付ける。Q・方向・重み・対向方向は GLSL 側で macro により静的に
-決まるためループは展開できる。
+決まるためループは展開できる。step 以外のカーネル (macro/init/halo/
+zouHe/reduce/collider/emit/render) は衝突モデル・LES・sponge・wall_lean
+の define を外してコンパイルする (生成 SPIR-V はバイト一致し、結果は
+変わらない。shaderc コンパイルと pipeline 生成の variant 数を減らす)。
+pipeline 生成はデバイス共有の `VkPipelineCache`
+(`ComputePipeline::pipelineCacheFor`) を通すため、同一 SPIR-V の
+pipeline を作り直してもドライバ側の再コンパイルを避けられる
+(デバイス破棄前に所有者が `releasePipelineCache` を呼ぶ)。
 
 LBM 固有の逸脱は 2 点。Force システムは使わない (体積力は Guo forcing として
 衝突項に入るためシェーダー注入方式と合わない。`config.bodyForce` で与える)。

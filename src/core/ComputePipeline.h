@@ -27,6 +27,16 @@ public:
   void initFromSpirv(VkDevice device, VkDescriptorSetLayout bindlessLayout, const std::vector<uint32_t>& spirv);
   void cleanup();
 
+  // デバイスごとに共有する VkPipelineCache (プロセス内のみ、ディスク保存は
+  // しない)。同一 SPIR-V の pipeline を作り直すたびにドライバが再コンパイル
+  // するのを避ける (lavapipe の JIT や実 GPU のシェーダーコンパイル)。
+  // 生成される pipeline の意味・結果はキャッシュ有無で変わらない。
+  // デバイス所有者 (VulkanContext / テストの HeadlessCtx) は
+  // vkDestroyDevice の前に releasePipelineCache() を呼ぶこと
+  // (呼ばないと破棄済みデバイスのハンドルをキーに残る)。
+  static VkPipelineCache pipelineCacheFor(VkDevice device);
+  static void releasePipelineCache(VkDevice device);
+
   // フレームごとに dispatch (barrier は呼び出し側で挿入)
   void dispatch(VkCommandBuffer cmd, VkDescriptorSet bindlessSet, const detail::SimPC& pc, uint32_t particleCount);
   // SimPC以外のpush constant構造体(MPMSimPC/PyroSimPC等)を使う場合の汎用dispatch

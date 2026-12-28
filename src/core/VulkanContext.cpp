@@ -1,5 +1,6 @@
 #define VMA_IMPLEMENTATION
 #include "core/VulkanContext.h"
+#include "core/ComputePipeline.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -60,6 +61,7 @@ void VulkanContext::cleanup() {
   if(computeFamily != graphicsFamily) vkDestroyCommandPool(device, computeCommandPool, nullptr);
 
   vmaDestroyAllocator(allocator);
+  ComputePipeline::releasePipelineCache(device);
   vkDestroyDevice(device, nullptr);
 
 #ifdef VULKAN_VALIDATION

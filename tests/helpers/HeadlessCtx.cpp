@@ -1,5 +1,6 @@
 #define VMA_IMPLEMENTATION
 #include "HeadlessCtx.h"
+#include "core/ComputePipeline.h"
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -180,6 +181,7 @@ void HeadlessCtx::cleanup() {
   vkDestroyDescriptorPool(device, descriptorPool, nullptr);
   vkDestroyCommandPool(device, commandPool, nullptr);
   vmaDestroyAllocator(allocator);
+  ComputePipeline::releasePipelineCache(device);
   vkDestroyDevice(device, nullptr);
   vkDestroyInstance(instance, nullptr);
 }

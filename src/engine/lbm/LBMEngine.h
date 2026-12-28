@@ -405,6 +405,8 @@ private:
     ComputePipeline reduce;
     ComputePipeline collider;   // LBM_COLLIDERS variant のみ
     ComputePipeline colliderAABB; // 物体 AABB dispatch 版 (既定)
+    ComputePipeline colliderMarks;     // 印確定 pass (全領域版)
+    ComputePipeline colliderMarksAABB; // 印確定 pass (AABB 版)
     ComputePipeline flagStats;  // flags 種別集計 (遅延生成、計測専用)
     bool flagStatsLoaded = false;
     // Collider 併用 slow リスト GPU 構築 (count/prefix/scatter、遅延生成)

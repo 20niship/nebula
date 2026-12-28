@@ -3146,3 +3146,88 @@ TEST_CASE("LBM slow list with colliders matches single dispatch") {
     }
   }
 }
+
+TEST_CASE("LBM collider two-pass marks match single-pass neighbor evaluation") {
+  // 印確定の 2 パス化 (種別書き込み + 近傍 flag による印確定) が従来の
+  // 1 パス近傍 SDF 評価 (LBM_BENCH_COLLIDER_SINGLE_PASS) と一致する
+  // こと。回転ファン (hub + 羽根 8 枚、壁面のみ印が出る非周期面) と
+  // 周期 z + 静的固体マスク併用で、flags 種別数が完全一致し場も
+  // 一致すること。FP16 閾値は実 GPU 丸め差を考慮した 1e-4、FP32 は
+  // 1e-6 (印が一致すればビット一致が期待できる)。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Result {
+    std::vector<float> rho, vel;
+    LBMFlagStats flags;
+  };
+  auto runFan = [&](LBMStreaming streaming, LBMStorage storage, bool singlePass,
+                    bool periodicZ) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 20);
+    cfg.streaming = streaming;
+    cfg.storage   = storage;
+    cfg.periodic  = {false, false, periodicZ};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(singlePass)
+      engine.benchDefines = {"LBM_BENCH_COLLIDER_SINGLE_PASS",
+                             "LBM_BENCH_COLLIDER_UNION_BOX"};
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    if(periodicZ) {
+      // 静的固体ブロック (壁面のみ印の候補セルと Collider 帯の重なり)
+      std::vector<uint8_t> mask(48 * 48 * 20, 0);
+      for(int z = 0; z < 20; ++z)
+        for(int y = 36; y < 42; ++y)
+          for(int x = 4; x < 12; ++x) mask[x + 48 * (y + 48 * z)] = 1;
+      engine.setSolidMask(mask);
+    }
+    h.initEngine(engine);
+    const float omega = 0.01f;
+    for(int i = 0; i < 25; ++i) {
+      const float angle = omega * i;
+      ColliderSet cols;
+      cols.addCylinder({24.0f, 24.0f, 10.0f}, 5.0f, 6.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(angle, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      for(int b = 0; b < 8; ++b) {
+        const float th = angle + b * glm::radians(45.0f);
+        cols.addBox({24.0f + 13.0f * std::cos(th),
+                     24.0f + 13.0f * std::sin(th), 10.0f},
+                    {7.0f, 0.7f, 5.0f}, 0.3f, 0.0f, {0, 0, 0},
+                    glm::angleAxis(th, glm::vec3(0, 0, 1)) *
+                        glm::angleAxis(glm::radians(30.0f), glm::vec3(1, 0, 0)),
+                    {0, 0, omega});
+      }
+      engine.setColliders(cols);
+      h.run(engine, 1);
+    }
+    Result res;
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    res.flags = engine.computeFlagStats();
+    CHECK(engine.computeStats().finite);
+    CHECK(res.flags.solid > 0);
+    CHECK(res.flags.fastFluid > 0);
+    engine.cleanup();
+    return res;
+  };
+  for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
+    for(auto storage : {LBMStorage::FP32, LBMStorage::FP16})
+      for(bool periodicZ : {false, true}) {
+        const Result ref = runFan(streaming, storage, true, periodicZ);
+        const Result got = runFan(streaming, storage, false, periodicZ);
+        CAPTURE(static_cast<int>(streaming));
+        CAPTURE(static_cast<int>(storage));
+        CAPTURE(periodicZ);
+        const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+        CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
+        CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
+        CHECK(got.flags.fastFluid == ref.flags.fastFluid);
+        CHECK(got.flags.wallOnlyFluid == ref.flags.wallOnlyFluid);
+        CHECK(got.flags.slowFluid == ref.flags.slowFluid);
+        CHECK(got.flags.solid == ref.flags.solid);
+      }
+}

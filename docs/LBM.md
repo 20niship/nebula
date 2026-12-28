@@ -284,8 +284,12 @@ Collider が固体を増やすだけなので印が付くことはない)、壁�
 `config.solidVelocity` の変更でも再構築に戻る。実行・省略回数は
 `colliderPassStats()`、A/B は `LBM_BENCH_NO_COLLIDER_SKIP`。
 羽根のような回転箱は形状が変わるため省略されず、毎ステップ
-再構築する (静止物体と動く物体の分離は未実装。静止分も含めて
-AABB 内を評価するが、包囲球棄却で遠い物体は安くなる)。
+再構築する。その場合も dispatch は変わったプリミティブごとの
+小さい AABB 箱 (前ステップ分との和集合 + 余白) に限られ、形状・
+壁速度場が不変な物体 (hub 円柱など) の領域は dispatch しない
+(静止分と動く分の分離。箱の重なりでは同じ値を複数回書く)。
+プリミティブ数が減った場合 (除去) は従来の和集合 1 箱に戻る。
+A/B は `LBM_BENCH_COLLIDER_UNION_BOX`。
 
 Collider の形状は周期境界で折り返されない (境界をまたぐ物体は周期像を
 追加で登録する)。流体に戻ったセルの埋め直しは質量・運動量を保存しない。
@@ -776,12 +780,55 @@ tc AA は 1981 で基準 (1400) を満たすが、fan AA 577 / fan-xl AA 923 /
 fan AB 587 は基準に届かず、fan の時間の約 75% が collider pass。
 羽根のような動く物体の pass の軽量化が残課題。
 
-未実装: 静止物体と動く物体の分離 dispatch (羽根回転時は静止分も
-AABB 内で評価する。包囲球棄却で遠い物体は安い)、N ステップごとの
-再ボクセル化 (結果が変わるため既定にはしない)、AB での slow_list
-(静的ケースの実測 -7〜8% のため既定 off のまま)、固体セルが多い
-場合の dispatch 省略 (Taylor-Couette の内筒内部など、step の
-スレッドは全領域 dispatch される)。
+羽根 (動く Box) がある場合の collider pass 軽量化 (いずれも既定
+設定の結果は変えず、一致テスト付き。fan 218x218x73 の数え上げ
+【理論】では従来 dispatch は和集合 AABB 2.31M セル = 全域の 66% で、
+セルごとに 9 プリミティブ評価、表面帯セル (約 0.12M) は近傍
+19 点 x 9 プリミティブの再評価が加わっていた):
+
+4. 印確定の 2 パス化: 種別書き込み pass は一時印だけ付け、続く
+   marks pass が近傍セルの種別 flag を読んで内部セル印 / 壁面のみ
+   印を確定する。近傍 SDF 再評価 (帯セルで最大 171 回/セル) が
+   近傍 flag 読み 19 回になる。A/B は
+   `LBM_BENCH_COLLIDER_SINGLE_PASS`。
+5. プリミティブ AABB 棄却: ホスト計算の AABB (collider バッファ
+   末尾に 6 float/個) で cap より遠い物体を sqrt 無しで棄却する
+   (羽根の包囲球体積 0.41M セルに対し AABB は平均 0.23M)。
+   A/B は `LBM_BENCH_NO_PRIM_AABB`。
+6. 変わったプリミティブごとの dispatch 箱 + 静止分の分離
+   (上記 Collider 節)。fan の dispatch セル訪問は和集合箱の
+   0.83 倍、fan-xl は 0.76 倍【理論、角度平均】。
+   A/B は `LBM_BENCH_COLLIDER_UNION_BOX`。
+7. プリミティブ配列の workgroup 共有キャッシュ: セルごとの
+   bindless SSBO 読み (FP16 native では float 1 個 = uint16
+   2 回読み + 結合) を workgroup 単位の一括読み (64 個分で
+   7.7 KiB 共有メモリ) に置き換える。
+   A/B は `LBM_BENCH_NO_SHARED_PRIMS`。
+
+lavapipe 縮小格子 (fan scale 0.25) の相対値では collider pass が
+163.6 ms/step から約 40〜48 ms/step になった (実測、共有 CPU
+quota 下でばらつき大。実 GPU の採否は下記再測で決める)。
+合格基準は従来どおり fan AA 1100 / fan-xl AA 1600 / fan AB
+1150 MLUPS。再測は上記 4 コマンドに加え、個別 A/B:
+
+```sh
+./build/lbm_moving_bench --case fan --streaming aa --bench-defines LBM_BENCH_COLLIDER_SINGLE_PASS
+./build/lbm_moving_bench --case fan --streaming aa --bench-defines LBM_BENCH_NO_PRIM_AABB
+./build/lbm_moving_bench --case fan --streaming aa --bench-defines LBM_BENCH_COLLIDER_UNION_BOX
+./build/lbm_moving_bench --case fan --streaming aa --bench-defines LBM_BENCH_NO_SHARED_PRIMS
+./build/lbm_moving_bench --case fan-xl --streaming aa --bench-defines LBM_BENCH_COLLIDER_SINGLE_PASS,LBM_BENCH_NO_PRIM_AABB,LBM_BENCH_COLLIDER_UNION_BOX,LBM_BENCH_NO_SHARED_PRIMS
+```
+
+最後の 1 本は 4 対策を全て外した従来相当との比較用。個別に
+遅くなる対策があれば、その patch だけ差し戻す。
+
+未実装: N ステップごとの再ボクセル化 (結果が変わるため既定には
+しない)、AB での slow_list (静的ケースの実測 -7〜8% のため既定
+off のまま)、固体セルが多い場合の dispatch 省略
+(Taylor-Couette の内筒内部など、step のスレッドは全領域
+dispatch される)、前姿勢との差分セルだけの更新 (羽根の掃引
+領域内でも種別が変わらないセルは多いが、差分判定自体に SDF
+評価が要るため現方式では得にならないとみる)。
 
 ## 検証・ベンチ
 

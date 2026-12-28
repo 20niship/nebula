@@ -60,6 +60,13 @@ float decodeHalf(uint16_t h) {
   return sign ? -v : v;
 }
 
+// Collider バッファのレイアウト: ColliderPrimitive 64 個分の後ろに
+// プリミティブごとの世界座標 AABB (mn, mx の 6 float) を置く。
+// lbm_collider.comp の primSdf が棄却に使う (平面・メッシュ SDF は
+// +-inf)。ワード添字はプリミティブが ci*24、AABB が 1536 + ci*6。
+constexpr size_t kColliderBufferBytes =
+    64 * sizeof(ColliderPrimitive) + 64 * 6 * sizeof(float);
+
 // Collider プリミティブの世界座標 AABB [m]。平面 (無限) とメッシュ SDF
 // (ローカル範囲がここでは分からない) は false (全領域 dispatch に戻す)。
 bool colliderWorldAABB(const ColliderPrimitive& c, glm::vec3& mn, glm::vec3& mx) {
@@ -294,7 +301,7 @@ SplitPlan planSplit(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t cel
     if(exceeds(cells * 12)) plan.split = true; // force scratch
     if(exceeds(ceilDivSize(cells, 256) * 16)) plan.split = true; // partials
   }
-  if(includeCollider && exceeds(64 * sizeof(ColliderPrimitive))) plan.split = true;
+  if(includeCollider && exceeds(kColliderBufferBytes)) plan.split = true;
   // slow リストは担当セル線形添字 uint32 × 全セル分を上限に確保する
   if(includeSlowList && exceeds(cells * 4)) plan.split = true;
   if(includeSlowList && includeCollider && exceeds(slowAuxBytesFor(cells)))
@@ -340,7 +347,7 @@ size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t ce
     total += linearChunkCount(ceilDivSize(cells, 256) * 16, layout.auxElem, plan);
   }
   if(colliders)
-    total += linearChunkCount(64 * sizeof(ColliderPrimitive), layout.auxElem, plan);
+    total += linearChunkCount(kColliderBufferBytes, layout.auxElem, plan);
   if(includeSlowList) {
     total += linearChunkCount(cells * 4, layout.auxElem, plan);
     if(colliders)
@@ -685,6 +692,14 @@ void LBMEngine::createPipelines() {
     ShaderDefines aabbDefines = aux;
     aabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
     load(set.colliderAABB, "lbm/lbm_collider.comp", aabbDefines);
+    // 印確定 pass (種別書き込みの後に近傍 flag で内部セル印 / 壁面のみ
+    // 印を確定する。lbm_collider.comp の LBM_COLLIDER_MARKS 参照)
+    ShaderDefines marksDefines = aux;
+    marksDefines.push_back({"LBM_COLLIDER_MARKS", "1"});
+    load(set.colliderMarks, "lbm/lbm_collider.comp", marksDefines);
+    ShaderDefines marksAabbDefines = marksDefines;
+    marksAabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
+    load(set.colliderMarksAABB, "lbm/lbm_collider.comp", marksAabbDefines);
   }
 }
 
@@ -1116,6 +1131,8 @@ void LBMEngine::cleanup() {
     kv.second.stepFast.cleanup();
     kv.second.stepSlow.cleanup();
     kv.second.colliderAABB.cleanup();
+    kv.second.colliderMarks.cleanup();
+    kv.second.colliderMarksAABB.cleanup();
     kv.second.zouHe.cleanup();
     kv.second.macro.cleanup();
     kv.second.init.cleanup();
@@ -2302,7 +2319,7 @@ void LBMEngine::ensureColliderBuffers() {
     tile.wallVelIdx   = addAuxBuffer(tile.wallVelName, tile.internalCells * 12,
                                      tile.wallVelBytes, tile.wallVelChunkNames);
   }
-  colliderIdx_ = addAuxBuffer("lbmColliders", 64 * sizeof(ColliderPrimitive),
+  colliderIdx_ = addAuxBuffer("lbmColliders", kColliderBufferBytes,
                               colliderBytes_, colliderChunkNames_);
   hasColliderBuffers_ = true;
   // Collider 併用 slow_list の補助バッファ (indirect 引数 + 総数 +
@@ -2453,32 +2470,83 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
                                  config.solidVelocity[2] != 0.0;
   bool useAABB = !hasBenchDefine("LBM_BENCH_COLLIDER_FULL") && !decomposed_ &&
                  !movingStaticSolid && !pendingColliders_.empty();
-  std::array<int, 3> boxLo{0, 0, 0}, boxHi{0, 0, 0}; // 全体セル座標 [lo, hi)
+  // dispatch 箱の一覧 (全体セル座標 [lo, hi))。既定は「変わった
+  // プリミティブごと」の小さい箱で、形状・壁速度場が不変な物体
+  // (軸まわり回転の hub 円柱など) の領域は dispatch しない。flags が
+  // 変わりうるのは変わった物体の前後 AABB 和集合 + 余白の中だけなので
+  // 結果は全領域版と一致する。箱同士が重なるセルは複数回評価されるが
+  // 書く値は同じで、固体→流体の埋め直しは最初の dispatch だけが行う
+  // (prevFlag が更新されるため)。プリミティブ数が減った場合 (除去) と
+  // A/B 用 LBM_BENCH_COLLIDER_UNION_BOX では従来の和集合 1 箱にする。
+  struct ColliderBox {
+    std::array<int, 3> lo, hi;
+  };
+  std::vector<ColliderBox> boxes;
   if(useAABB) {
-    glm::vec3 mn(1e30f), mx(-1e30f);
-    for(const auto* set : {&pendingColliders_, &prevRecordedColliders_})
-      for(const ColliderPrimitive& c : *set) {
-        glm::vec3 cmn, cmx;
-        if(!colliderWorldAABB(c, cmn, cmx)) useAABB = false;
-        mn = glm::min(mn, cmn);
-        mx = glm::max(mx, cmx);
-      }
-    if(useAABB) {
-      const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
-      const int margin = info.maxSpeed + 2;
-      const int globalN[3] = {config.nx, config.ny, config.nz};
+    const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
+    const int margin = info.maxSpeed + 2;
+    const int globalN[3] = {config.nx, config.ny, config.nz};
+    auto toBox = [&](const glm::vec3& mn, const glm::vec3& mx, ColliderBox& box) {
       for(int axis = 0; axis < 3; ++axis) {
-        boxLo[axis] = static_cast<int>(std::floor((mn[axis] - origin[axis]) / cellSize)) -
-                      margin;
-        boxHi[axis] = static_cast<int>(std::ceil((mx[axis] - origin[axis]) / cellSize)) +
-                      margin;
+        box.lo[axis] =
+            static_cast<int>(std::floor((mn[axis] - origin[axis]) / cellSize)) - margin;
+        box.hi[axis] =
+            static_cast<int>(std::ceil((mx[axis] - origin[axis]) / cellSize)) + margin;
         if(axis < info.dim && config.periodic[axis] &&
-           (boxLo[axis] < 0 || boxHi[axis] > globalN[axis]))
+           (box.lo[axis] < 0 || box.hi[axis] > globalN[axis]))
           useAABB = false; // 周期境界を跨ぐ物体は全領域に戻す
-        boxLo[axis] = std::max(boxLo[axis], -info.maxSpeed);
-        boxHi[axis] = std::min(boxHi[axis], globalN[axis] + info.maxSpeed);
+        box.lo[axis] = std::max(box.lo[axis], -info.maxSpeed);
+        box.hi[axis] = std::min(box.hi[axis], globalN[axis] + info.maxSpeed);
       }
-      if(info.dim == 2) { boxLo[2] = 0; boxHi[2] = 1; }
+      if(info.dim == 2) { box.lo[2] = 0; box.hi[2] = 1; }
+    };
+    const bool unionBox = hasBenchDefine("LBM_BENCH_COLLIDER_UNION_BOX") ||
+                          pendingColliders_.size() < prevRecordedColliders_.size();
+    const bool unitsChanged = !colliderFlagsValid_ ||
+                              cellSize != colliderCellSize_ || dt != colliderDt_ ||
+                              origin != colliderOrigin_ ||
+                              config.solidVelocity != colliderSolidVel_;
+    if(unionBox) {
+      glm::vec3 mn(1e30f), mx(-1e30f);
+      for(const auto* set : {&pendingColliders_, &prevRecordedColliders_})
+        for(const ColliderPrimitive& c : *set) {
+          glm::vec3 cmn, cmx;
+          if(!colliderWorldAABB(c, cmn, cmx)) useAABB = false;
+          mn = glm::min(mn, cmn);
+          mx = glm::max(mx, cmx);
+        }
+      if(useAABB) {
+        ColliderBox box;
+        toBox(mn, mx, box);
+        boxes.push_back(box);
+      }
+    } else {
+      for(size_t i = 0; i < pendingColliders_.size() && useAABB; ++i) {
+        const bool changed =
+            unitsChanged || i >= prevRecordedColliders_.size() ||
+            !colliderEquivalent(pendingColliders_[i], prevRecordedColliders_[i]);
+        if(!changed) continue; // 静止分は dispatch しない
+        glm::vec3 mn, mx;
+        if(!colliderWorldAABB(pendingColliders_[i], mn, mx)) {
+          useAABB = false;
+          break;
+        }
+        if(i < prevRecordedColliders_.size()) {
+          glm::vec3 pmn, pmx;
+          if(!colliderWorldAABB(prevRecordedColliders_[i], pmn, pmx)) {
+            useAABB = false;
+            break;
+          }
+          mn = glm::min(mn, pmn);
+          mx = glm::max(mx, pmx);
+        }
+        ColliderBox box;
+        toBox(mn, mx, box);
+        boxes.push_back(box);
+      }
+      // 変わった物体が無い場合は上の省略判定で return しているはずだが、
+      // 念のため空なら和集合箱に倒す (flags 未構築の初回など)
+      if(useAABB && boxes.empty()) useAABB = false;
     }
   }
 
@@ -2489,7 +2557,10 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
       if(tile.internal[0] % 2 != 0) useAABB = false;
 
   const auto hv = haloVec(lbmLatticeInfo(config.lattice));
-  for(const Tile& tile : tiles_) {
+  // 種別書き込み dispatch の一覧 (印確定 pass が同じ箱で追う)
+  std::vector<std::pair<detail::LBMSimPC, uint32_t>> colliderDispatches;
+  for(const Tile& tile : tiles_)
+   for(const ColliderBox& box : (useAABB ? boxes : std::vector<ColliderBox>{{}})) {
     detail::LBMSimPC pc;
     uint32_t count;
     if(useAABB) {
@@ -2497,9 +2568,9 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
       std::array<int, 3> lo, hi;
       bool empty = false;
       for(int axis = 0; axis < 3; ++axis) {
-        lo[axis] = std::max(boxLo[axis], tile.origin[axis] - hv[axis]) -
+        lo[axis] = std::max(box.lo[axis], tile.origin[axis] - hv[axis]) -
                    tile.origin[axis] + hv[axis];
-        hi[axis] = std::min(boxHi[axis], tile.origin[axis] + tile.size[axis] + hv[axis]) -
+        hi[axis] = std::min(box.hi[axis], tile.origin[axis] + tile.size[axis] + hv[axis]) -
                    tile.origin[axis] + hv[axis];
         if(hi[axis] <= lo[axis]) empty = true;
       }
@@ -2530,7 +2601,26 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
     pc.faceParam[2] = origin.z;
     pc.faceParam[3] = cellSize;
     pc.faceParam[4] = dt / cellSize;
-    dispatch(cmd, useAABB ? pipelines().colliderAABB : pipelines().collider, pc, count);
+    colliderDispatches.push_back({pc, count});
+  }
+  for(size_t i = 0; i < colliderDispatches.size(); ++i) {
+    if(i > 0) computeBarrier(cmd); // 箱の重なりでの書き込み競合回避
+    dispatch(cmd, useAABB ? pipelines().colliderAABB : pipelines().collider,
+             colliderDispatches[i].first, colliderDispatches[i].second);
+  }
+  // 印確定 pass: 種別書き込み完了後に近傍 flag で印を確定する。
+  // 従来評価 (LEGACY) と 1 パス評価 (SINGLE_PASS) は本 pass 内で印まで
+  // 付けているため省略する (A/B 計測用)。
+  if(!colliderDispatches.empty() &&
+     !hasBenchDefine("LBM_BENCH_COLLIDER_LEGACY") &&
+     !hasBenchDefine("LBM_BENCH_COLLIDER_SINGLE_PASS")) {
+    computeBarrier(cmd);
+    for(size_t i = 0; i < colliderDispatches.size(); ++i) {
+      if(i > 0) computeBarrier(cmd);
+      dispatch(cmd,
+               useAABB ? pipelines().colliderMarksAABB : pipelines().colliderMarks,
+               colliderDispatches[i].first, colliderDispatches[i].second);
+    }
   }
   computeBarrier(cmd);
   prevRecordedColliders_ = pendingColliders_;
@@ -2546,8 +2636,30 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
 void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
   if(!initialized_) throw std::runtime_error("LBMEngine::step: not initialized");
   if(collidersEnabled_ && collidersDirty_ && !pendingColliders_.empty()) {
-    recordUploadChunked(cmd, colliderChunkNames_, pendingColliders_.data(),
-                        sizeof(ColliderPrimitive) * pendingColliders_.size());
+    // プリミティブ配列 + AABB 配列をまとめてアップロードする
+    // (レイアウトは kColliderBufferBytes のコメント参照)。AABB は
+    // float 丸めで表面を切り取らないよう相対余裕を持たせる。
+    std::vector<float> staging(kColliderBufferBytes / sizeof(float), 0.0f);
+    std::memcpy(staging.data(), pendingColliders_.data(),
+                sizeof(ColliderPrimitive) * pendingColliders_.size());
+    for(size_t i = 0; i < pendingColliders_.size(); ++i) {
+      float* aabb = &staging[1536 + i * 6];
+      glm::vec3 mn, mx;
+      if(colliderWorldAABB(pendingColliders_[i], mn, mx)) {
+        for(int a = 0; a < 3; ++a) {
+          const float eps = 1e-6f + 1e-5f * std::max(std::abs(mn[a]), std::abs(mx[a]));
+          aabb[a]     = mn[a] - eps;
+          aabb[3 + a] = mx[a] + eps;
+        }
+      } else {
+        for(int a = 0; a < 3; ++a) {
+          aabb[a]     = -1e30f;
+          aabb[3 + a] = 1e30f;
+        }
+      }
+    }
+    recordUploadChunked(cmd, colliderChunkNames_, staging.data(),
+                        staging.size() * sizeof(float));
     collidersDirty_ = false;
   }
   const bool aa = (config.streaming == LBMStreaming::AA);

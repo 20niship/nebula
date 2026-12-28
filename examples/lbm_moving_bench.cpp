@@ -36,6 +36,9 @@ struct Args : public argparse::Args {
   bool& no_colliders = flag("no-colliders", "run without colliders");
   bool& skip_collider_pass = flag("skip-collider-pass", "benchSkipColliderPass (wrong physics)");
   bool& static_pose = flag("static-pose", "keep collider pose fixed (omega only)");
+  int& mass_correction = kwarg("mass-correction", "config.massCorrectionInterval").set_default(0);
+  bool& outer_mask = flag("outer-mask", "tc: outer static solid mask (solid ~65%)");
+  std::string& preset = kwarg("preset", "accurate/fast").set_default(std::string("accurate"));
   std::string& bench_defines =
       kwarg("bench-defines", "comma-separated LBM_BENCH_* defines")
           .set_default(std::string(""));
@@ -117,6 +120,10 @@ int main(int argc, char* argv[]) {
     cfg.streaming = detail::parseStreaming(args.streaming);
     cfg.storage   = detail::parseStorage(args.storage);
     cfg.periodic  = {d.periodic[0], d.periodic[1], d.periodic[2]};
+    cfg.massCorrectionInterval = args.mass_correction;
+    if(args.preset == "fast") cfg.preset = LBMPreset::Fast;
+    else if(args.preset != "accurate")
+      throw std::runtime_error("unknown preset: " + args.preset);
 
     HeadlessCtx ctx;
     ctx.init();

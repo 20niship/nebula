@@ -414,6 +414,9 @@ private:
     // Collider 併用 slow リスト GPU 構築 (count/prefix/scatter、遅延生成)
     ComputePipeline slowList[3];
     bool slowListLoaded[3] = {};
+    // 全域質量補正 (reduce/finalize/scale、遅延生成)
+    ComputePipeline mass[3];
+    bool massLoaded[3] = {};
     // GPU レンダリング (遅延生成、既定 off)。添字は
     // [方式 (0=Volume, 1=QIso)][drawSolids (0/1)]
     ComputePipeline render[2][2];
@@ -470,6 +473,12 @@ private:
   uint32_t slowAuxIdx_ = 0;
   size_t slowAuxBytes_ = 0;
   std::vector<std::string> slowAuxChunkNames_;
+  // 全域質量補正用 (有効時に init で確保。目標質量 + alpha + partial)
+  bool hasMassAux_ = false;
+  uint32_t massAuxIdx_ = 0;
+  size_t massAuxBytes_ = 0;
+  std::vector<std::string> massAuxChunkNames_;
+  bool massTargetCaptured_ = false;
   bool hasRenderImage_ = false, hasRenderQField_ = false;
   uint32_t macroIdx_ = 0, initFieldIdx_ = 0, brickListIdx_ = 0;
   uint32_t forceScratchIdx_ = 0, forcePartialsIdx_ = 0;
@@ -556,6 +565,10 @@ private:
   ComputePipeline& flagStatsPipeline();
   ComputePipeline& slowListPipeline(int kind); // 0=count 1=prefix 2=scatter
   void recordSlowListCompaction(VkCommandBuffer cmd, uint32_t parity);
+  ComputePipeline& massPipeline(int kind); // 0=reduce 1=finalize 2=scale
+  // 質量測定 (+ 目標保存 or スケール) を記録する。capture=true は初回
+  void recordMassCorrection(VkCommandBuffer cmd, uint32_t parity,
+                            bool capture);
   uint32_t workgroupSize() const;
   // 線形チャンク化する補助バッファの bindless 本数 (予算検査用)
   size_t auxChunkCount(size_t bytes) const;

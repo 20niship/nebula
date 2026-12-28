@@ -1,0 +1,91 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// 全域質量補正 (config.massCorrectionInterval) の 3 pass。
+// 移動壁 bounce-back 補正は階段状の曲面壁で釣り合わず質量源になる
+// (Taylor-Couette で 40000 ステップ +14.5% 実測)。局所的に補正量を
+// 差し引く方式は境界近傍の密度を乱して解析解誤差が悪化したため、
+// 間隔ごとに総質量を測って全人口を一様スケールする方式にする
+// (速度 u = 運動量 / 密度はスケールで変わらない)。
+//   LBM_MASS_REDUCE   : 流体セルの密度和を workgroup partial へ
+//   LBM_MASS_FINALIZE : partial 合計から alpha = 目標質量 / 現在質量
+//                       を求める (pc.brickSize = 1 で目標質量として保存)
+//   LBM_MASS_SCALE    : 全内部セルの全方向人口へ alpha を掛ける
+// 補助バッファ (pc.macroIdx) 配置: word 0 = 目標質量 (float)、
+// word 1 = alpha (float)、word 2+g = workgroup g の partial (float)。
+// pc.totalCells は REDUCE では担当セル数、FINALIZE では partial 数、
+// SCALE では内部セル数。pc.parity は現在の相 (人口の所在判定用)。
+// define なし (CMake の素の .spv 生成) では REDUCE としてコンパイルする
+#if !defined(LBM_MASS_REDUCE) && !defined(LBM_MASS_FINALIZE) && \
+    !defined(LBM_MASS_SCALE)
+#define LBM_MASS_REDUCE
+#endif
+layout(local_size_x = 256) in;
+
+shared float threadSums[256];
+
+void main() {
+#ifdef LBM_MASS_FINALIZE
+    // 1 workgroup で全 partial を走査する (slowlist prefix と同じ形)
+    uint tid = gl_LocalInvocationID.x;
+    uint chunk = (pc.totalCells + 255u) / 256u;
+    uint begin = tid * chunk;
+    uint end = min(begin + chunk, pc.totalCells);
+    float sum = 0.0;
+    for (uint g = begin; g < end; ++g)
+        sum += lbmBufReadF32(pc.macroIdx, 2u + g);
+    threadSums[tid] = sum;
+    barrier();
+    if (tid == 0u) {
+        float total = 0.0;
+        for (uint t = 0u; t < 256u; ++t) total += threadSums[t];
+        if (pc.brickSize == 1u) {
+            // 初回: 現在質量を目標として保存する
+            lbmBufWriteF32(pc.macroIdx, 0u, total);
+            lbmBufWriteF32(pc.macroIdx, 1u, 1.0);
+        } else {
+            float target = lbmBufReadF32(pc.macroIdx, 0u);
+            float alpha = (total > 0.0 && target > 0.0) ? target / total : 1.0;
+            lbmBufWriteF32(pc.macroIdx, 1u, alpha);
+        }
+    }
+#elif defined(LBM_MASS_SCALE)
+    // 全内部セル (halo・固体スロット含む) の人口を一様スケールする。
+    // 固体スロットの反射人口も流体質量の一部なので対象に含める。
+    // halo の複製は次回 halo コピーで上書きされるが、同じ alpha を
+    // 掛けておけば整合する。FP16 偏差形の変換はアクセサが担う。
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+    float alpha = lbmBufReadF32(pc.macroIdx, 1u);
+    if (alpha == 1.0) return;
+    uint icells = lbmInternalCells();
+    for (int i = 0; i < LBM_Q; ++i) {
+        float f = lbmReadDistCells(pc.distIdxA, i, gid, icells);
+        lbmWriteDistCells(pc.distIdxA, i, gid, f * alpha, icells);
+    }
+#else // LBM_MASS_REDUCE
+    uint gid = lbmGid();
+    float rho = 0.0;
+    if (gid < pc.totalCells) {
+        ivec3 cell = lbmCellCoord(gid);
+        if (lbmCellInDomain(cell) &&
+            lbmFlag(lbmInternalIndex(cell)) == LBM_FLUID) {
+            for (int i = 0; i < LBM_Q; ++i) rho += lbmGetPop(cell, i);
+        }
+    }
+    threadSums[gl_LocalInvocationID.x] = rho;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1) {
+        if (gl_LocalInvocationID.x < stride)
+            threadSums[gl_LocalInvocationID.x] +=
+                threadSums[gl_LocalInvocationID.x + stride];
+        barrier();
+    }
+    if (gl_LocalInvocationID.x == 0u) {
+        uint group =
+            gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        lbmBufWriteF32(pc.macroIdx, 2u + group, threadSums[0]);
+    }
+#endif
+}

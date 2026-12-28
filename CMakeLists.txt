@@ -140,6 +140,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/lbm/lbm_render.comp
     ${SHADER_SRC_DIR}/lbm/lbm_flagstats.comp
     ${SHADER_SRC_DIR}/lbm/lbm_slowlist.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_mass.comp
 )
 
 set(SHADER_SPV)
@@ -316,6 +317,7 @@ add_pyro_example(lbm_cylinder2d examples/lbm_cylinder2d.cpp)
 add_pyro_example(lbm_cavity3d   examples/lbm_cavity3d.cpp)
 add_pyro_example(lbm_moving_body examples/lbm_moving_body.cpp)
 add_pyro_example(lbm_moving_bench examples/lbm_moving_bench.cpp)
+add_pyro_example(lbm_tc_verify    examples/lbm_tc_verify.cpp)
 add_pyro_example(lbm_render      examples/lbm_render.cpp)
 add_pyro_example(pyro_cow_blast   examples/pyro_cow_blast.cpp)
 add_pyro_example(pyro_explosion   examples/pyro_explosion.cpp)

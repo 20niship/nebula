@@ -348,6 +348,9 @@ size_t countBindless(const LBMConfig& cfg, const LBMLatticeInfo& info, size_t ce
   }
   if(colliders)
     total += linearChunkCount(kColliderBufferBytes, layout.auxElem, plan);
+  if(cfg.massCorrectionInterval > 0)
+    total += linearChunkCount((2 + ceilDivSize(cells, 256)) * sizeof(uint32_t),
+                              layout.auxElem, plan); // 質量補正補助
   if(includeSlowList) {
     total += linearChunkCount(cells * 4, layout.auxElem, plan);
     if(colliders)
@@ -422,6 +425,12 @@ void LBMEngine::validateConfig(const LBMConfig& cfgIn) {
     }
   }
   if(cfg.brickSize < 0 || cfg.brickSize == 1) fail("brickSize must be 0 (disabled) or >= 2");
+  if(cfg.massCorrectionInterval < 0)
+    fail("massCorrectionInterval must be >= 0 (0 = disabled)");
+  if(cfg.massCorrectionInterval > 0 && cfg.brickSize > 0)
+    fail("massCorrectionInterval cannot be combined with sparse brickSize "
+         "(the mass reduction walks the owned cell set, which the brick "
+         "dispatch does not cover)");
   const bool decomposed = cfg.tiles[0] > 1 || cfg.tiles[1] > 1 || cfg.tiles[2] > 1;
   if(cfg.brickSize > 0 && decomposed)
     fail("sparse brick skipping cannot be combined with domain decomposition "
@@ -1009,6 +1018,25 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
        config.faces[axis * 2 + 1].spongeWidth > 0)
       hasSponge_ = true;
   }
+  if(config.massCorrectionInterval > 0) {
+    if(!emitters_.empty())
+      throw std::runtime_error(
+          "LBMEngine: massCorrectionInterval cannot be used with emitters "
+          "(the correction would cancel the injected mass)");
+    if(decomposed_)
+      throw std::runtime_error(
+          "LBMEngine: massCorrectionInterval does not support domain "
+          "decomposition (the mass reduction is single-tile)");
+    if(hasZouHe_)
+      throw std::runtime_error(
+          "LBMEngine: massCorrectionInterval cannot be used with Zou-He "
+          "boundaries (mass legitimately enters/leaves through them; "
+          "the correction is for closed domains)");
+    if(hasSponge_)
+      throw std::runtime_error(
+          "LBMEngine: massCorrectionInterval cannot be used with a sponge "
+          "layer (the sponge intentionally changes mass)");
+  }
   (void)transferChunkBytes(); // hostTransferChunkBytes の妥当性検査
   ensureMaskBits();
 
@@ -1126,6 +1154,14 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
                                 slowListChunkNames_);
     hasSlowList_ = true;
   }
+  if(config.massCorrectionInterval > 0) {
+    const size_t bytes =
+        (2 + (cells() + 255) / 256) * sizeof(uint32_t);
+    massAuxIdx_ = addAuxBuffer("lbmMassAux", bytes, massAuxBytes_,
+                               massAuxChunkNames_);
+    hasMassAux_         = true;
+    massTargetCaptured_ = false;
+  }
   if(config.computeSolidForce) {
     forceScratchIdx_ = addAuxBuffer("lbmForceScratch", cells() * 12,
                                     forceScratchBytes_, forceScratchChunkNames_);
@@ -1150,6 +1186,7 @@ void LBMEngine::cleanup() {
     kv.second.step.cleanup();
     kv.second.stepFast.cleanup();
     kv.second.stepSlow.cleanup();
+    for(auto& k : kv.second.mass) k.cleanup();
     kv.second.colliderAABB.cleanup();
     kv.second.colliderMarks.cleanup();
     kv.second.colliderMarksAABB.cleanup();
@@ -1201,6 +1238,9 @@ void LBMEngine::cleanup() {
   hasSlowList_ = false; slowListCount_ = 0; slowListBytes_ = 0;
   hasSlowAux_ = false; slowAuxIdx_ = 0; slowAuxBytes_ = 0;
   slowAuxChunkNames_.clear();
+  hasMassAux_ = false; massAuxIdx_ = 0; massAuxBytes_ = 0;
+  massAuxChunkNames_.clear();
+  massTargetCaptured_ = false;
   hasRenderImage_ = hasRenderQField_ = false;
   renderQFieldBytes_ = 0;
   renderImageBytes_ = renderImageTotalBytes_ = 0;
@@ -1557,6 +1597,7 @@ void LBMEngine::runSync(const std::function<void(VkCommandBuffer)>& record) {
 void LBMEngine::uploadFlagsAndInitial() {
   colliderFlagsValid_ = false; // flags は静的分へ戻る
   slowListValid_      = false;
+  massTargetCaptured_ = false; // 再初期化後は目標質量を測り直す
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const auto hv                = haloVec(info);
   const int dims[3]            = {config.nx, config.ny, config.nz};
@@ -1978,6 +2019,51 @@ void LBMEngine::recordSlowListCompaction(VkCommandBuffer cmd, uint32_t parity) {
                        0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
+ComputePipeline& LBMEngine::massPipeline(int kind) {
+  PipelineSet& set = pipelines();
+  if(!set.massLoaded[kind]) {
+    ShaderDefines defines;
+    for(const auto& d : baseDefines())
+      if(d.first != "LBM_WORKGROUP") defines.push_back(d);
+    const char* names[3] = {"LBM_MASS_REDUCE", "LBM_MASS_FINALIZE",
+                            "LBM_MASS_SCALE"};
+    defines.push_back({names[kind], "1"});
+    set.mass[kind].init(device_, attrBuf_.descriptorSetLayout,
+                        shaderDir_ + "/lbm/lbm_mass.comp.spv", defines);
+    set.massLoaded[kind] = true;
+  }
+  return set.mass[kind];
+}
+
+// 全域質量補正: 流体総質量を reduction で測り、初回は目標として保存、
+// 以後は alpha = 目標 / 現在 を全人口へ掛ける。呼び出し位置は
+// Collider pass の後・Emitter/step の前 (flags と人口の所在が確定した
+// 時点)。traffic は間隔 100 ステップで reduction 読み (人口 76 B/cell)
+// + scale 読み書き (152 B/cell) を 100 で割った約 2.3 B/cell/step
+// (理論、step 本体 76 B/cell の約 3%)。
+void LBMEngine::recordMassCorrection(VkCommandBuffer cmd, uint32_t parity,
+                                     bool capture) {
+  const Tile& tile = tiles_[0]; // 単一タイルのみ (init で検査済み)
+  const uint32_t owned = static_cast<uint32_t>(cells());
+  const uint32_t groups = (owned + 255u) / 256u;
+  detail::LBMSimPC pc = buildPC(tile, owned, parity);
+  pc.macroIdx = massAuxIdx_;
+  dispatchGroups(cmd, massPipeline(0), pc, groups); // reduce
+  computeBarrier(cmd);
+  detail::LBMSimPC finPc = pc;
+  finPc.totalCells = groups;
+  finPc.brickSize  = capture ? 1u : 0u;
+  dispatchGroups(cmd, massPipeline(1), finPc, 1); // finalize
+  if(capture) return;
+  computeBarrier(cmd);
+  detail::LBMSimPC scalePc = pc;
+  scalePc.totalCells =
+      static_cast<uint32_t>(tile.internalCells);
+  const uint32_t scaleGroups = (scalePc.totalCells + 255u) / 256u;
+  dispatchGroups(cmd, massPipeline(2), scalePc, scaleGroups); // scale
+  computeBarrier(cmd);
+}
+
 void LBMEngine::recordHaloExchange(VkCommandBuffer cmd, bool aaPre) {
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const int h                  = info.maxSpeed;
@@ -2172,6 +2258,10 @@ void LBMEngine::addEmitter(std::shared_ptr<Emitter> emitter) {
   if(!emitter) throw std::runtime_error("LBMEngine::addEmitter: null emitter");
   validateUnits();
   validateEmitter(*emitter);
+  if(initialized_ && hasMassAux_)
+    throw std::runtime_error(
+        "LBMEngine: massCorrectionInterval cannot be used with emitters "
+        "(the correction would cancel the injected mass)");
   emitters_.push_back(std::move(emitter));
   emitterStepsDone_.push_back(0);
 }
@@ -2743,6 +2833,16 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     const uint32_t parity = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
     if(collidersEnabled_ && !benchSkipColliderPass) recordColliders(cmd, parity);
     recordPassStamp(cmd); // Collider 後
+    if(hasMassAux_) {
+      if(!massTargetCaptured_) {
+        recordMassCorrection(cmd, parity, true);
+        massTargetCaptured_ = true;
+      } else if(step_ > 0 &&
+                step_ % static_cast<uint64_t>(config.massCorrectionInterval) ==
+                    0) {
+        recordMassCorrection(cmd, parity, false);
+      }
+    }
     if(!benchSkipEmitterPass) recordEmitters(cmd, parity);
     recordPassStamp(cmd); // Emitter 後
     // AA 奇相は周期端の fast セルが halo 層の opp スロットを読むため、
@@ -3849,6 +3949,7 @@ LBMMemoryReport LBMEngine::memoryReport() const {
                      forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
                      meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_ +
                      renderStagingBytes_ + slowListBytes_ + slowAuxBytes_ +
+                     massAuxBytes_ +
                      flagStatsBytes_;
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;

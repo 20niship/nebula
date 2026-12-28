@@ -159,6 +159,20 @@ struct LBMConfig {
   // sparse brick: 一辺 brickSize の brick 単位で、流体を含まない brick の
   // dispatch を省略する。0 で無効 (全セル dispatch)。
   int brickSize = 0;
+  // 全域質量補正の間隔 [step]。0 で無効 (既定)。正の値では、その
+  // 間隔ごとに流体総質量を GPU reduction で測り、初期質量との比で
+  // 全人口を一様にスケールして総質量を初期値へ戻す (速度場は
+  // スケールで変わらない)。移動壁 bounce-back 補正は階段状の曲面壁で
+  // 釣り合わず質量源になるため (Taylor-Couette で 40000 ステップ
+  // +14.5% 実測)、閉じたドメインでの長時間計算向け。局所的に補正量を
+  // 差し引く方式は境界セル近傍の密度を乱して解析解誤差が悪化したため
+  // 採らない (docs/LBM.md)。Zou-He 境界・スポンジ・sparse brick・
+  // domain decomposition との併用は理由付きエラー (質量が正当に
+  // 増減する / 対象セル集合が単一タイルで閉じないため)。
+  // emitter との併用も理由付きエラー (注入した質量が打ち消される)。
+  // Fast プリセットでも自動では有効にしない: fan の周方向速度 (r=60) が
+  // 合格範囲を外れたため (docs/LBM.md)。
+  int massCorrectionInterval = 0;
   // domain decomposition: 各軸のタイル数 (1,1,1 で無効)。
   // 単一 GPU 上でタイルごとに別バッファを持ち、halo exchange カーネルで
   // 境界層を交換する。AA/AB 両対応、sparse とは併用不可 (brick リストが

@@ -3351,3 +3351,83 @@ TEST_CASE("LBM fast preset keeps periodic-direction symmetry") {
   CHECK(engine.computeFlagStats().slow() == 0);
   engine.cleanup();
 }
+
+TEST_CASE("LBM global mass correction stops TC mass drift") {
+  // 回転内筒 + 外側静止マスクの Taylor-Couette 型。移動壁補正は
+  // 階段状曲面壁で釣り合わず質量が増える。全域質量補正
+  // (config.massCorrectionInterval) では
+  // ドリフトが補正間隔分の増加以下に抑えられ、速度場は大きく
+  // 変わらないこと。
+  Harness h;
+  struct Result {
+    double drift = 0.0;
+    double maxSpeed = 0.0;
+    std::vector<float> vel;
+  };
+  auto run = [&](int interval, LBMPreset preset) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 8);
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, true};
+    cfg.preset    = preset;
+    cfg.massCorrectionInterval = interval;
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(48 * 48 * 8, 0);
+    double fluidCells = 0.0;
+    for(int z = 0; z < 8; ++z)
+      for(int y = 0; y < 48; ++y)
+        for(int x = 0; x < 48; ++x) {
+          const double dx = x + 0.5 - 24.0, dy = y + 0.5 - 24.0;
+          const double r2 = dx * dx + dy * dy;
+          if(r2 > 22.08 * 22.08) mask[x + 48 * (y + 48 * z)] = 1;
+          else if(r2 >= 16.0 * 16.0) fluidCells += 1.0;
+        }
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    ColliderSet cols;
+    cols.addCylinder({24.0f, 24.0f, 4.0f}, 16.0f, 4.0f, 0.0f, 0.0f,
+                     {0, 0, 0}, glm::quat(1, 0, 0, 0), {0, 0, 0.005f});
+    engine.setColliders(cols);
+    h.initEngine(engine);
+    h.run(engine, 2000);
+    Result res;
+    const LBMStats st = engine.computeStats();
+    res.drift    = st.mass / fluidCells - 1.0;
+    res.maxSpeed = st.maxSpeed;
+    std::vector<float> rho;
+    engine.computeMacroscopicAndReadback(rho, res.vel);
+    CHECK(st.finite);
+    engine.cleanup();
+    return res;
+  };
+  const Result base = run(0, LBMPreset::Accurate);
+  const Result corr = run(50, LBMPreset::Accurate);
+  const Result fast = run(100, LBMPreset::Fast);
+  // 従来は 2000 ステップで 0.1% 級の増加、補正で間隔分以下になる
+  CHECK(base.drift > 1e-3);
+  CHECK(std::abs(corr.drift) < 2e-4);
+  // 間隔 100 (Fast と併用) は残留が最大 100 ステップ分の増加
+  // (実測 2.7e-4)。補正なしの 1/3 未満であること
+  CHECK(std::abs(fast.drift) < 4e-4);
+  CHECK(std::abs(fast.drift) < base.drift / 3.0);
+  // 速度場の差は壁速度 U=0.08 に対して小さい (一様スケールは
+  // 速度を変えないため、差は密度履歴の違い分だけ)
+  double diff = 0.0;
+  for(size_t i = 0; i < base.vel.size(); ++i)
+    diff = std::max(diff, std::abs(static_cast<double>(corr.vel[i]) -
+                                   base.vel[i]));
+  CHECK(diff < 5e-3);
+  CHECK(std::abs(corr.maxSpeed - base.maxSpeed) < 5e-3);
+  // Zou-He 境界との併用は理由付きエラー
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 8);
+    cfg.periodic = {false, true, true};
+    cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
+    cfg.massCorrectionInterval = 100;
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    CHECK_THROWS(h.initEngine(engine));
+    engine.cleanup();
+  }
+}

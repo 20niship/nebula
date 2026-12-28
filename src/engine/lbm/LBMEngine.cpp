@@ -2925,11 +2925,48 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     recordPassStamp(cmd); // halo exchange 後
     if(hasZouHe_) {
       const uint32_t phase = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
+      // Zou-He 補正が要るのは境界層のセルだけなので、面ごとの
+      // スラブだけ dispatch する (従来は全領域 dispatch で大半の
+      // スレッドが座標判定で return していた)。結果は同一。
+      // sparse (brick 座標復元) と LBM_BENCH_ZOUHE_FULL では従来どおり。
+      const bool slab = config.brickSize == 0 &&
+                        !hasBenchDefine("LBM_BENCH_ZOUHE_FULL");
       for(const Tile& tile : tiles_) {
-        const uint32_t count = static_cast<uint32_t>(tile.size[0]) *
-                               static_cast<uint32_t>(tile.size[1]) *
-                               static_cast<uint32_t>(tile.size[2]);
-        dispatch(cmd, pipelines().zouHe, buildPC(tile, count, phase), count);
+        if(!slab) {
+          const uint32_t count = static_cast<uint32_t>(tile.size[0]) *
+                                 static_cast<uint32_t>(tile.size[1]) *
+                                 static_cast<uint32_t>(tile.size[2]);
+          dispatch(cmd, pipelines().zouHe, buildPC(tile, count, phase), count);
+          continue;
+        }
+        const int globalN[3] = {config.nx, config.ny, config.nz};
+        for(int face = 0; face < 6; ++face) {
+          const int axis = face / 2;
+          if(axis >= info.dim || config.periodic[axis]) continue;
+          if(config.faces[face].type == LBMFaceBC::Wall) continue;
+          const int layer = (face % 2 == 0) ? 0 : globalN[axis] - 1;
+          const int localLayer = layer - tile.origin[axis];
+          if(localLayer < 0 || localLayer >= tile.size[axis]) continue;
+          int slabSize[3]   = {tile.size[0], tile.size[1], tile.size[2]};
+          int slabOrigin[3] = {0, 0, 0};
+          slabSize[axis]    = 1;
+          slabOrigin[axis]  = localLayer;
+          const uint32_t count = static_cast<uint32_t>(slabSize[0]) *
+                                 static_cast<uint32_t>(slabSize[1]) *
+                                 static_cast<uint32_t>(slabSize[2]);
+          detail::LBMSimPC pc = buildPC(tile, count, phase);
+          pc.nx         = static_cast<uint32_t>(slabSize[0]);
+          pc.ny         = static_cast<uint32_t>(slabSize[1]);
+          pc.nz         = static_cast<uint32_t>(slabSize[2]);
+          pc.srcIx      = static_cast<uint32_t>(face + 1);
+          pc.srcOriginX = slabOrigin[0];
+          pc.srcOriginY = slabOrigin[1];
+          pc.srcOriginZ = slabOrigin[2];
+          dispatch(cmd, pipelines().zouHe, pc, count);
+          // 角のセルは複数の面のスラブに入る。全領域版と同じく面の順に
+          // 補正するため、面ごとに barrier を挟む。
+          computeBarrier(cmd);
+        }
       }
       computeBarrier(cmd);
     }

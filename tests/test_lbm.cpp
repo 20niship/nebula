@@ -3431,3 +3431,39 @@ TEST_CASE("LBM global mass correction stops TC mass drift") {
     engine.cleanup();
   }
 }
+
+TEST_CASE("LBM Zou-He slab dispatch matches full-domain dispatch") {
+  // Zou-He 補正は境界層のスラブだけ dispatch する。角のセルが 2 軸の
+  // Zou-He 面に入る構成 (x と y)、AA/AB、分割タイルで、全領域 dispatch
+  // (LBM_BENCH_ZOUHE_FULL) と人口がビット一致すること。
+  Harness h;
+  auto run = [&](LBMStreaming streaming, std::array<int, 3> tiles, bool full) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 8);
+    cfg.streaming = streaming;
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, true};
+    cfg.tiles     = tiles;
+    cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+    cfg.faces[1].type     = LBMFaceBC::ZouHeDensity;
+    cfg.faces[2].type     = LBMFaceBC::ZouHeVelocity;
+    cfg.faces[2].velocity = {0.0, 0.02, 0.0};
+    cfg.faces[3].type     = LBMFaceBC::ZouHeDensity;
+    LBMEngine engine;
+    engine.config = cfg;
+    if(full) engine.benchDefines = {"LBM_BENCH_ZOUHE_FULL"};
+    engine.initializeUniform(1.0, {0.02, 0.01, 0.0});
+    h.initEngine(engine);
+    h.run(engine, 21);
+    std::vector<float> pops;
+    engine.readPopulations(pops);
+    engine.cleanup();
+    return pops;
+  };
+  for(const LBMStreaming s : {LBMStreaming::AA, LBMStreaming::AB}) {
+    for(const std::array<int, 3> tiles : {std::array<int, 3>{1, 1, 1},
+                                          std::array<int, 3>{2, 2, 1}}) {
+      CHECK(run(s, tiles, false) == run(s, tiles, true));
+    }
+  }
+}

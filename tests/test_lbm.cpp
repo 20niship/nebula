@@ -2915,3 +2915,75 @@ TEST_CASE("LBM flag stats and pass profiling instrumentation") {
   CHECK(engine.computeStats().finite);
   engine.cleanup();
 }
+
+TEST_CASE("LBM collider kernel lightening matches legacy evaluation") {
+  // flags 再構築の軽量化 (法線なし SDF・包囲球棄却・静的印の引き継ぎ・
+  // 壁速度の固体セルのみ書き) が従来評価 (LBM_BENCH_COLLIDER_LEGACY) と
+  // 一致すること。回転箱+回転円柱+移動球+静止平面で、固体→流体の
+  // 埋め直し (直前壁速度の読み) も通す。FP16 閾値は実 GPU 丸め差を
+  // 考慮した 1e-4、FP32 は 1e-6。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Result {
+    std::vector<float> rho, vel;
+    LBMFlagStats flags;
+  };
+  auto runCase = [&](LBMStreaming streaming, LBMStorage storage, bool legacy) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 40, 32, 24);
+    cfg.streaming = streaming;
+    cfg.storage   = storage;
+    cfg.periodic  = {false, false, true}; // x/y 壁 (壁面のみ印) + z 周期
+    LBMEngine engine;
+    engine.config = cfg;
+    if(legacy) engine.benchDefines = {"LBM_BENCH_COLLIDER_LEGACY"};
+    engine.initializeUniform(1.0, {0.02, 0.0, 0.0});
+    h.initEngine(engine);
+    const float omega = 0.02f; // rad/step (cellSize=dt=1)
+    for(int chunk = 0; chunk < 6; ++chunk) {
+      const float a = omega * 7.0f * chunk;
+      ColliderSet cols;
+      cols.addPlane({2.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+      cols.addCylinder({12.0f, 16.0f, 12.0f}, 5.0f, 12.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(a, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      cols.addBox({28.0f, 16.0f, 12.0f}, {6.0f, 1.0f, 6.0f}, 0.3f, 0.0f,
+                  {0, 0, 0},
+                  glm::angleAxis(a, glm::vec3(0, 0, 1)) *
+                      glm::angleAxis(glm::radians(30.0f), glm::vec3(1, 0, 0)),
+                  {0, 0, omega});
+      cols.addSphere({20.0f + 0.8f * chunk, 8.0f, 12.0f}, 3.5f, 0.3f, 0.0f,
+                     {0.11f, 0.0f, 0.0f});
+      cols.addCapsule({34.0f, 26.0f, 4.0f}, {0.0f, 0.0f, 14.0f}, 2.0f);
+      engine.setColliders(cols);
+      h.run(engine, 7); // 合計 42 step (AA 両相)
+    }
+    Result res;
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    res.flags = engine.computeFlagStats();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return res;
+  };
+  for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
+    for(auto storage : {LBMStorage::FP32, LBMStorage::FP16}) {
+      const Result ref = runCase(streaming, storage, true);
+      const Result got = runCase(streaming, storage, false);
+      CAPTURE(static_cast<int>(streaming));
+      CAPTURE(static_cast<int>(storage));
+      const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+      CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
+      CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
+      // 種別数は壁面のみ印の有無を除き一致する (印は軽量化側でのみ
+      // 再構築範囲内でも付く)
+      CHECK(got.flags.solid == ref.flags.solid);
+      CHECK(got.flags.fastFluid == ref.flags.fastFluid);
+      CHECK(got.flags.fluid() == ref.flags.fluid());
+      CHECK(got.flags.wallOnlyFluid >= ref.flags.wallOnlyFluid);
+      CHECK(got.flags.slowFluid <= ref.flags.slowFluid);
+    }
+}

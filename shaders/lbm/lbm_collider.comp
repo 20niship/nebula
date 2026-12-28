@@ -13,10 +13,27 @@ float readFloat(uint bufIdx, uint wordIdx) { return lbmBufReadF32(bufIdx, wordId
 // GPU で作り直す。CPU は毎ステップ flags を作らない (プリミティブ配列の
 // アップロードのみ)。あわせて:
 //   - セルごとの壁速度 v + omega x r を格子単位で pc.wallVelIdx へ書く
-//     (lbm_step.comp の LBM_COLLIDERS 経路が反射補正に使う)
-//   - 内部セル印 0x80 を付け直す (全近傍がドメイン内の流体セル)
+//     (lbm_step.comp の LBM_COLLIDERS 経路が反射補正に使う。書くのは
+//     固体セルだけ。流体・ghost・非活性セルの壁速度は step が読まず、
+//     固体→流体の埋め直しが読む直前値は固体だった時点の書き込みが
+//     残っているため、省略しても結果は変わらない)
+//   - 内部セル印 0x80 / 壁面のみ印 0x40 を付け直す。静的 flags の印が
+//     付いたセルは、Collider SDF が近傍距離より遠ければ印をそのまま
+//     引き継ぎ、近傍ごとの判定を省略する (静的近傍はホスト構築時点で
+//     判定済みで、Collider は固体を増やすだけのため。印の無いセルが
+//     fast / wall-only になることはない)
 //   - 固体から流体に戻った担当セルは、直前の壁速度の平衡分布 (rho=1) で
 //     人口を埋め直す
+// SDF 評価は法線を計算しない LBM 専用式 (collider_common.glsl の SDF と
+// 同じ距離式で法線計算だけ省く。メッシュ SDF は勾配の 6 回の追加
+// サンプルを省く)。判定に必要なのは符号と「近傍距離以下か」だけなので、
+// 包囲球の下限距離が cap を超えるプリミティブは評価を省略する
+// (cap = 近傍距離、近傍セルの符号判定では 0)。線速度・角速度は
+// 最小 SDF のプリミティブが内部だった場合だけ読む。
+// LBM_BENCH_COLLIDER_LEGACY (ベンチ専用) で従来評価 (法線込み SDF・
+// 全近傍判定・壁速度の全セル書き) に戻して A/B 計測できる。結果は
+// 壁面のみ印の有無を除き一致する (印は lean slow path の近傍 flag
+// 読み省略用で、物理結果は同じ)。
 // flags は 1 byte/cell の詰め込み配置なので、1 スレッドが 1 格納ワード
 // (FP16 native は uint16 = 2 セル、それ以外は uint32 = 4 セル) 分を
 // まとめて書いて競合を避ける。pc.totalCells = ワード数。
@@ -27,9 +44,130 @@ layout(local_size_x = LBM_WORKGROUP) in;
 
 float primF(uint base, uint field) { return lbmBufReadF32(pc.colliderIdx, base + field); }
 
+#ifndef LBM_BENCH_COLLIDER_LEGACY
+// プリミティブ 1 個の SDF (法線なし)。包囲球の下限距離が cap を超える
+// 場合は skipped=true で評価を省略する (そのプリミティブの SDF は
+// cap より大きいことが保証されるため、符号・近傍判定・最小値の
+// どれにも影響しない。浮動小数点の丸め分だけ余裕を取る)。
+float primSdf(uint ci, vec3 p, float cap, out bool skipped) {
+    uint base = ci * 24u;
+    uint type = lbmBufReadU32(pc.colliderIdx, base + 0u);
+    vec3 pos = vec3(primF(base, 1u), primF(base, 2u), primF(base, 3u));
+    skipped = false;
+    if (type == COLL_PLANE) {
+        vec3 nrm = vec3(primF(base, 4u), primF(base, 5u), primF(base, 6u));
+        return dot(p - pos, normalize(nrm));
+    } else if (type == COLL_SPHERE) {
+        float radius = primF(base, 7u);
+        float dist = length(p - pos);
+        if (dist > radius + cap + 1e-5 * (radius + cap) + 1e-6) {
+            skipped = true;
+            return 1e30;
+        }
+        return dist - radius;
+    } else if (type == COLL_BOX) {
+        vec3 halfExt = vec3(primF(base, 4u), primF(base, 5u), primF(base, 6u));
+        float boundR = length(halfExt);
+        if (length(p - pos) > boundR + cap + 1e-5 * (boundR + cap) + 1e-6) {
+            skipped = true;
+            return 1e30;
+        }
+        vec4 q = vec4(primF(base, 16u), primF(base, 17u), primF(base, 18u), primF(base, 19u));
+        vec3 rel = quatRotate(quatConj(q), p - pos);
+        vec3 d = abs(rel) - halfExt;
+        return length(max(d, vec3(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
+    } else if (type == COLL_CAPSULE) {
+        vec3 axis = vec3(primF(base, 4u), primF(base, 5u), primF(base, 6u));
+        float radius = primF(base, 7u);
+        float axisLen = length(axis);
+        float boundR = 0.5 * axisLen + radius;
+        if (length(p - (pos + 0.5 * axis)) >
+            boundR + cap + 1e-5 * (boundR + cap) + 1e-6) {
+            skipped = true;
+            return 1e30;
+        }
+        vec3 axisDir = (axisLen > 1e-8) ? (axis / axisLen) : vec3(0.0, 0.0, 1.0);
+        float t = clamp(dot(p - pos, axisDir), 0.0, axisLen);
+        return length(p - (pos + t * axisDir)) - radius;
+    } else if (type == COLL_CYLINDER) {
+        float radius = primF(base, 7u);
+        float halfHeight = primF(base, 6u);
+        float boundR = sqrt(radius * radius + halfHeight * halfHeight);
+        if (length(p - pos) > boundR + cap + 1e-5 * (boundR + cap) + 1e-6) {
+            skipped = true;
+            return 1e30;
+        }
+        vec4 q = vec4(primF(base, 16u), primF(base, 17u), primF(base, 18u), primF(base, 19u));
+        vec3 rel = quatRotate(quatConj(q), p - pos);
+        vec2 d = vec2(length(rel.xy) - radius, abs(rel.z) - halfHeight);
+        return min(max(d.x, d.y), 0.0) + length(max(d, vec2(0.0)));
+    } else { // COLL_MESH_SDF: ローカル SDF グリッドを姿勢変換して参照
+        vec3 localMin = vec3(primF(base, 4u), primF(base, 5u), primF(base, 6u));
+        float cell = primF(base, 7u);
+        vec4 q = vec4(primF(base, 16u), primF(base, 17u), primF(base, 18u), primF(base, 19u));
+        uint sdfBufIdx = lbmBufReadU32(pc.colliderIdx, base + 13u);
+        uint res = lbmBufReadU32(pc.colliderIdx, base + 14u);
+        vec3 localCenter = localMin + vec3(0.5 * float(res) * cell);
+        vec3 center = pos + quatRotate(q, localCenter);
+        float boundR = 0.8660254 * float(res) * cell;
+        if (length(p - center) > boundR + cap + 1e-5 * (boundR + cap) + 1e-6) {
+            skipped = true;
+            return 1e30;
+        }
+        vec3 localP = quatRotate(quatConj(q), p - pos);
+        // MESH_SDF_SAMPLE と同じ範囲外判定 (法線の勾配計算だけ省く)
+        vec3 gpos = (localP - localMin) / cell;
+        float padCells = 1.5;
+        float resMax = float(int(res) - 1) + padCells;
+        if (any(lessThan(gpos, vec3(-padCells))) ||
+            any(greaterThan(gpos, vec3(resMax))))
+            return 1e6;
+        float sdf;
+        MESH_SDF_TRILERP(sdfBufIdx, localP, localMin, cell, res, sdf)
+        return sdf;
+    }
+}
+
+// 点 p [m] における全コライダーの最小 SDF と、その壁速度 [m/s]。
+// cap より大きい SDF は正確な値を返さないことがある (判定専用)。
+// 内部 (sdf < 0) のときだけ壁速度に意味がある。
+float evalColliders(vec3 p, float cap, out vec3 wallVelPhys) {
+    float best = 1e30;
+    int bestIdx = -1;
+    for (uint ci = 0u; ci < pc.brickSize; ++ci) {
+        bool skipped;
+        float sdf = primSdf(ci, p, cap, skipped);
+        if (!skipped && sdf < best) {
+            best = sdf;
+            bestIdx = int(ci);
+        }
+    }
+    wallVelPhys = vec3(0.0);
+    if (best < 0.0 && bestIdx >= 0) {
+        uint base = uint(bestIdx) * 24u;
+        uint type = lbmBufReadU32(pc.colliderIdx, base + 0u);
+        vec3 pos = vec3(primF(base, 1u), primF(base, 2u), primF(base, 3u));
+        vec3 vel = vec3(primF(base, 8u), primF(base, 9u), primF(base, 10u));
+        vec3 omega = vec3(0.0);
+        if (type == COLL_BOX || type == COLL_CYLINDER || type == COLL_MESH_SDF)
+            omega = vec3(primF(base, 20u), primF(base, 21u), primF(base, 22u));
+        wallVelPhys = vel + cross(omega, p - pos);
+    }
+    return best;
+}
+
+// 近傍セルの符号判定専用 (壁速度は読まない)
+bool insideColliders(vec3 p) {
+    for (uint ci = 0u; ci < pc.brickSize; ++ci) {
+        bool skipped;
+        if (primSdf(ci, p, 0.0, skipped) < 0.0) return true;
+    }
+    return false;
+}
+#else
 // 点 p [m] における全コライダーの最小 SDF と、その壁速度 [m/s]。
 // 内部 (sdf < 0) のときだけ壁速度に意味がある。反発・摩擦係数は LBM の
-// bounce-back (no-slip) では使わない。
+// bounce-back (no-slip) では使わない。(従来評価、A/B 計測専用)
 float evalColliders(vec3 p, out vec3 wallVelPhys) {
     float best = 1e30;
     wallVelPhys = vec3(0.0);
@@ -74,6 +212,7 @@ float evalColliders(vec3 p, out vec3 wallVelPhys) {
     }
     return best;
 }
+#endif
 
 void main() {
     uint gid = lbmGid();
@@ -138,9 +277,12 @@ void main() {
         ivec3 internal = ivec3(int(x), int(t % pc.iy), int(t / pc.iy));
         ivec3 cell = internal - lbmHaloVec(); // 担当セル座標 (halo は負/超過)
         ivec3 global = lbmGlobalCoord(cell);
-        uint baseFlag = lbmFlagFrom(pc.macroIdx, idx) & LBM_FLAG_TYPE_MASK;
+        uint baseRaw = lbmFlagFrom(pc.macroIdx, idx);
+        uint baseFlag = baseRaw & LBM_FLAG_TYPE_MASK;
         uint prevFlag = lbmFlag(idx);
+#ifdef LBM_BENCH_COLLIDER_LEGACY
         vec3 prevWallVel = lbmWallVel(idx);
+#endif
 
         uint newFlag;
         vec3 wallVel = vec3(0.0);
@@ -154,7 +296,11 @@ void main() {
             ivec3 evalGlobal = lbmWrapGlobal(global);
             vec3 p = origin + (vec3(evalGlobal) + 0.5) * cellSize;
             vec3 wallVelPhys;
+#ifdef LBM_BENCH_COLLIDER_LEGACY
             float sdf = evalColliders(p, wallVelPhys);
+#else
+            float sdf = evalColliders(p, maxNeighborDist, wallVelPhys);
+#endif
             if (sdf < 0.0) {
                 newFlag = LBM_SOLID;
                 wallVel = wallVelPhys * velScale;
@@ -167,9 +313,56 @@ void main() {
                 if (owned && prevFlag == LBM_SOLID) {
                     // 固体から流体に戻ったセル: 直前の壁速度の平衡分布で
                     // 埋め直す (rho=1)。AA の相に応じたスロットへ書く。
+                    // 直前値は固体だった時点の書き込みが残っている
+                    // (流体セルの壁速度は上書きしないため)。
+#ifndef LBM_BENCH_COLLIDER_LEGACY
+                    vec3 prevWallVel = lbmWallVel(idx);
+#endif
                     for (int i = 0; i < LBM_Q; ++i)
                         lbmSetPop(cell, i, lbmEquilibrium(i, 1.0, prevWallVel));
                 }
+#ifndef LBM_BENCH_COLLIDER_LEGACY
+                if (owned && sdf > maxNeighborDist) {
+                    // Collider 近傍は全て外側。静的 flags の印をそのまま
+                    // 引き継ぐ (近傍判定はホスト構築済み)。
+                    if ((baseRaw & LBM_FLAG_FAST) != 0u)
+                        newFlag |= LBM_FLAG_FAST;
+                    else if ((baseRaw & LBM_FLAG_WALL_ONLY) != 0u)
+                        newFlag |= LBM_FLAG_WALL_ONLY;
+                } else if (owned && (baseRaw & LBM_FLAG_FAST) == 0u &&
+                           (baseRaw & LBM_FLAG_WALL_ONLY) != 0u) {
+                    // 壁面のみ slow の候補: 静的近傍は判定済みなので、
+                    // Collider 近傍の符号だけ確認する。非周期面の外の
+                    // 近傍は ghost で壁面のみの定義どおり対象外。
+                    bool wallOnly = true;
+                    for (int i = 0; i < LBM_Q && wallOnly; ++i) {
+                        ivec3 ng = global + LBM_E[i];
+                        bool outsideFace = false;
+                        for (int a = 0; a < 3; ++a) {
+                            int c = (a == 0) ? ng.x : (a == 1) ? ng.y : ng.z;
+                            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+                            if ((c < 0 || c >= n) &&
+                                (pc.modeFlags & (1u << (8u + uint(a)))) == 0u)
+                                outsideFace = true;
+                        }
+                        if (outsideFace) continue;
+                        ivec3 wrapped = ng;
+                        for (int a = 0; a < 3; ++a) {
+                            if ((pc.modeFlags & (1u << (8u + uint(a)))) == 0u) continue;
+                            int c = (a == 0) ? wrapped.x : (a == 1) ? wrapped.y : wrapped.z;
+                            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+                            if (c < 0) c += n;
+                            else if (c >= n) c -= n;
+                            if (a == 0) wrapped.x = c;
+                            else if (a == 1) wrapped.y = c;
+                            else wrapped.z = c;
+                        }
+                        vec3 np = origin + (vec3(wrapped) + 0.5) * cellSize;
+                        if (insideColliders(np)) wallOnly = false;
+                    }
+                    if (wallOnly) newFlag |= LBM_FLAG_WALL_ONLY;
+                } else if (owned && (baseRaw & LBM_FLAG_FAST) != 0u) {
+#endif
                 if (owned) {
                     // 内部セル印: 全近傍が流体セルか。周期境界の外の近傍は
                     // 巻き戻し先が流体なら fast に入れる (halo コピー pass が
@@ -211,15 +404,28 @@ void main() {
                                 else wrapped.z = c;
                             }
                             vec3 np = origin + (vec3(wrapped) + 0.5) * cellSize;
+#ifdef LBM_BENCH_COLLIDER_LEGACY
                             vec3 dummy;
                             if (evalColliders(np, dummy) < 0.0) fast = false;
+#else
+                            if (insideColliders(np)) fast = false;
+#endif
                         }
                     }
                     if (fast) newFlag |= LBM_FLAG_FAST;
                 }
+#ifndef LBM_BENCH_COLLIDER_LEGACY
+                }
+#endif
             }
         }
+#ifdef LBM_BENCH_COLLIDER_LEGACY
         lbmWriteWallVel(idx, wallVel);
+#else
+        // 壁速度を読むのは固体セルだけ (step の反射補正と、固体→流体の
+        // 埋め直しが読む直前値)。流体・ghost・非活性では書かない。
+        if (newFlag == LBM_SOLID) lbmWriteWallVel(idx, wallVel);
+#endif
         packed |= (newFlag & 0xffu) << (k * 8u);
     }
 #if defined(LBM_COLLIDER_AABB) && !(defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE))

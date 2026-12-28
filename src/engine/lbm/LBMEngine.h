@@ -118,6 +118,10 @@ public:
   //     指定もエラー)
   //   LBM_BENCH_FORCE_PACKED_FP16: FP16 native 対応デバイスでも
   //     packed (方向ペア詰め + atomic) 経路を強制する切り分け用
+  //   LBM_BENCH_COLLIDER_LEGACY: Collider flags 再構築を従来評価
+  //     (法線込み SDF・全近傍判定・壁速度の全セル書き) に戻す
+  //     (既定の軽量化との A/B 計測用。結果は壁面のみ印の有無を除き
+  //     一致する)
   std::vector<std::string> benchDefines;
   bool benchSkipColliderPass = false;
   bool benchSkipEmitterPass  = false;

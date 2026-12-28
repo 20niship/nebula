@@ -138,6 +138,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/lbm/lbm_emit.comp
     ${SHADER_SRC_DIR}/lbm/lbm_voxelize.comp
     ${SHADER_SRC_DIR}/lbm/lbm_render.comp
+    ${SHADER_SRC_DIR}/lbm/lbm_flagstats.comp
 )
 
 set(SHADER_SPV)

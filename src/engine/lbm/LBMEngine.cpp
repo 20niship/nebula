@@ -1068,6 +1068,7 @@ void LBMEngine::cleanup() {
     kv.second.periodicHaloPost.cleanup();
     kv.second.reduce.cleanup();
     kv.second.collider.cleanup();
+    kv.second.flagStats.cleanup();
     for(auto& bySolids : kv.second.render)
       for(auto& k : bySolids) k.cleanup();
     kv.second.renderQField.cleanup();
@@ -1079,6 +1080,16 @@ void LBMEngine::cleanup() {
     vkDestroyQueryPool(device_, renderTimestampPool_, nullptr);
     renderTimestampPool_ = VK_NULL_HANDLE;
   }
+  if(passTimestampPool_ != VK_NULL_HANDLE) {
+    vkDestroyQueryPool(device_, passTimestampPool_, nullptr);
+    passTimestampPool_ = VK_NULL_HANDLE;
+  }
+  passStampCount_      = 0;
+  passProfiledSteps_   = 0;
+  hasFlagStats_        = false;
+  flagStatsIdx_        = 0;
+  flagStatsBytes_      = 0;
+  flagStatsChunkNames_.clear();
   if(renderStaging_ != VK_NULL_HANDLE) {
     vmaDestroyBuffer(allocator_, renderStaging_, renderStagingAlloc_);
     renderStaging_       = VK_NULL_HANDLE;
@@ -2386,7 +2397,26 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
   }
   const bool aa = (config.streaming == LBMStreaming::AA);
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
+  // pass タイムスタンプ計測 (profilePasses + gpuTimestampPeriodNs 設定時のみ。
+  // pool は遅延生成し、生成失敗時は計測なしで続行する。1 ステップ 6 個:
+  // 開始 / Collider 後 / Emitter 後 / step 本体後 / halo 後 / 境界後)
+  passStampCount_    = 0;
+  passProfiledSteps_ = 0;
+  if(profilePasses && gpuTimestampPeriodNs > 0.0f) {
+    if(passTimestampPool_ == VK_NULL_HANDLE) {
+      VkQueryPoolCreateInfo qpci{};
+      qpci.sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+      qpci.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+      qpci.queryCount = 4096;
+      if(vkCreateQueryPool(device_, &qpci, nullptr, &passTimestampPool_) !=
+         VK_SUCCESS)
+        passTimestampPool_ = VK_NULL_HANDLE;
+    }
+    if(passTimestampPool_ != VK_NULL_HANDLE)
+      vkCmdResetQueryPool(cmd, passTimestampPool_, 0, 4096);
+  }
   for(int s = 0; s < nSteps; ++s) {
+    recordPassStamp(cmd); // 開始
     if(config.computeSolidForce) {
       fillChunked(cmd, forceScratchChunkNames_);
       VkMemoryBarrier b{};
@@ -2399,7 +2429,9 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     }
     const uint32_t parity = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
     if(collidersEnabled_ && !benchSkipColliderPass) recordColliders(cmd, parity);
+    recordPassStamp(cmd); // Collider 後
     if(!benchSkipEmitterPass) recordEmitters(cmd, parity);
+    recordPassStamp(cmd); // Emitter 後
     // AA 奇相は周期端の fast セルが halo 層の opp スロットを読むため、
     // step 直前に反対側端セルからコピーしておく (AB / AA 偶相は不要)
     if(aa && parity == 1u) recordPeriodicHalo(cmd, parity, true);
@@ -2442,6 +2474,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     if(!aa || parity == 1u) recordPeriodicHalo(cmd, parity, false);
     if(!aa) cur_ = 1 - cur_;
     ++step_;
+    recordPassStamp(cmd); // step 本体 (+ 周期 halo コピー) 後
     // halo exchange は Zou-He の前に行う。Zou-He は境界セルの既知人口を
     // 読むため、タイル境界を跨いで halo へ書かれた既知人口 (接線方向の
     // タイル境界を跨ぐ斜め方向など) が担当セルへ戻っている必要がある。
@@ -2455,6 +2488,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       recordHaloExchange(cmd, aa && parity == 0u);
       computeBarrier(cmd);
     }
+    recordPassStamp(cmd); // halo exchange 後
     if(hasZouHe_) {
       const uint32_t phase = aa ? static_cast<uint32_t>(step_ % 2) : 0u;
       for(const Tile& tile : tiles_) {
@@ -2473,7 +2507,112 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
       dispatchGroups(cmd, pipelines().reduce, pc, groups);
       computeBarrier(cmd);
     }
+    recordPassStamp(cmd); // Zou-He / 固体力 reduction 後
+    if(passStampCount_ > 0 && passStampCount_ % 6 == 0)
+      passProfiledSteps_ = passStampCount_ / 6;
   }
+}
+
+void LBMEngine::recordPassStamp(VkCommandBuffer cmd) {
+  if(!profilePasses || gpuTimestampPeriodNs <= 0.0f ||
+     passTimestampPool_ == VK_NULL_HANDLE)
+    return;
+  if(passStampCount_ >= 4096) return; // 容量超過分は計測しない
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      passTimestampPool_, passStampCount_++);
+}
+
+LBMPassTimings LBMEngine::lastPassTimings() {
+  LBMPassTimings out;
+  if(passTimestampPool_ == VK_NULL_HANDLE || passProfiledSteps_ == 0 ||
+     gpuTimestampPeriodNs <= 0.0f)
+    return out;
+  std::vector<uint64_t> stamps(passProfiledSteps_ * 6);
+  const VkResult res = vkGetQueryPoolResults(
+      device_, passTimestampPool_, 0, static_cast<uint32_t>(stamps.size()),
+      stamps.size() * sizeof(uint64_t), stamps.data(), sizeof(uint64_t),
+      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  if(res != VK_SUCCESS) return out;
+  const double nsToMs = static_cast<double>(gpuTimestampPeriodNs) * 1e-6;
+  double* seg[5] = {&out.colliderMs, &out.emitterMs, &out.stepMs, &out.haloMs,
+                    &out.boundaryMs};
+  for(uint32_t i = 0; i < passProfiledSteps_; ++i)
+    for(int k = 0; k < 5; ++k) {
+      const int64_t diff = static_cast<int64_t>(stamps[i * 6 + k + 1]) -
+                           static_cast<int64_t>(stamps[i * 6 + k]);
+      if(diff > 0) *seg[k] += static_cast<double>(diff) * nsToMs;
+    }
+  out.steps = passProfiledSteps_;
+  return out;
+}
+
+size_t LBMEngine::auxChunkCount(size_t bytes) const {
+  const size_t elem = fp16Native_ ? 2 : 4;
+  const size_t actual =
+      ceilDivSize(std::max(bytes, elem), elem) * elem;
+  return split_ ? ceilDivSize(actual, chunkBytes_) : 1;
+}
+
+ComputePipeline& LBMEngine::flagStatsPipeline() {
+  PipelineSet& set = pipelines();
+  if(!set.flagStatsLoaded) {
+    // 集計カーネルは workgroup 256 固定 (部分和の粒度)。bench の
+    // LBM_WORKGROUP は step 系の切り分け用なのでここには渡さない
+    ShaderDefines defines;
+    for(const auto& d : baseDefines())
+      if(d.first != "LBM_WORKGROUP") defines.push_back(d);
+    set.flagStats.init(device_, attrBuf_.descriptorSetLayout,
+                       shaderDir_ + "/lbm/lbm_flagstats.comp.spv", defines);
+    set.flagStatsLoaded = true;
+  }
+  return set.flagStats;
+}
+
+LBMFlagStats LBMEngine::computeFlagStats() {
+  if(!initialized_)
+    throw std::runtime_error("LBMEngine::computeFlagStats: not initialized");
+  // workgroup 部分和の総数 (タイルごとに担当セル数から決まる)
+  std::vector<uint32_t> tileGroups;
+  size_t totalGroups = 0;
+  for(const Tile& tile : tiles_) {
+    const size_t owned = static_cast<size_t>(tile.size[0]) * tile.size[1] *
+                         tile.size[2];
+    const uint32_t groups = static_cast<uint32_t>((owned + 255) / 256);
+    tileGroups.push_back(groups);
+    totalGroups += groups;
+  }
+  const size_t bytes = totalGroups * 6 * sizeof(uint32_t);
+  if(!hasFlagStats_) {
+    checkBufferBudget(auxChunkCount(bytes),
+                      collidersEnabled_ || hasColliderBuffers_);
+    flagStatsIdx_ = addAuxBuffer("lbmFlagStats", bytes, flagStatsBytes_,
+                                 flagStatsChunkNames_);
+    hasFlagStats_ = true;
+  }
+  runSync([&](VkCommandBuffer cmd) {
+    uint32_t groupBase = 0;
+    for(size_t ti = 0; ti < tiles_.size(); ++ti) {
+      const Tile& tile = tiles_[ti];
+      const uint32_t owned = static_cast<uint32_t>(tile.size[0]) *
+                             static_cast<uint32_t>(tile.size[1]) *
+                             static_cast<uint32_t>(tile.size[2]);
+      detail::LBMSimPC pc = buildPC(tile, owned, 0);
+      pc.macroIdx = flagStatsIdx_;
+      pc.srcIx    = groupBase;
+      dispatchGroups(cmd, flagStatsPipeline(), pc, tileGroups[ti]);
+      groupBase += tileGroups[ti];
+    }
+    computeBarrier(cmd);
+  });
+  std::vector<uint32_t> partials(totalGroups * 6);
+  readChunked(flagStatsChunkNames_, partials.data(), bytes);
+  LBMFlagStats out;
+  out.cells = cells();
+  uint64_t* fields[6] = {&out.fastFluid, &out.slowFluid, &out.solid,
+                         &out.ghost,     &out.inactive,  &out.wallOnlyFluid};
+  for(size_t g = 0; g < totalGroups; ++g)
+    for(int k = 0; k < 6; ++k) *fields[k] += partials[g * 6 + k];
+  return out;
 }
 
 void LBMEngine::readBufferToCPU(VkBuffer src, void* dst, size_t bytes) const {
@@ -3313,7 +3452,7 @@ LBMMemoryReport LBMEngine::memoryReport() const {
   r.auxiliaryBytes = macroBytes_ + initFieldBytes_ + brickListBytes_ +
                      forceScratchBytes_ + forcePartialsBytes_ + colliderBytes_ +
                      meshSDFBytes_ + renderImageTotalBytes_ + renderQFieldBytes_ +
-                     renderStagingBytes_ + slowListBytes_;
+                     renderStagingBytes_ + slowListBytes_ + flagStatsBytes_;
   if(hasColliderBuffers_)
     for(const Tile& tile : tiles_) r.auxiliaryBytes += tile.flagsBytes + tile.wallVelBytes;
   r.totalBytes   = r.distributionBytes + r.flagBytes + r.auxiliaryBytes;

@@ -243,6 +243,25 @@ public:
   void readPopulations(std::vector<float>& out);
   // 統計 (macro readback からホストで集計。物理演算ではない)
   LBMStats computeStats();
+  // flags のセル種別集計 (fast / wall-only / slow 流体・固体・ghost・
+  // 非活性の担当セル数)。GPU (lbm_flagstats.comp) で workgroup 部分和を
+  // 数えて読み戻す同期実行。Collider 有効時は直近ステップの flags
+  // 再構築結果を数える (step 前は静的 flags)。部分和バッファは初回に
+  // 確保され以後常駐する (ceil(cells/256)*24 bytes、memoryReport() の
+  // auxiliary に計上。bindless 予算を超える場合は理由付きエラー)。
+  // 呼ばない限り確保・dispatch とも無く、既定構成の結果・速度は変わらない。
+  LBMFlagStats computeFlagStats();
+  // step() 内 pass ごとの GPU タイムスタンプ計測 (既定 off)。
+  // gpuTimestampPeriodNs (描画計測と共用) を設定したうえで true にすると、
+  // step() の記録に pass 境界のタイムスタンプを入れる。結果は
+  // lastPassTimings() で読む。off のとき記録内容は従来と同一。
+  bool profilePasses = false;
+  // 直近の step() 記録分の pass 時間合計。コマンドバッファの submit
+  // 完了を待って読み取る (未完了なら完了までブロックする)。
+  // profilePasses が off / gpuTimestampPeriodNs 未設定 / 取得失敗時は
+  // steps=0 を返す。1 つのコマンドバッファへ step() を複数回記録した
+  // 場合は最後の記録分だけが残る。
+  LBMPassTimings lastPassTimings();
   // 直近ステップの固体力 (config.computeSolidForce 有効時のみ)。
   // step() のコマンドバッファを submit して完了を待った後に呼ぶこと。
   std::array<double, 3> solidForce();
@@ -364,6 +383,8 @@ private:
     ComputePipeline reduce;
     ComputePipeline collider;   // LBM_COLLIDERS variant のみ
     ComputePipeline colliderAABB; // 物体 AABB dispatch 版 (既定)
+    ComputePipeline flagStats;  // flags 種別集計 (遅延生成、計測専用)
+    bool flagStatsLoaded = false;
     // GPU レンダリング (遅延生成、既定 off)。添字は
     // [方式 (0=Volume, 1=QIso)][drawSolids (0/1)]
     ComputePipeline render[2][2];
@@ -436,6 +457,15 @@ private:
   void* renderStagingMapped_       = nullptr;
   size_t renderStagingBytes_       = 0;
   VkQueryPool renderTimestampPool_ = VK_NULL_HANDLE; // 遅延生成
+  // flags 種別集計の部分和バッファ (遅延確保)
+  bool hasFlagStats_ = false;
+  uint32_t flagStatsIdx_ = 0;
+  size_t flagStatsBytes_ = 0;
+  std::vector<std::string> flagStatsChunkNames_;
+  // pass タイムスタンプ計測 (profilePasses 有効時のみ使う遅延生成 pool)
+  VkQueryPool passTimestampPool_ = VK_NULL_HANDLE;
+  uint32_t passStampCount_       = 0; // 直近 step() 記録のスタンプ数
+  uint32_t passProfiledSteps_    = 0; // そのうち計測できたステップ数
   size_t forceScratchBytes_ = 0, forcePartialsBytes_ = 0;
   int totalBricks_ = 0;
   int activeBrickCount_ = 0; // 活性 brick 数 (リスト自体は常駐させない)
@@ -475,6 +505,12 @@ private:
   void checkBufferBudget(size_t extraChunks, bool withColliders) const;
   void checkColliderBufferFit() const; // wallVel 等が単一上限・添字上限に収まるか
   ComputePipeline& emitPipeline(EmitterShape shape);
+  ComputePipeline& flagStatsPipeline();
+  // 線形チャンク化する補助バッファの bindless 本数 (予算検査用)
+  size_t auxChunkCount(size_t bytes) const;
+  // pass 計測用タイムスタンプを 1 個記録する (計測無効時は no-op)。
+  // step() の中でのみ使う。容量を超えた分は記録しない。
+  void recordPassStamp(VkCommandBuffer cmd);
   void recordColliders(VkCommandBuffer cmd, uint32_t parity);
   void recordEmitters(VkCommandBuffer cmd, uint32_t parity);
   detail::LBMSimPC buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const;

@@ -2842,3 +2842,76 @@ TEST_CASE("LBM GPU rendering: volume and Q iso-surface without field readback") 
     engine.cleanup();
   }
 }
+
+TEST_CASE("LBM flag stats and pass profiling instrumentation") {
+  // 計測手段 (computeFlagStats / profilePasses) の検証。集計は担当セル
+  // 全体と一致し、Collider 有効化で固体セルが増えること。pass 時間は
+  // タイムスタンプ対応デバイスでのみ steps>0 になる (lavapipe は対応)。
+  Harness h;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
+  cfg.streaming = LBMStreaming::AA;
+  cfg.storage   = LBMStorage::FP16;
+  cfg.periodic  = {false, false, false}; // 壁あり (slow / wall-only が出る)
+  LBMEngine engine;
+  engine.config = cfg;
+  std::vector<uint8_t> mask(static_cast<size_t>(32) * 24 * 24, 0);
+  for(int z = 0; z < 24; ++z)
+    for(int y = 0; y < 24; ++y)
+      for(int x = 0; x < 32; ++x) {
+        const double dx = x + 0.5 - 10.0, dy = y + 0.5 - 12.0,
+                     dz = z + 0.5 - 12.0;
+        if(dx * dx + dy * dy + dz * dz < 16.0) mask[x + 32 * (y + 24 * z)] = 1;
+      }
+  engine.setSolidMask(mask);
+  engine.initializeUniform(1.0, {0.02, 0.0, 0.0});
+  h.initEngine(engine);
+  const LBMFlagStats st0 = engine.computeFlagStats();
+  CHECK(st0.cells == engine.cells());
+  CHECK(st0.fluid() + st0.solid + st0.ghost + st0.inactive == st0.cells);
+  CHECK(st0.solid > 0);
+  CHECK(st0.fastFluid > 0);
+  CHECK(st0.slow() > 0); // 壁際・固体際
+  CHECK(st0.ghost == 0); // ghost は halo 側のみ
+
+  // Collider 球を追加すると固体セルが増え、合計は変わらない
+  ColliderSet cols;
+  cols.addSphere({22.0f, 12.0f, 12.0f}, 4.0f, 0.3f, 0.0f, {0.01f, 0.0f, 0.0f});
+  engine.setColliders(cols);
+  h.run(engine, 4);
+  const LBMFlagStats st1 = engine.computeFlagStats();
+  CHECK(st1.fluid() + st1.solid + st1.ghost + st1.inactive == st1.cells);
+  CHECK(st1.solid > st0.solid);
+  CHECK(engine.computeStats().finite);
+
+  // pass プロファイル: 周期を取得して設定する。timestampValidBits が
+  // 0 のデバイスでは計測なし (steps=0) が正しい動作。
+  h.initCtx();
+  VkPhysicalDeviceProperties props{};
+  vkGetPhysicalDeviceProperties(h.ctx.physicalDevice, &props);
+  uint32_t familyCount = 0;
+  vkGetPhysicalDeviceQueueFamilyProperties(h.ctx.physicalDevice, &familyCount,
+                                           nullptr);
+  std::vector<VkQueueFamilyProperties> families(familyCount);
+  vkGetPhysicalDeviceQueueFamilyProperties(h.ctx.physicalDevice, &familyCount,
+                                           families.data());
+  const uint32_t validBits =
+      families[h.ctx.computeFamily].timestampValidBits;
+  engine.gpuTimestampPeriodNs = props.limits.timestampPeriod;
+  engine.profilePasses        = true;
+  h.run(engine, 10);
+  const LBMPassTimings tm = engine.lastPassTimings();
+  if(validBits > 0 && props.limits.timestampPeriod > 0.0f) {
+    CHECK(tm.steps == 10);
+    CHECK(tm.stepMs > 0.0);
+    CHECK(tm.colliderMs >= 0.0);
+    CHECK(tm.totalMs() >= tm.stepMs);
+  } else {
+    CHECK(tm.steps == 0);
+  }
+  // 計測 off に戻すと記録されず steps=0。結果は計測有無で変わらない
+  engine.profilePasses = false;
+  h.run(engine, 2);
+  CHECK(engine.lastPassTimings().steps == 0);
+  CHECK(engine.computeStats().finite);
+  engine.cleanup();
+}

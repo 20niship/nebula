@@ -270,6 +270,28 @@ Collider の形状は周期境界で折り返されない (境界をまたぐ物
 に別掲する。Emitter / Collider を使わない場合は pass 自体が無く、
 step カーネルも define 無しでコンパイルされるため結果・速度は変わらない。
 
+### pass 内訳・セル種別の計測 (計測専用、既定 off)
+
+動く物体がある場合の速度内訳 (Collider pass と step 本体のどちらが
+支配的か、slow セル比率はいくつか) を測る手段:
+
+- `computeFlagStats()`: flags の担当セル種別 (fast 流体 / 壁面のみ流体 /
+  slow 流体 / 固体 / ghost / 非活性) を GPU
+  (`shaders/lbm/lbm_flagstats.comp`、workgroup 部分和 + ホスト合計) で
+  数える同期実行。Collider 有効時は直近ステップの再構築結果を数える。
+  部分和バッファ (ceil(cells/256)*24 bytes) は初回確保・常駐で
+  `memoryReport()` の auxiliary に計上する。
+- `profilePasses = true` + `gpuTimestampPeriodNs` 設定:
+  `step()` 記録に pass 境界 (Collider / Emitter / step 本体+周期 halo /
+  halo exchange / Zou-He+固体力) の GPU タイムスタンプを入れ、
+  `lastPassTimings()` で合計 [ms] と計測ステップ数を読む
+  (submit 完了までブロックする。1 コマンドバッファへ複数回記録した
+  場合は最後の記録分のみ。最大 682 ステップ分)。
+  キューファミリの `timestampValidBits` が 0 のデバイスでは設定しないこと。
+
+どちらも使わない限り確保・dispatch・記録とも無く、既定構成の結果・
+速度は変わらない。
+
 
 ## メモリ量 (bytes/cell)
 

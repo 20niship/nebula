@@ -176,6 +176,42 @@ struct LBMStats {
   bool finite = true;
 };
 
+// flags のセル種別集計 (担当セル全体、halo を含まない)。
+// LBMEngine::computeFlagStats() が GPU で数える。流体は
+// fastFluid (内部セル印 0x80) + wallOnlyFluid (壁面のみ印 0x40) +
+// slowFluid (それ以外の流体) の排他分類で、合計は公称セル数に一致する。
+// slow 比率 = (wallOnlyFluid + slowFluid) / cells。
+struct LBMFlagStats {
+  uint64_t cells         = 0;
+  uint64_t fastFluid     = 0;
+  uint64_t wallOnlyFluid = 0;
+  uint64_t slowFluid     = 0;
+  uint64_t solid         = 0;
+  uint64_t ghost         = 0; // 担当セルには通常現れない (halo 側の種別)
+  uint64_t inactive      = 0;
+  uint64_t fluid() const { return fastFluid + wallOnlyFluid + slowFluid; }
+  uint64_t slow() const { return wallOnlyFluid + slowFluid; }
+};
+
+// step() 内 pass ごとの GPU 時間 (LBMEngine::profilePasses 有効時のみ)。
+// 値は直近の step() 記録で計測できたステップ分の合計 [ms] で、
+// steps がそのステップ数 (1 ステップあたりは割り算で求める)。
+// collider は flags 再構築、emitter は注入、step は周期 halo コピーを
+// 含む本体、halo は domain decomposition の halo exchange、
+// boundary は Zou-He 補正 + 固体力 reduction。計測無効・取得失敗時は
+// steps=0 で全て 0。
+struct LBMPassTimings {
+  uint64_t steps    = 0;
+  double colliderMs = 0.0;
+  double emitterMs  = 0.0;
+  double stepMs     = 0.0;
+  double haloMs     = 0.0;
+  double boundaryMs = 0.0;
+  double totalMs() const {
+    return colliderMs + emitterMs + stepMs + haloMs + boundaryMs;
+  }
+};
+
 struct LBMMemoryReport {
   size_t cells = 0;              // 公称セル数 (halo を含まない)
   size_t internalCells = 0;      // halo 込み確保セル数 (全タイル合計)

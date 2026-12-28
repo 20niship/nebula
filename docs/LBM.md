@@ -700,6 +700,73 @@ divergence による効率低下で、定常は数 ms 級と推定する。
 実 GPU の定常値・初回内訳は未検証 (example の --repeat 表示で
 再測できる)。
 
+## 動く物体の高速化 (回転 Collider)
+
+実測 (RTX 3060、D3Q19 FP16 BGK、ユーザー提供) では、動く物体が
+ある場合に速度が大きく落ちていた:
+
+| 条件 | AA | AB | Collider なし (AA) | 他実装 |
+|---|---:|---:|---:|---:|
+| Taylor-Couette 96x96x192 (回転内筒 + 外側静止壁) | 763 | 979 | 1623 | 5259 |
+| 回転ファン 218x218x73 (hub + 羽根 8 枚) | 822 | 1044 | 1913 | 3342 |
+| 回転ファン 436x436x146 | 1189 | 1470 | 2633 | 3579 |
+
+単位 MLUPS。分布関数 traffic は AA/AB とも読み書き 76 B/cell
+(D3Q19 FP16) なので、帯域換算の実効帯域は AA で 58 / 62 / 90 GB/s
+(ピーク 360 GB/s の 16 / 17 / 25%)、Collider なしでも
+123 / 145 / 200 GB/s (34 / 40 / 56%) で、空箱周期 AA FP16 の
+3602 MLUPS (274 GB/s、76%) には届かない。内訳計測
+(`profilePasses` / `computeFlagStats()`、lavapipe 縮小格子の相対値)
+では Collider flags 再構築 pass が全体の半分以上を占め、step 本体も
+slow セル比率の上昇と slow_list 無効化で劣化していた。
+
+対策 (いずれも既定設定の結果は変えない。円柱軸の許容差分のみ例外):
+
+1. flags 再構築の軽量化: 法線なし SDF、包囲球棄却、静的印の引き継ぎ、
+   壁速度の固体セルのみ書き (上記 Collider 節)。
+   旧評価の traffic は AABB 内で約 27 B/cell (baseFlags / prevFlags /
+   prevWallVel 読み + wallVel / flags 書き) + 近傍 flag 読み 19 回 +
+   プリミティブ全読みで、帯域より命令数・分岐が支配的だったとみる
+   (推定)。A/B は `LBM_BENCH_COLLIDER_LEGACY`。
+2. 形状不変集合の再構築省略: Taylor-Couette の内筒やファンの hub の
+   ような軸まわり回転円柱だけの集合では pass 自体が消える。
+   A/B は `LBM_BENCH_NO_COLLIDER_SKIP`、`colliderPassStats()` で確認。
+3. Collider 併用 slow_list (AA + FP16 既定): リストを毎ステップ
+   GPU 構築 (flags 読み 2 回 + slow 分のリスト書き。traffic 換算で
+   約 2 + 4 x slow比率 B/cell、step 本体 76 B/cell の数 %) して
+   indirect dispatch する。A/B は `LBM_BENCH_NO_SLOW_LIST`。
+
+実 GPU 再測 (ビルド済み前提、1 コマンドずつ):
+
+```sh
+./build/lbm_moving_bench --case tc --streaming aa
+./build/lbm_moving_bench --case fan --streaming aa
+./build/lbm_moving_bench --case fan-xl --streaming aa
+./build/lbm_moving_bench --case fan --streaming ab
+# A/B 切り分け
+./build/lbm_moving_bench --case tc --streaming aa --bench-defines LBM_BENCH_NO_COLLIDER_SKIP
+./build/lbm_moving_bench --case fan --streaming aa --bench-defines LBM_BENCH_COLLIDER_LEGACY
+./build/lbm_moving_bench --case fan --streaming aa --bench-defines LBM_BENCH_NO_SLOW_LIST
+```
+
+判定基準 (実測で採否を決める。推定は前提付きで、実測が優先):
+
+- tc AA: collider pass が total の 2% 未満 (省略が効いている) かつ
+  1400 MLUPS 以上 (従来 763、Collider なし 1623 への接近)。
+- fan AA: 1100 MLUPS 以上 (従来 822)。fan-xl AA: 1600 以上 (1189)。
+- fan AB: 1150 MLUPS 以上 (1044。slow_list は AB 既定 off のまま)。
+- 個別採否: `LBM_BENCH_COLLIDER_LEGACY` との比較で collider pass が
+  遅くなっていれば軽量化を、`LBM_BENCH_NO_SLOW_LIST` との比較で
+  fan AA が 2% 以上遅くなっていれば Collider 併用 slow_list の
+  既定有効化を、それぞれ差し戻す (patch は項目別に分離してある)。
+
+未実装: 静止物体と動く物体の分離 dispatch (羽根回転時は静止分も
+AABB 内で評価する。包囲球棄却で遠い物体は安い)、N ステップごとの
+再ボクセル化 (結果が変わるため既定にはしない)、AB での slow_list
+(静的ケースの実測 -7〜8% のため既定 off のまま)、固体セルが多い
+場合の dispatch 省略 (Taylor-Couette の内筒内部など、step の
+スレッドは全領域 dispatch される)。
+
 ## 検証・ベンチ
 
 - `vulkan_tests --test-case="LBM*"` (lavapipe 可): 全格子の平衡モーメント・

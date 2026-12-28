@@ -5,12 +5,18 @@
 // 巨視量 (密度・速度) を分布関数から再計算して macro バッファへ書く。
 // 毎ステップは回さず、出力・検証時のみ実行する (rho/u を常駐させないため)。
 // pc.parity は現在の相。書き込み先は全体線形添字。
+// LBM_MACRO_SLAB: セル添字 [pc.auxIdx, pc.auxIdx + pc.totalCells) だけを
+// 作業バッファの先頭から書く (単一タイル・非 sparse 専用)。
 layout(local_size_x = LBM_WORKGROUP) in;
 
 void main() {
     uint gid = lbmGid();
     if (gid >= pc.totalCells) return;
+#ifdef LBM_MACRO_SLAB
+    ivec3 cell = lbmCellCoord(pc.auxIdx + gid);
+#else
     ivec3 cell = lbmCellCoord(gid);
+#endif
     if (!lbmCellInDomain(cell)) return;
     vec4 outVal = vec4(0.0);
     if (lbmFlag(lbmInternalIndex(cell)) == LBM_FLUID) {
@@ -25,7 +31,11 @@ void main() {
         vec3 u = (m + 0.5 * force) / rho;
         outVal = vec4(u, rho);
     }
+#ifdef LBM_MACRO_SLAB
+    uint base = gid * 4u;
+#else
     uint base = lbmGlobalIndex(lbmGlobalCoord(cell)) * 4u;
+#endif
     lbmBufWriteF32(pc.macroIdx, base + 0u, outVal.x);
     lbmBufWriteF32(pc.macroIdx, base + 1u, outVal.y);
     lbmBufWriteF32(pc.macroIdx, base + 2u, outVal.z);

@@ -3231,3 +3231,32 @@ TEST_CASE("LBM collider two-pass marks match single-pass neighbor evaluation") {
         CHECK(got.flags.solid == ref.flags.solid);
       }
 }
+
+TEST_CASE("LBM stats and readback do not keep a full macroscopic buffer") {
+  // 区間ごとの作業バッファで計算した巨視量が、区間の大きさによらず一致し、
+  // 呼び出し後に確保量が増えないこと。
+  Harness h;
+  auto run = [&](size_t chunkBytes) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 20, 16);
+    LBMEngine engine;
+    engine.config                 = cfg;
+    engine.hostTransferChunkBytes = chunkBytes;
+    engine.initializeField([](int x, int y, int z, double& rho, std::array<double, 3>& u) {
+      rho = 1.0 + 0.001 * ((x + y + z) % 5);
+      u   = {0.01 * std::sin(0.3 * y), 0.01 * std::sin(0.4 * z), 0.01 * std::sin(0.5 * x)};
+    });
+    h.initEngine(engine);
+    h.run(engine, 7);
+    const size_t before = engine.memoryReport().auxiliaryBytes;
+    std::pair<std::vector<float>, std::vector<float>> res;
+    engine.computeMacroscopicAndReadback(res.first, res.second);
+    CHECK(engine.computeStats().finite);
+    CHECK(engine.memoryReport().auxiliaryBytes == before);
+    engine.cleanup();
+    return res;
+  };
+  const auto whole  = run(size_t{16} << 20);
+  const auto blocks = run(4096);
+  CHECK(whole.first == blocks.first);
+  CHECK(whole.second == blocks.second);
+}

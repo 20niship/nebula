@@ -397,6 +397,8 @@ private:
     ComputePipeline stepSlow; // 同上 (slow_list 時はリスト dispatch)
     ComputePipeline zouHe;
     ComputePipeline macro;
+    ComputePipeline macroSlab; // 区間ごとの巨視量計算 (遅延生成)
+    bool macroSlabLoaded = false;
     ComputePipeline init;
     ComputePipeline halo;    // post-exchange (AB 毎ステップ / AA 奇相後)
     ComputePipeline haloPre; // AA 偶相後の pre-exchange (LBM_HALO_AA_PRE)
@@ -588,6 +590,8 @@ private:
   void recordUploadChunked(VkCommandBuffer cmd, const std::vector<std::string>& chunkNames,
                            const void* data, size_t bytes);
   void ensureMacroBuffer();
+  void releaseMacroBuffer();
+  void forEachMacroBlock(const std::function<void(size_t, const float*, size_t)>& fn);
   // 遅延生成。created が非 null なら、この呼び出しで生成したかを入れる
   ComputePipeline& renderPipeline(LBMRenderMode mode, bool drawSolids,
                                   bool* created = nullptr);

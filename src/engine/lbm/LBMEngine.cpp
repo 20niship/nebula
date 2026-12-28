@@ -1135,6 +1135,7 @@ void LBMEngine::cleanup() {
     kv.second.colliderMarksAABB.cleanup();
     kv.second.zouHe.cleanup();
     kv.second.macro.cleanup();
+    kv.second.macroSlab.cleanup();
     kv.second.init.cleanup();
     kv.second.halo.cleanup();
     kv.second.haloPre.cleanup();
@@ -2931,6 +2932,67 @@ void LBMEngine::runMacroKernel() {
   });
 }
 
+// runMacroKernel() で全セル分を確保した macro バッファを手放す (分割時は
+// チャンク列。slot を再利用できるよう後ろから解放する)。
+void LBMEngine::releaseMacroBuffer() {
+  if(!hasMacro_) return;
+  for(auto it = macroChunkNames_.rbegin(); it != macroChunkNames_.rend(); ++it)
+    attrBuf_.removeAttribute(*it);
+  macroChunkNames_.clear();
+  macroBytes_ = 0;
+  hasMacro_   = false;
+}
+
+// 巨視量 (vec4/cell) をセル順に fn へ渡す。macro バッファが常駐していない
+// (描画を使っていない) ときは、全セル分 (16 B/cell) を確保せず固定長の
+// 作業バッファで区間ごとに計算する。タイル分割・sparse・分割バッファでは
+// 全セル分を確保して、使い終わったら解放する。
+void LBMEngine::forEachMacroBlock(
+    const std::function<void(size_t, const float*, size_t)>& fn) {
+  if(!initialized_) throw std::runtime_error("LBMEngine: not initialized");
+  const bool slab =
+      !hasMacro_ && tiles_.size() == 1 && config.brickSize == 0 && !split_;
+  if(!slab) {
+    const bool resident = hasMacro_;
+    runMacroKernel();
+    streamMacroChunks(fn);
+    if(!resident) releaseMacroBuffer();
+    return;
+  }
+  PipelineSet& set = pipelines();
+  if(!set.macroSlabLoaded) {
+    ShaderDefines defines = auxDefines();
+    defines.push_back({"LBM_MACRO_SLAB", "1"});
+    set.macroSlab.init(device_, attrBuf_.descriptorSetLayout,
+                       shaderDir_ + "/lbm/lbm_macroscopic.comp.spv", defines);
+    set.macroSlabLoaded = true;
+  }
+  const size_t blockCells =
+      std::min(cells(), std::max<size_t>(1, transferChunkBytes() / 16));
+  size_t actual = 0;
+  std::vector<std::string> names;
+  const uint32_t idxBuf =
+      addAuxBuffer("lbmMacroSlab", blockCells * 16, actual, names);
+  const uint32_t phase = (config.streaming == LBMStreaming::AA)
+                             ? static_cast<uint32_t>(step_ % 2)
+                             : 0u;
+  std::vector<float> buf(blockCells * 4);
+  for(size_t first = 0; first < cells();) {
+    const size_t n = std::min(blockCells, cells() - first);
+    runSync([&](VkCommandBuffer cmd) {
+      detail::LBMSimPC pc =
+          buildPC(tiles_[0], static_cast<uint32_t>(n), phase);
+      pc.macroIdx = idxBuf;
+      pc.auxIdx   = static_cast<uint32_t>(first);
+      dispatch(cmd, set.macroSlab, pc, static_cast<uint32_t>(n));
+    });
+    downloadLogicalRange(names, 0, buf.data(), n * 16);
+    fn(first, buf.data(), n);
+    first += n;
+  }
+  attrBuf_.removeAttribute(names[0]);
+}
+
 void LBMEngine::streamMacroChunks(
     const std::function<void(size_t, const float*, size_t)>& fn) {
   // macro バッファ (vec4/cell) を固定 chunk ごとに読み戻して渡す。
@@ -2947,10 +3009,9 @@ void LBMEngine::streamMacroChunks(
 
 void LBMEngine::computeMacroscopicAndReadback(std::vector<float>& rho,
                                               std::vector<float>& velocityXYZ) {
-  runMacroKernel();
   rho.assign(cells(), 0.0f);
   velocityXYZ.assign(cells() * 3, 0.0f);
-  streamMacroChunks([&](size_t idx, const float* macro, size_t n) {
+  forEachMacroBlock([&](size_t idx, const float* macro, size_t n) {
     for(size_t k = 0; k < n; ++k) {
       velocityXYZ[(idx + k) * 3 + 0] = macro[k * 4 + 0];
       velocityXYZ[(idx + k) * 3 + 1] = macro[k * 4 + 1];
@@ -3463,11 +3524,10 @@ void LBMEngine::readPopulations(std::vector<float>& out) {
 }
 
 LBMStats LBMEngine::computeStats() {
-  runMacroKernel();
   LBMStats s;
   s.step = step_;
   size_t fluidCells = 0;
-  streamMacroChunks([&](size_t idx, const float* macro, size_t n) {
+  forEachMacroBlock([&](size_t idx, const float* macro, size_t n) {
     for(size_t k = 0; k < n; ++k) {
       const size_t i = idx + k;
       if(solidAt(i) || inactiveAt(i)) continue;
@@ -3527,6 +3587,7 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
       origin.z + 0.5 * fieldSpacing};
   const double velScale = static_cast<double>(cellSize) / dt;
   const size_t chunkBytes = transferChunkBytes();
+  const bool macroResident = hasMacro_;
   runMacroKernel();
 
   std::ofstream out(path, std::ios::binary);
@@ -3721,6 +3782,7 @@ void LBMEngine::writeVTI(const std::string& path, double spacing) {
   }
   out << "\n</AppendedData>\n</VTKFile>\n";
   if(!out) throw std::runtime_error("writeVTI: write failed for " + path);
+  if(!macroResident) releaseMacroBuffer();
 }
 
 VkBuffer LBMEngine::getDistBuffer() const {

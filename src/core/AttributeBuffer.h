@@ -25,6 +25,10 @@ public:
 
   uint32_t addAttribute(const std::string& name, VkDeviceSize elementSize, uint32_t count);
 
+  // 一時バッファの解放。bindless スロットは末尾のものだけ再利用する。
+  // GPU がそのバッファを使い終わってから呼ぶこと。
+  void removeAttribute(const std::string& name);
+
   // データをGPUへ転送（ステージング経由）
   void upload(const std::string& name, const void* data, VkDeviceSize byteSize, VkCommandPool cmdPool, VkQueue queue);
 

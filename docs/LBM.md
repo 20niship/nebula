@@ -1041,8 +1041,8 @@ RTX 3060、D3Q19 FP16 256^3、全面壁 (memoryReport の確保量):
 
 ## 未実装・未検証
 
-- 実 GPU / Windows / macOS (MoltenVK) での実行・MLUPS は未検証
-  (開発環境は lavapipe のみ)。FP16 packed フォールバックの実 GPU 性能も未検証。
+- 実 GPU は RTX 3060 (Linux) でのみ確認している。Windows / macOS (MoltenVK)
+  と、FP16 packed フォールバックの実 GPU 性能は未検証。
 - multi-GPU domain decomposition は未実装 (単一 GPU タイル分割のみ)。
 - 熱・多相・自由表面、AMR/grid refinement、曲面補間 bounce-back
   (Bouzidi 等)、immersed boundary、checkpoint 保存/再開は未実装。

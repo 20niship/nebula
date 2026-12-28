@@ -2987,3 +2987,103 @@ TEST_CASE("LBM collider kernel lightening matches legacy evaluation") {
       CHECK(got.flags.slowFluid <= ref.flags.slowFluid);
     }
 }
+
+TEST_CASE("LBM collider pass skip for invariant shapes") {
+  // 形状・壁速度場が変わらない集合 (軸まわり回転の円柱の姿勢更新、
+  // 同一集合の再指定) では flags 再構築を省略し、結果は省略しない
+  // 場合 (LBM_BENCH_NO_COLLIDER_SKIP) と一致すること。角速度の変更・
+  // 箱の回転・clearColliders では再構築に戻ること。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  auto runTc = [&](bool noSkip) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 36, 36, 24);
+    cfg.streaming = LBMStreaming::AA;
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, true};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(noSkip) engine.benchDefines = {"LBM_BENCH_NO_COLLIDER_SKIP"};
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    const float omega = 0.01f;
+    for(int i = 0; i < 30; ++i) {
+      ColliderSet cols;
+      // 内筒: 姿勢は軸まわりに回るが形状・壁速度場は不変
+      cols.addCylinder({18.0f, 18.0f, 12.0f}, 8.0f, 12.0f, 0.3f, 0.0f,
+                       {0, 0, 0},
+                       glm::angleAxis(omega * i, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      cols.addSphere({30.0f, 30.0f, 12.0f}, 3.0f);
+      engine.setColliders(cols);
+      h.run(engine, 1);
+    }
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    const auto stats = engine.colliderPassStats();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return std::tuple{rho, vel, stats};
+  };
+  const auto [rhoRef, velRef, statsRef] = runTc(true);
+  const auto [rhoGot, velGot, statsGot] = runTc(false);
+  CHECK(statsRef.first == 30);  // 省略なし: 毎ステップ再構築
+  CHECK(statsRef.second == 0);
+  CHECK(statsGot.first == 1);   // 省略あり: 初回だけ再構築
+  CHECK(statsGot.second == 29);
+  CHECK(maxFieldDiff(rhoGot, rhoRef) < 1e-4);
+  CHECK(maxFieldDiff(velGot, velRef) < 1e-4);
+
+  // 変更検出: 角速度変更・箱回転・clear・固体マスク変更で再構築に戻る
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 16);
+    cfg.streaming = LBMStreaming::AA;
+    cfg.storage   = LBMStorage::FP16;
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    auto cylinder = [](float angle, float omega) {
+      ColliderSet cols;
+      cols.addCylinder({12.0f, 12.0f, 8.0f}, 5.0f, 8.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(angle, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      return cols;
+    };
+    engine.setColliders(cylinder(0.0f, 0.01f));
+    h.run(engine, 3); // 記録 1 + 省略 2 (姿勢は同じ集合のまま)
+    CHECK(engine.colliderPassStats() == std::pair<uint64_t, uint64_t>{1, 2});
+    engine.setColliders(cylinder(0.5f, 0.01f)); // 軸まわり回転: 省略
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 1);
+    engine.setColliders(cylinder(0.5f, 0.02f)); // 角速度変更: 再構築
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 2);
+    ColliderSet box;
+    box.addBox({12.0f, 12.0f, 8.0f}, {6.0f, 1.0f, 4.0f}, 0.3f, 0.0f,
+               {0, 0, 0}, glm::angleAxis(0.3f, glm::vec3(0, 0, 1)),
+               {0, 0, 0.01f});
+    engine.setColliders(box); // 箱へ変更: 再構築
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 3);
+    engine.setColliders(box); // 同一箱の再指定: 省略
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 3);
+    engine.clearColliders(); // 静的 flags へ復元: 再構築 1 回
+    h.run(engine, 2);
+    CHECK(engine.colliderPassStats().first == 4);
+    // 固体マスク変更は flags を作り直すので次回再構築する
+    std::vector<uint8_t> mask(engine.cells(), 0);
+    mask[0] = 1;
+    engine.setSolidMask(mask);
+    engine.setColliders(cylinder(0.0f, 0.01f));
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 5);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  }
+}

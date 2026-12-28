@@ -101,6 +101,54 @@ bool colliderWorldAABB(const ColliderPrimitive& c, glm::vec3& mn, glm::vec3& mx)
   }
 }
 
+// Collider プリミティブ同士が flags 再構築の結果 (固体判定 + 壁速度場)
+// を変えない同値かどうか。lbm_collider.comp が読むフィールドだけを
+// 比べる (restitution / friction / pad3 は LBM では未使用):
+//   - 平面・球・カプセルは姿勢・角速度フィールドを読まない
+//   - 箱・メッシュ SDF は姿勢クォータニオンの符号反転が同値
+//   - 円柱は軸方向 (符号反転含む) が一致すれば軸まわり回転は形状不変。
+//     軸の一致だけ float の再計算誤差を許して 1e-6 許容差で判定する
+//     (SDF の変化は半径 x 1e-6 程度で、セル判定が変わるのは中心が
+//     表面からその距離内にある場合だけ)
+bool colliderEquivalent(const ColliderPrimitive& a, const ColliderPrimitive& b) {
+  if(a.type != b.type) return false;
+  auto eq3 = [](float x0, float y0, float z0, float x1, float y1, float z1) {
+    return x0 == x1 && y0 == y1 && z0 == z1;
+  };
+  if(!eq3(a.px, a.py, a.pz, b.px, b.py, b.pz)) return false;
+  if(!eq3(a.vx, a.vy, a.vz, b.vx, b.vy, b.vz)) return false;
+  auto quatEq = [&]() {
+    return (a.qx == b.qx && a.qy == b.qy && a.qz == b.qz && a.qw == b.qw) ||
+           (a.qx == -b.qx && a.qy == -b.qy && a.qz == -b.qz && a.qw == -b.qw);
+  };
+  auto omegaEq = [&]() { return eq3(a.wx, a.wy, a.wz, b.wx, b.wy, b.wz); };
+  switch(static_cast<ColliderType>(a.type)) {
+    case ColliderType::PLANE:
+      return eq3(a.nx, a.ny, a.nz, b.nx, b.ny, b.nz);
+    case ColliderType::SPHERE:
+      return a.radius == b.radius;
+    case ColliderType::CAPSULE:
+      return a.radius == b.radius && eq3(a.nx, a.ny, a.nz, b.nx, b.ny, b.nz);
+    case ColliderType::BOX:
+      return eq3(a.nx, a.ny, a.nz, b.nx, b.ny, b.nz) && quatEq() && omegaEq();
+    case ColliderType::CYLINDER: {
+      if(a.radius != b.radius || a.nz != b.nz || !omegaEq()) return false;
+      const glm::vec3 axisA =
+          glm::quat(a.qw, a.qx, a.qy, a.qz) * glm::vec3(0.0f, 0.0f, 1.0f);
+      glm::vec3 axisB =
+          glm::quat(b.qw, b.qx, b.qy, b.qz) * glm::vec3(0.0f, 0.0f, 1.0f);
+      if(glm::dot(axisA, axisB) < 0.0f) axisB = -axisB;
+      const glm::vec3 diff = glm::abs(axisA - axisB);
+      return diff.x <= 1e-6f && diff.y <= 1e-6f && diff.z <= 1e-6f;
+    }
+    case ColliderType::MESH_SDF:
+      return eq3(a.nx, a.ny, a.nz, b.nx, b.ny, b.nz) && a.radius == b.radius &&
+             a.pad0 == b.pad0 && a.pad1 == b.pad1 && a.pad2 == b.pad2 &&
+             quatEq() && omegaEq();
+  }
+  return false;
+}
+
 const char* latticeDefine(LBMLattice lattice) {
   switch(lattice) {
     case LBMLattice::D2Q5: return "LBM_LATTICE_D2Q5";
@@ -1113,6 +1161,9 @@ void LBMEngine::cleanup() {
   totalBricks_ = 0;
   activeBrickCount_ = 0;
   prevRecordedColliders_.clear();
+  colliderFlagsValid_   = false;
+  colliderPassRecorded_ = 0;
+  colliderPassSkipped_  = 0;
   hasColliderBuffers_ = false;
   colliderIdx_        = 0;
   colliderBytes_      = 0;
@@ -1453,6 +1504,7 @@ void LBMEngine::runSync(const std::function<void(VkCommandBuffer)>& record) {
 }
 
 void LBMEngine::uploadFlagsAndInitial() {
+  colliderFlagsValid_ = false; // flags は静的分へ戻る
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const auto hv                = haloVec(info);
   const int dims[3]            = {config.nx, config.ny, config.nz};
@@ -2166,6 +2218,7 @@ void LBMEngine::checkColliderBufferFit() const {
 
 void LBMEngine::ensureColliderBuffers() {
   if(hasColliderBuffers_) return;
+  colliderFlagsValid_ = false;
   checkColliderBufferFit();
   checkBufferBudget(0, true);
   const bool copyFromCurrentFlags = initialized_;
@@ -2289,6 +2342,24 @@ uint32_t LBMEngine::uploadColliderMeshSDF(const LocalMeshSDF& grid) {
 
 void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
   validateUnits();
+  // 形状・壁速度場が前回記録時と変わらず、flags がその再構築結果の
+  // ままなら pass を省略する。固体→流体の埋め直しは集合が変わる
+  // ステップでのみ起こるため、省略しても人口は変わらない。
+  // prevRecordedColliders_ は省略中も「flags に対応する集合」のまま
+  // 保持し、次に変わったステップの AABB 和集合に使う。
+  if(colliderFlagsValid_ && !hasBenchDefine("LBM_BENCH_NO_COLLIDER_SKIP") &&
+     pendingColliders_.size() == prevRecordedColliders_.size() &&
+     cellSize == colliderCellSize_ && dt == colliderDt_ &&
+     origin == colliderOrigin_ && config.solidVelocity == colliderSolidVel_) {
+    bool equivalent = true;
+    for(size_t i = 0; i < pendingColliders_.size(); ++i)
+      if(!colliderEquivalent(pendingColliders_[i], prevRecordedColliders_[i]))
+        equivalent = false;
+    if(equivalent) {
+      ++colliderPassSkipped_;
+      return;
+    }
+  }
   const uint32_t cellsPerWord = fp16Native_ ? 2u : 4u;
 
   // flags 再構築 pass は物体 AABB (今ステップ分と前ステップ分の和集合 +
@@ -2386,6 +2457,12 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
   }
   computeBarrier(cmd);
   prevRecordedColliders_ = pendingColliders_;
+  colliderFlagsValid_    = true;
+  colliderCellSize_      = cellSize;
+  colliderDt_            = dt;
+  colliderOrigin_        = origin;
+  colliderSolidVel_      = config.solidVelocity;
+  ++colliderPassRecorded_;
 }
 
 void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {

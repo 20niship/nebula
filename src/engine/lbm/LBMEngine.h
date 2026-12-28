@@ -118,6 +118,9 @@ public:
   //     指定もエラー)
   //   LBM_BENCH_FORCE_PACKED_FP16: FP16 native 対応デバイスでも
   //     packed (方向ペア詰め + atomic) 経路を強制する切り分け用
+  //   LBM_BENCH_NO_COLLIDER_SKIP: 形状・壁速度が変わらない Collider
+  //     集合での flags 再構築省略 (下記 setColliders 参照) を止める
+  //     (A/B 計測用。結果は円柱軸の許容差分を除き一致する)
   //   LBM_BENCH_COLLIDER_LEGACY: Collider flags 再構築を従来評価
   //     (法線込み SDF・全近傍判定・壁速度の全セル書き) に戻す
   //     (既定の軽量化との A/B 計測用。結果は壁面のみ印の有無を除き
@@ -217,8 +220,18 @@ public:
   // AA/AB・FP32/FP16・sparse・domain decomposition の全組み合わせで動く。
   // 反発・摩擦係数は bounce-back (no-slip) では使わない。最大 64 個。
   // 空の ColliderSet を渡すと静的 flags へ戻す (clearColliders() と同じ)。
+  // 形状と壁速度場が前ステップと変わらない集合 (同一プリミティブの
+  // 再指定、球の姿勢変更、軸まわりに回る円柱の姿勢更新など) では
+  // flags 再構築 pass を省略する (結果は再構築した場合と一致する。
+  // 円柱軸の一致判定だけ 1e-6 の許容差を持つ)。省略の可否は
+  // colliderPassStats() で確認できる。
   void setColliders(const ColliderSet& cols);
   void clearColliders();
+  // Collider flags 再構築 pass の (実行回数, 省略回数)。init() 以降の
+  // 累計で、cleanup() で戻る。benchSkipColliderPass 中は数えない。
+  std::pair<uint64_t, uint64_t> colliderPassStats() const {
+    return {colliderPassRecorded_, colliderPassSkipped_};
+  }
   // メッシュ SDF を bindless バッファへアップロードし、その index を返す
   // (ParticleGridEngine::uploadColliderMeshSDF と同じ。init() 後に呼ぶ)。
   // 返り値を ColliderSet::addMeshSDF の sdfBufIdx に渡す。
@@ -483,6 +496,17 @@ private:
   std::vector<ColliderPrimitive> prevRecordedColliders_;
   bool collidersEnabled_ = false; // 一度でも setColliders() された (空でも flags 復元のため pass を回す)
   bool collidersDirty_   = false; // pendingColliders_ のアップロード待ち
+  // flags 再構築省略の状態: 現在の flags が prevRecordedColliders_ の
+  // 再構築結果と一致し、単位・静的固体速度も記録時点から変わって
+  // いないときに省略できる。flags を作り直す経路 (uploadFlagsAndInitial、
+  // Collider バッファ確保) で無効化する。
+  bool colliderFlagsValid_ = false;
+  uint64_t colliderPassRecorded_ = 0;
+  uint64_t colliderPassSkipped_  = 0;
+  float colliderCellSize_ = 0.0f;
+  float colliderDt_       = 0.0f;
+  glm::vec3 colliderOrigin_{0.0f};
+  std::array<double, 3> colliderSolidVel_{0.0, 0.0, 0.0};
   bool hasColliderBuffers_ = false;
   uint32_t colliderIdx_    = 0;
   size_t colliderBytes_    = 0;

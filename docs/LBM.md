@@ -830,6 +830,36 @@ dispatch される)、前姿勢との差分セルだけの更新 (羽根の掃�
 領域内でも種別が変わらないセルは多いが、差分判定自体に SDF
 評価が要るため現方式では得にならないとみる)。
 
+## Fast プリセット (静止壁の陰的 bounce-back)
+
+`config.preset = LBMPreset::Fast` (既定は `Accurate` で、結果は従来どおり)。
+動かない固体・壁だけに接するセルを内部セルと同じ経路で処理し、slow path は
+動く壁と Zou-He 面の周りだけにする。固体側スロットに入った人口は次の往復で
+戻るので、反射が 2 ステップ遅れる (FluidX3D の Esoteric-Pull の陰的
+bounce-back と同じ性質)。AA streaming、`solidVelocity = 0`、
+`computeSolidForce` / domain decomposition / sparse なしのときだけ効く。
+面の壁速度がゼロかどうかは `init()` 時点で固定され、後から変えると `step()`
+が例外を投げる。
+
+RTX 3060、D3Q19 FP16 BGK (MLUPS、姿勢更新は FluidX3D と同じ間隔):
+
+| 条件 | Accurate | Fast | FluidX3D |
+|---|---:|---:|---:|
+| Taylor-Couette 96x96x192 | 2482 | 3400 | 5281 |
+| fan 218x218x73 | 2597 | 3351 | 3343 |
+| fan 436x436x146 | 3069 | 3604 | 3487 |
+
+精度 (Accurate / Fast / FluidX3D):
+
+- Taylor-Couette 層流の解析解との相対 L2: 1.62% / 1.62% / 2.12%
+- radial fan の後半時間平均場の FluidX3D との相対 L2: 19.2% / 18.4% / 0
+- 周方向速度 u_θ/U (r = 60, 75, 90, 105): Fast は 0.450, 0.328, 0.292, 0.299、
+  Accurate は 0.455, 0.329, 0.294, 0.300、FluidX3D は 0.464, 0.336, 0.298, 0.306
+
+回転する曲面壁がある Taylor-Couette では、どちらのプリセットでも流体の
+総質量が 40000 ステップで約 14.5% 増える (階段状の壁の移動壁補正が釣り
+合わないためとみられる。未対応)。
+
 ## 検証・ベンチ
 
 - `vulkan_tests --test-case="LBM*"` (lavapipe 可): 全格子の平衡モーメント・

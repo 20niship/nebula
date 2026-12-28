@@ -682,6 +682,14 @@ divergence による効率低下で、定常は数 ms 級と推定する。
   FP16 native/packed・分割バッファ・wall_lean)、ホスト chunk
   ストリーミングの結果不変 (4 KiB chunk 強制)。
 - `examples/lbm_*.cpp`: 実行時間から MLUPS を表示する。
+- `examples/lbm_moving_bench.cpp`: 動く物体 (回転 Collider) の速度ベンチ。
+  Taylor-Couette 96x96x192 (`--case tc`)、回転ファン 218x218x73
+  (`--case fan`)、同 436x436x146 (`--case fan-xl`) を D3Q19 / BGK /
+  FP16 で再現し、MLUPS・pass ごとの GPU 時間・flags 種別比率を表示する。
+  姿勢はステップごとに更新して submit する (実測条件と同じ使い方。
+  per-step 同期のホスト overhead を含む)。`--scale` で等方縮小
+  (lavapipe の相対傾向用)、`--no-colliders` / `--skip-collider-pass` /
+  `--static-pose` / `--bench-defines LBM_BENCH_*,...` (カンマ区切り) で切り分ける。
 
 ## 未実装・未検証
 

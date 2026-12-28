@@ -832,6 +832,19 @@ static std::vector<glm::vec4> dropOntoCollider(HeadlessCtx& ctx, MPMEngine& engi
   return out;
 }
 
+TEST_CASE("bakeLocalMeshSDF は面積ゼロの三角形があっても外側を内側にしない") {
+  auto tris = makeCubeTris(0.5f);
+  const glm::vec3 a(1.5f, 0.0f, 0.0f), b(2.0f, 0.0f, 0.0f);
+  tris.push_back({glm::normalize(glm::cross(b - a, b - a)), {a, b, b}});
+  const LocalMeshSDF grid = bakeLocalMeshSDF(tris, 32);
+  size_t wrong = 0;
+  for(uint32_t i = 0; i < grid.data.size(); ++i) {
+    const glm::vec3 p = grid.localMin + glm::vec3(i % 32, (i / 32) % 32, i / 1024) * grid.cellSize;
+    wrong += grid.data[i] < 0.0f && glm::any(glm::greaterThan(glm::abs(p), glm::vec3(0.5f + 1e-4f))) ? 1 : 0;
+  }
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("MPM GPU - 9-1: Mesh SDF collider matches native Box collider (no rotation)") {
   HeadlessCtx ctx;
   ctx.init();

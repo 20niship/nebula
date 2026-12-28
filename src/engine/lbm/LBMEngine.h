@@ -515,6 +515,8 @@ private:
   // いないときに省略できる。flags を作り直す経路 (uploadFlagsAndInitial、
   // Collider バッファ確保) で無効化する。
   bool colliderFlagsValid_ = false;
+  // GPU 構築の slow リストが現在の flags に対応しているか (Collider 併用時)
+  bool slowListValid_ = false;
   uint64_t colliderPassRecorded_ = 0;
   uint64_t colliderPassSkipped_  = 0;
   float colliderCellSize_ = 0.0f;

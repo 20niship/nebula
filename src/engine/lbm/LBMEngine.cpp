@@ -1174,6 +1174,7 @@ void LBMEngine::cleanup() {
   activeBrickCount_ = 0;
   prevRecordedColliders_.clear();
   colliderFlagsValid_   = false;
+  slowListValid_        = false;
   colliderPassRecorded_ = 0;
   colliderPassSkipped_  = 0;
   hasColliderBuffers_ = false;
@@ -1517,6 +1518,7 @@ void LBMEngine::runSync(const std::function<void(VkCommandBuffer)>& record) {
 
 void LBMEngine::uploadFlagsAndInitial() {
   colliderFlagsValid_ = false; // flags は静的分へ戻る
+  slowListValid_      = false;
   const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
   const auto hv                = haloVec(info);
   const int dims[3]            = {config.nx, config.ny, config.nz};
@@ -2533,6 +2535,7 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
   computeBarrier(cmd);
   prevRecordedColliders_ = pendingColliders_;
   colliderFlagsValid_    = true;
+  slowListValid_         = false; // flags を書き換えた
   colliderCellSize_      = cellSize;
   colliderDt_            = dt;
   colliderOrigin_        = origin;
@@ -2606,9 +2609,13 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
         // slow セルが無い場合 (周期空箱等) は fast dispatch のみ。
         dispatch(cmd, pipelines().stepFast, pc, count);
         if(collidersEnabled_) {
-          // flags が毎ステップ変わるためリストを GPU 構築して
+          // flags は Collider pass で変わるためリストは GPU で構築し、
           // indirect dispatch する (総数は補助バッファ word 3)。
-          recordSlowListCompaction(cmd, parity);
+          // flags が変わらないステップは前回のリストをそのまま使う。
+          if(!slowListValid_) {
+            recordSlowListCompaction(cmd, parity);
+            slowListValid_ = true;
+          }
           detail::LBMSimPC slowPc = pc;
           slowPc.totalCells       = count;
           slowPc.auxIdx           = slowListIdx_;

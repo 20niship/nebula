@@ -596,6 +596,10 @@ private:
   // chunkNames に全チャンク名が入る。分割なしは要素 1 個)
   uint32_t addAuxBuffer(const std::string& name, size_t bytes, size_t& actualBytes,
                         std::vector<std::string>& chunkNames);
+  // 確保済みの補助バッファを bytes へ伸縮する (bindless slot とチャンク数は
+  // 保持。縮小で VRAM を返し、拡大で戻す)。同期実行。
+  void resizeAuxBuffer(const std::vector<std::string>& chunkNames, size_t bytes,
+                       size_t& actualBytes);
   // チャンク列への upload / readback / fill / copy (分割なしは従来どおり単一)
   void uploadChunked(const std::vector<std::string>& chunkNames, const void* data,
                      size_t bytes);

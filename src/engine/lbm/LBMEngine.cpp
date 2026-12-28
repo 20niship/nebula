@@ -770,6 +770,30 @@ uint32_t LBMEngine::addAuxBuffer(const std::string& name, size_t bytes,
   return base;
 }
 
+void LBMEngine::resizeAuxBuffer(const std::vector<std::string>& chunkNames,
+                                size_t bytes, size_t& actualBytes) {
+  if(chunkNames.empty()) return;
+  const size_t elem = fp16Native_ ? 2 : 4;
+  actualBytes = ceilDivSize(std::max(bytes, elem), elem) * elem;
+  if(split_ && ceilDivSize(actualBytes, chunkBytes_) > chunkNames.size())
+    throw std::runtime_error(
+        "LBMEngine: resizeAuxBuffer exceeds allocated chunk count");
+  for(size_t i = 0; i < chunkNames.size(); ++i) {
+    size_t slice;
+    if(chunkNames.size() == 1) {
+      slice = actualBytes;
+    } else {
+      const size_t offset = i * chunkBytes_;
+      slice = offset >= actualBytes
+                  ? elem
+                  : std::min(chunkBytes_, actualBytes - offset);
+    }
+    attrBuf_.resizeAttribute(chunkNames[i],
+                             static_cast<uint32_t>(std::max(slice, elem) / elem),
+                             cmdPool_, queue_);
+  }
+}
+
 namespace {
 // チャンク i の担当バイト数 (線形チャンク化。分割なしは全体)
 size_t chunkSliceBytes(const std::vector<std::string>& chunkNames, size_t i,
@@ -1625,8 +1649,13 @@ void LBMEngine::uploadFlagsAndInitial() {
             "field before init() or set config.maxBufferBytes smaller to "
             "force split buffers");
       checkBufferBudget(0, collidersEnabled_ || hasColliderBuffers_);
-      initFieldIdx_ = addAuxBuffer("lbmInitField", cells() * 16, initFieldBytes_,
-                                   initFieldChunkNames_);
+      if(initFieldChunkNames_.empty()) {
+        initFieldIdx_ = addAuxBuffer("lbmInitField", cells() * 16,
+                                     initFieldBytes_, initFieldChunkNames_);
+      } else {
+        // 前回の初期化後に縮小したバッファを戻す
+        resizeAuxBuffer(initFieldChunkNames_, cells() * 16, initFieldBytes_);
+      }
       hasInitField_ = true;
     }
     const size_t blockCells = std::max<size_t>(1, chunkBytes / 16);
@@ -1811,9 +1840,16 @@ void LBMEngine::uploadFlagsAndInitial() {
   }
   if(slowList) {
     slowListCount_ = static_cast<uint32_t>(slowCells.size());
+    if(slowListBytes_ < slowCells.size() * 4)
+      resizeAuxBuffer(slowListChunkNames_, cells() * 4, slowListBytes_);
     if(!slowCells.empty())
       uploadLogicalRange(slowListChunkNames_, 0, slowCells.data(),
                          slowCells.size() * 4);
+    // Collider を使わない間はリストが変わらないので、実際の slow セル数まで
+    // 縮小する。Collider 用バッファがある場合は GPU 構築の上限容量を保つ。
+    if(!collidersEnabled_ && !hasColliderBuffers_)
+      resizeAuxBuffer(slowListChunkNames_, slowCells.size() * 4,
+                      slowListBytes_);
   }
   emitterStepsDone_.assign(emitters_.size(), 0);
 
@@ -1885,6 +1921,11 @@ void LBMEngine::uploadFlagsAndInitial() {
       for(const Tile& tile : tiles_)
         fillChunked(cmd, tile.wallVelChunkNames);
   });
+  // 初期場 (16 B/cell) は初期化が済めば使わないので縮小する (slot は保持)
+  if(hasInitField_) {
+    resizeAuxBuffer(initFieldChunkNames_, 0, initFieldBytes_);
+    hasInitField_ = false;
+  }
 }
 
 detail::LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint32_t parity) const {
@@ -2456,6 +2497,9 @@ void LBMEngine::ensureColliderBuffers() {
   hasColliderBuffers_ = true;
   // Collider 併用 slow_list の補助バッファ (indirect 引数 + 総数 +
   // workgroup offset)。slow_list 無効構成では確保しない。
+  // 静的リスト用に縮小した slow_list を GPU 構築の上限容量へ戻す
+  if(slowListActive() && hasSlowList_ && slowListBytes_ < cells() * 4)
+    resizeAuxBuffer(slowListChunkNames_, cells() * 4, slowListBytes_);
   if(slowListActive() && !hasSlowAux_) {
     const size_t bytes = (4 + (cells() + 255) / 256) * sizeof(uint32_t);
     slowAuxIdx_ = addAuxBuffer("lbmSlowAux", bytes, slowAuxBytes_,

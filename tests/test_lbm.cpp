@@ -989,8 +989,9 @@ TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   // packed フォールバックは奇数 Q の分だけ確保量が増える
   CHECK(mem16p.allocatedBytesPerCell >= mem16.allocatedBytesPerCell);
 
-  // 大きめ格子での実確保量 (halo 固定費 + slow_list リスト容量
-  // 4 B/cell 込みでも 48 B/cell 未満。AA + FP16 既定で slow_list 有効)
+  // 大きめ格子での実確保量 (halo 固定費込みで 48 B/cell 未満。
+  // AA + FP16 既定で slow_list 有効。Collider が無ければリストは
+  // 実際の slow セル数まで縮小される)
   LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 64, 64, 64);
   cfg.storage = LBMStorage::FP16;
   LBMEngine engine;
@@ -998,7 +999,7 @@ TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   h.initEngine(engine);
   CHECK(engine.slowListActive());
   const auto mem = engine.memoryReport();
-  CHECK(mem.auxiliaryBytes >= engine.cells() * 4);
+  CHECK(mem.auxiliaryBytes < engine.cells() * 4);
   CHECK(mem.allocatedBytesPerCell < 48.0);
   CHECK(mem.allocatedBytesPerCell > 39.0);
   engine.cleanup();
@@ -1998,8 +1999,9 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
       } else {
         CHECK(got.slowCells > 0);
         CHECK(ref.slowCells == 0);
-        // リストバッファ容量 4 B/cell が auxiliary に計上される
-        CHECK(got.auxiliary == ref.auxiliary + size_t(32) * 24 * 24 * 4);
+        // 静的リストは実際の slow セル数まで縮小して確保する
+        CHECK(got.auxiliary ==
+              ref.auxiliary + size_t(got.slowCells) * 4);
       }
     }
 
@@ -3466,4 +3468,33 @@ TEST_CASE("LBM Zou-He slab dispatch matches full-domain dispatch") {
       CHECK(run(s, tiles, false) == run(s, tiles, true));
     }
   }
+}
+
+TEST_CASE("LBM init field buffer and static slow list are shrunk after init") {
+  // 初期場を与えた初期化の後は初期場バッファを持ち続けず、再初期化と
+  // 後からの Collider 有効化 (slow リストを上限容量へ戻す) ができること。
+  Harness h;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 16);
+  cfg.storage   = LBMStorage::FP16;
+  cfg.periodic  = {true, false, true};
+  auto field = [](int, int y, int, double& rho, std::array<double, 3>& u) {
+    rho = 1.0;
+    u   = {0.001 * y, 0.0, 0.0};
+  };
+  LBMEngine engine;
+  engine.config = cfg;
+  engine.initializeField(field);
+  h.initEngine(engine);
+  const size_t cells = 32 * 24 * 16;
+  CHECK(engine.memoryReport().auxiliaryBytes < cells * 4);
+  engine.initializeField(field);
+  CHECK(engine.memoryReport().auxiliaryBytes < cells * 4);
+  h.run(engine, 4);
+  ColliderSet cols;
+  cols.addSphere({16.0f, 12.0f, 8.0f}, 4.0f, 0.0f, 0.0f, {0.01f, 0.0f, 0.0f});
+  engine.setColliders(cols);
+  CHECK(engine.memoryReport().auxiliaryBytes >= cells * 4);
+  h.run(engine, 5);
+  CHECK(engine.computeStats().finite);
+  engine.cleanup();
 }

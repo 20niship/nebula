@@ -2,15 +2,20 @@
 // PyroEngine の公開 API (init/step/addEmitter/setColliderSDF/getXxxBuffer) が
 // HeadlessCtx 上でそのままテストハーネスとして使えるため、専用 Harness は作らない。
 #include "core/MeshSDF.h" 
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <utility>
 #include <glm/glm.hpp>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADERS = SHADER_DIR;
 
@@ -25,15 +30,15 @@ TEST_CASE("Pyro GPU - 1-1: Buoyancy drives net upward velocity") {
   engine.domainSize = glm::vec3(10.0f);
   engine.cellSize   = 10.0f / 16.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha = 2.0f;
-  engine.pc_.buoyancyBeta  = 0.0f;
-  engine.pc_.vorticityEps  = 0.0f;
-  engine.numPressureIters  = 20;
+  engine.buoyancyForce()->alpha = 2.0f;
+  engine.buoyancyForce()->beta = 0.0f;
+  engine.config.vorticityEps = 0.0f;
+  engine.config.pressureIters = 20;
 
   auto heat             = std::make_shared<SphereEmitter>();
   heat->center          = {5.0f, 5.0f, 5.0f};
   heat->radius          = 1.5f;
-  heat->temperatureRate = 8.0f;
+  heat->temperature = 8.0f;
   heat->step_count      = 0;
   engine.addEmitter(heat);
 
@@ -70,13 +75,13 @@ TEST_CASE("Pyro GPU - 2-1: Pressure projection keeps interior divergence small")
   engine.domainSize = glm::vec3(10.0f);
   engine.cellSize   = 10.0f / 16.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha = 3.0f;
-  engine.numPressureIters  = 30;
+  engine.buoyancyForce()->alpha = 3.0f;
+  engine.config.pressureIters = 30;
 
   auto src             = std::make_shared<SphereEmitter>();
   src->center          = {5.0f, 5.0f, 2.0f};
   src->radius          = 1.5f;
-  src->temperatureRate = 6.0f;
+  src->temperature = 6.0f;
   src->step_count      = 0;
   engine.addEmitter(src);
 
@@ -127,7 +132,7 @@ TEST_CASE("Pyro GPU - 3-1: Obstacle SDF zeroes velocity inside solid") {
   engine.domainSize = glm::vec3(10.0f);
   engine.cellSize   = 10.0f / 16.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha = 3.0f;
+  engine.buoyancyForce()->alpha = 3.0f;
 
   const uint32_t G       = engine.gridRes().x;
   const float h          = engine.cellSize;
@@ -148,7 +153,8 @@ TEST_CASE("Pyro GPU - 3-1: Obstacle SDF zeroes velocity inside solid") {
   src->center          = {5.0f, 5.0f, 2.0f};
   src->radius          = 1.0f;
   src->inflowVelocity  = {0.0f, 0.0f, 6.0f};
-  src->temperatureRate = 6.0f;
+  src->velRate         = 5.0f;
+  src->temperature = 6.0f;
   src->step_count      = 0;
   engine.addEmitter(src);
 
@@ -179,9 +185,9 @@ TEST_CASE("Pyro GPU - 4-1: Emitter emission increases density only near emitter"
   engine.domainSize = glm::vec3(10.0f);
   engine.cellSize   = 10.0f / 16.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha = 0.0f;
-  engine.pc_.buoyancyBeta  = 0.0f;
-  engine.pc_.vorticityEps  = 0.0f;
+  engine.buoyancyForce()->alpha = 0.0f;
+  engine.buoyancyForce()->beta = 0.0f;
+  engine.config.vorticityEps = 0.0f;
 
   auto src         = std::make_shared<SphereEmitter>();
   src->center      = {2.0f, 2.0f, 2.0f};
@@ -216,22 +222,22 @@ TEST_CASE("Pyro GPU - 5-1: Combustion consumes fuel, raises temperature, emits f
   engine.domainSize = glm::vec3(10.0f);
   engine.cellSize   = 10.0f / 16.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha      = 0.0f;
-  engine.pc_.buoyancyBeta       = 0.0f;
-  engine.pc_.vorticityEps       = 0.0f;
-  engine.pc_.densityDissipation = 0.0f;
-  engine.pc_.tempDissipation    = 0.0f;
-  engine.pc_.ignitionTemp       = 0.3f;
-  engine.pc_.burnRate           = 3.0f;
-  engine.pc_.heatRelease        = 5.0f;
-  engine.pc_.smokeYieldPerFuel  = 1.0f;
-  engine.pc_.flameBrightness    = 2.0f;
+  engine.buoyancyForce()->alpha = 0.0f;
+  engine.buoyancyForce()->beta = 0.0f;
+  engine.config.vorticityEps = 0.0f;
+  engine.config.dissipation = false;
+  engine.config.cooling     = false;
+  engine.config.ignitionK   = 0.3f;
+  engine.config.burnRate    = 3.0f;
+  engine.config.heatK       = 5.0f;
+  engine.config.sootYield   = 1.0f;
+  engine.config.flameGain   = 2.0f;
 
   auto src             = std::make_shared<SphereEmitter>();
   src->center          = {5.0f, 5.0f, 5.0f};
   src->radius          = 1.0f;
   src->fuelRate        = 10.0f;
-  src->temperatureRate = 10.0f;
+  src->temperature = 10.0f;
   src->step_count      = 3; // 3フレームだけ放出、その後は燃焼のみ進行
   engine.addEmitter(src);
 
@@ -259,7 +265,7 @@ TEST_CASE("Pyro GPU - 5-1: Combustion consumes fuel, raises temperature, emits f
 
   CHECK(fuelAfterEmit > 0.0f);
   CHECK(fuelLater < fuelAfterEmit);
-  CHECK(temp > engine.pc_.ignitionTemp);
+  CHECK(temp > engine.config.ignitionK);
   CHECK(flame > 0.0f);
 
   engine.cleanup();
@@ -291,13 +297,13 @@ TEST_CASE("Pyro GPU - 6-2: Non-cubic domain simulation stays finite inside the r
   engine.domainSize = {20.0f, 20.0f, 4.0f}; // 高さ (Z) の薄いドメイン
   engine.cellSize   = 20.0f / 32.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha = 2.0f;
-  engine.numPressureIters  = 20;
+  engine.buoyancyForce()->alpha = 2.0f;
+  engine.config.pressureIters = 20;
 
   auto heat             = std::make_shared<SphereEmitter>();
   heat->center          = {10.0f, 10.0f, 2.0f};
   heat->radius          = 1.0f;
-  heat->temperatureRate = 8.0f;
+  heat->temperature = 8.0f;
   heat->step_count      = 0;
   engine.addEmitter(heat);
 
@@ -342,7 +348,7 @@ TEST_CASE("Pyro GPU - 7-1: Rotating collider moves with the angle and imposes wa
   engine.domainSize = {16.0f, 16.0f, 8.0f};
   engine.cellSize   = 0.25f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.numPressureIters = 10;
+  engine.config.pressureIters = 10;
 
   // ローカル SDF: 回転中心から (2,0,3) にある半径 1 の球。節点間隔 0.1、範囲 [-4,4]x[-4,4]x[0,6]
   const glm::uvec3 lres(81, 81, 61);
@@ -392,24 +398,27 @@ TEST_CASE("Pyro GPU - 7-1: Rotating collider moves with the angle and imposes wa
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 8: チャンネルの取捨 (メモリ節約) — 速度場のみで動く
+// 8: 場の取捨 (メモリ節約) — 速度場のみで動く
 // ═══════════════════════════════════════════════════════════════════════════
-TEST_CASE("Pyro GPU - 8-1: velocity-only channels give the same velocity field as all channels (no buoyancy)") {
-  auto run = [](uint32_t channels, std::vector<glm::vec4>& vel) {
+TEST_CASE("Pyro GPU - 8-1: velocity-only fields give the same velocity field as with scalars (no buoyancy)") {
+  auto run = [](bool scalars, std::vector<glm::vec4>& vel) {
     HeadlessCtx ctx;
     ctx.init();
     PyroEngine engine;
     engine.domainSize = {8.0f, 4.0f, 4.0f};
     engine.cellSize   = 0.25f;
-    engine.channels   = channels;
+    engine.config.scalars    = scalars;
+    engine.config.combustion = false;
+    engine.config.vorticity  = false;
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-    engine.pc_.buoyancyAlpha = 0.0f;
-    engine.pc_.buoyancyBeta  = 0.0f;
-    engine.numPressureIters  = 20;
+    engine.buoyancyForce()->alpha = 0.0f;
+    engine.buoyancyForce()->beta = 0.0f;
+    engine.config.pressureIters = 20;
     auto fan            = std::make_shared<AABBEmitter>();
     fan->center         = {1.0f, 2.0f, 2.0f};
     fan->size           = {1.0f, 3.0f, 3.0f};
     fan->inflowVelocity = {5.0f, 0.0f, 0.0f};
+    fan->velRate        = 5.0f;
     engine.addEmitter(fan);
     for(int i = 0; i < 10; i++) {
       VkCommandBuffer cmd = ctx.beginCmd();
@@ -422,8 +431,8 @@ TEST_CASE("Pyro GPU - 8-1: velocity-only channels give the same velocity field a
     ctx.cleanup();
   };
   std::vector<glm::vec4> a, b;
-  run(PyroEngine::kChAll, a);
-  run(PyroEngine::kChVelocityOnly, b);
+  run(true, a);
+  run(false, b);
   REQUIRE(a.size() == b.size());
   float maxDiff = 0.0f, maxV = 0.0f;
   for(size_t i = 0; i < a.size(); i++) {
@@ -442,7 +451,7 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
   engine.domainSize = {16.0f, 16.0f, 12.0f};
   engine.cellSize   = 0.25f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.numPressureIters = 10;
+  engine.config.pressureIters = 10;
 
   // ローカル SDF: 原点から (2,0,0) にある半径 0.8 の球。節点間隔 0.1、範囲 [-4,4]^3
   const glm::uvec3 lres(81, 81, 81);
@@ -498,7 +507,7 @@ TEST_CASE("Pyro GPU - 7-2: Moving collider with arbitrary rotation axis and tran
   ctx.cleanup();
 }
 
-// 圧力・発散は赤黒の色ごとに連続した配列 (色優先レイアウト、shaders/pyro_common.glsl の pyroRBIndex) に置く。
+// 圧力・発散は赤黒の色ごとに連続した配列 (色優先レイアウト、shaders/pyro/pyro_common.glsl の pyroRBIndex) に置く。
 // GPU の圧力場を、CPU で同じ赤黒 Gauss-Seidel を実行した結果と全セルで比較する (幅が奇数でも偶数でも、添字が 1 つでも違えば一致しない)。
 // 障害物なし・開境界なし・初期圧力 0 の 1 ステップなので、CPU 側は div (GPU が計算したもの) と赤黒 GS だけで再現できる。
 namespace {
@@ -509,15 +518,17 @@ void checkPressureMatchesCpuRedBlack(glm::uvec3 res, int iters) {
   const float h     = 0.25f;
   engine.domainSize = glm::vec3(res) * h - glm::vec3(1e-3f); // gridRes() = ceil(domainSize / cellSize) = res
   engine.cellSize   = h;
+  engine.config.multigrid        = false;
+  engine.config.openBoundaryMask = 0;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
   REQUIRE(engine.gridRes() == res);
-  engine.pc_.buoyancyAlpha = 3.0f;
-  engine.numPressureIters  = iters;
+  engine.buoyancyForce()->alpha = 3.0f;
+  engine.config.pressureIters = iters;
 
   auto heat             = std::make_shared<SphereEmitter>();
   heat->center          = glm::vec3(res) * h * 0.5f;
   heat->radius          = 0.8f;
-  heat->temperatureRate = 8.0f;
+  heat->temperature = 8.0f;
   heat->step_count      = 0;
   engine.addEmitter(heat);
   VkCommandBuffer cmd = ctx.beginCmd();
@@ -575,16 +586,16 @@ TEST_CASE("Pyro GPU - Buoyancy follows the force's up vector") {
   engine.domainSize = glm::vec3(10.0f);
   engine.cellSize   = 10.0f / 16.0f;
   engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
-  engine.pc_.buoyancyAlpha   = 2.0f;
-  engine.pc_.buoyancyBeta    = 0.0f;
-  engine.pc_.vorticityEps    = 0.0f;
-  engine.numPressureIters    = 20;
+  engine.buoyancyForce()->alpha = 2.0f;
+  engine.buoyancyForce()->beta = 0.0f;
+  engine.config.vorticityEps = 0.0f;
+  engine.config.pressureIters = 20;
   engine.buoyancyForce()->up = {1.0f, 0.0f, 0.0f};
 
   auto heat             = std::make_shared<SphereEmitter>();
   heat->center          = {5.0f, 5.0f, 5.0f};
   heat->radius          = 1.5f;
-  heat->temperatureRate = 8.0f;
+  heat->temperature = 8.0f;
   heat->step_count      = 0;
   engine.addEmitter(heat);
 
@@ -620,6 +631,297 @@ TEST_CASE("Pyro - the same instance can be re-initialised after cleanup") {
     engine.step(cmd, 1.0f / 30.0f);
     ctx.submitCmd(cmd);
     engine.cleanup();
+  }
+  ctx.cleanup();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 煙・炎向けの Force (WindDrag / Swirl / Lift / SmokeTurbulence) が向きのパラメータに従う
+// ═══════════════════════════════════════════════════════════════════════════
+namespace {
+// 中央の球に煙を出して 1 秒進めた速度場を返す
+std::vector<glm::vec4> runWithForce(const std::shared_ptr<Force>& force, PyroEngine& engine) {
+  HeadlessCtx ctx;
+  ctx.init();
+  engine.domainSize = glm::vec3(8.0f);
+  engine.cellSize   = 0.5f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  engine.setForces({force});
+  auto src         = std::make_shared<SphereEmitter>();
+  src->center      = glm::vec3(4.0f);
+  src->radius      = 3.0f;
+  src->densityRate = 5.0f;
+  src->step_count  = 0;
+  engine.addEmitter(src);
+  for(int i = 0; i < 10; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, 0.1f);
+    ctx.submitCmd(cmd);
+  }
+  std::vector<glm::vec4> vel(engine.totalCells());
+  ctx.readBuffer(engine.getVelocityBuffer(), 0, vel.data(), vel.size() * sizeof(glm::vec4));
+  engine.cleanup();
+  ctx.cleanup();
+  return vel;
+}
+glm::dvec3 meanVel(const std::vector<glm::vec4>& vel) {
+  glm::dvec3 sum(0.0);
+  for(const auto& v : vel) sum += glm::dvec3(v.x, v.y, v.z);
+  return sum / double(vel.size());
+}
+} // namespace
+
+TEST_CASE("Pyro GPU - smoke forces follow their direction parameters") {
+  SUBCASE("wind drag") {
+    auto f      = std::make_shared<WindDragForce>();
+    f->velocity = {0.0f, -2.0f, 0.0f};
+    f->rate     = 4.0f;
+    PyroEngine e;
+    const glm::dvec3 m = meanVel(runWithForce(f, e));
+    CHECK(m.y < -0.1);
+    CHECK(std::abs(m.x) < 0.1 * -m.y);
+  }
+  SUBCASE("swirl about a tilted axis") {
+    auto f    = std::make_shared<SwirlForce>();
+    f->center = glm::vec3(4.0f);
+    f->axis   = {1.0f, 0.0f, 0.0f};
+    f->speed  = 2.0f;
+    f->radius = 1.5f;
+    f->height = 6.0f;
+    PyroEngine e;
+    const auto vel = runWithForce(f, e);
+    double along = 0.0, around = 0.0; // 軸まわりの循環 (rad x axis の向き)
+    for(uint32_t z = 0; z < e.gridRes().z; z++)
+      for(uint32_t y = 0; y < e.gridRes().y; y++)
+        for(uint32_t x = 4; x < e.gridRes().x; x++) {
+          const glm::vec3 p = (glm::vec3(x, y, z) + 0.5f) * e.cellSize - glm::vec3(4.0f);
+          const glm::vec3 d(0.0f, p.y, p.z);
+          if(glm::length(d) > 2.5f) continue;
+          const glm::vec3 v(vel[e.cellIndex(x, y, z)]);
+          around += glm::dot(v, glm::cross(glm::normalize(d), f->axis));
+          along += std::abs(v.x);
+        }
+    CHECK(around > 0.0);
+    CHECK(around > along);
+  }
+  SUBCASE("lift along -x") {
+    auto f    = std::make_shared<LiftForce>();
+    f->up     = {-1.0f, 0.0f, 0.0f};
+    f->accel  = 3.0f;
+    f->height = 8.0f;
+    PyroEngine e;
+    CHECK(meanVel(runWithForce(f, e)).x < -0.01);
+  }
+  SUBCASE("smoke turbulence") {
+    auto f      = std::make_shared<SmokeTurbulenceForce>();
+    f->strength = 5.0f;
+    PyroEngine e;
+    double energy = 0.0;
+    for(const auto& v : runWithForce(f, e)) energy += double(glm::dot(glm::vec3(v), glm::vec3(v)));
+    CHECK(std::isfinite(energy));
+    CHECK(energy > 0.1);
+  }
+}
+
+TEST_CASE("Pyro - buffer-changing flags cannot change after init") {
+  HeadlessCtx ctx;
+  ctx.init();
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(1.0f);
+  engine.cellSize   = 1.0f / 16.0f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  engine.config.macCormack = false;
+  VkCommandBuffer cmd      = ctx.beginCmd();
+  CHECK_THROWS(engine.step(cmd, 1.0f / 60.0f));
+  ctx.submitCmd(cmd);
+  engine.cleanup();
+  ctx.cleanup();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MacCormack 移流が障害物の壁面で速度を増やし続けないこと
+// ═══════════════════════════════════════════════════════════════════════════
+TEST_CASE("Pyro GPU - MacCormack stays bounded when a blast hits a collider") {
+  HeadlessCtx ctx;
+  ctx.init();
+
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(10.0f);
+  engine.cellSize   = 10.0f / 64.0f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+
+  // 脚などの細い部分がある低ポリの牛 (examples/pyro_cow_blast と同じ配置)
+  const auto cow = loadBinarySTL(std::string(ASSET_DIR) + "/cow_obstacle.stl");
+  engine.setColliderSDF(buildMeshSDF(cow, engine.gridRes(), engine.totalCells(), engine.cellSize, false));
+
+  auto blast            = std::make_shared<AABBEmitter>();
+  blast->center         = {0.8f, 5.0f, 2.0f};
+  blast->size           = {1.0f, 3.0f, 3.0f};
+  blast->inflowVelocity = {18.0f, 0.0f, 0.0f};
+  blast->velRate        = 20.0f;
+  blast->densityRate    = 60.0f;
+  blast->step_count     = 6;
+  engine.addEmitter(blast);
+
+  for(int i = 0; i < 180; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, 1.0f / 60.0f);
+    ctx.submitCmd(cmd);
+  }
+
+  std::vector<glm::vec4> vel(engine.totalCells());
+  ctx.readBuffer(engine.getVelocityBuffer(), 0, vel.data(), vel.size() * sizeof(glm::vec4));
+  float maxSpeed = 0.0f;
+  for(const auto& v : vel) maxSpeed = std::max(maxSpeed, glm::length(glm::vec3(v)));
+  INFO("max speed " << maxSpeed);
+  CHECK(maxSpeed < 36.0f); // 入力した初速の 2 倍を超えない
+
+  engine.cleanup();
+  ctx.cleanup();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 決定性: 同じシナリオを 2 回実行して場がビット一致すること
+// explosion_mg_upres 型 (radEscape: post が近傍密度を読む) と
+// fire_mixing 型 (mixing 燃焼: combustion が近傍燃料を読む) は、近傍読みが
+// in-place 書き込みと競合して実行ごとに結果が変わっていた。
+// 近傍はパス前スナップショットから読むよう直した。
+// ═══════════════════════════════════════════════════════════════════════════
+namespace {
+
+struct DeterminismScenario {
+  const char* name;
+  glm::vec3 domain;
+  glm::uvec3 grid;
+  float dt;
+  bool macCormack;
+  float burnRate, mixing, vorticityEps;
+  bool radEscape, obstacle, wind;
+  int emitters;
+};
+
+uint64_t fnv1aBytes(const void* data, size_t bytes) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  uint64_t h    = 1469598103934665603ull;
+  for(size_t i = 0; i < bytes; i++) {
+    h ^= p[i];
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+// シナリオを 7 step 実行し、全場の生データとチェックサムを返す
+std::vector<std::pair<std::string, std::vector<float>>> runDeterminismScenario(HeadlessCtx& ctx, const DeterminismScenario& sc) {
+  const float cell = sc.domain.x / float(sc.grid.x);
+  PyroEngine engine;
+  engine.domainSize = glm::vec3(sc.grid) * cell * (1.0f - 1e-6f);
+  engine.cellSize   = cell;
+  PyroConfig& c     = engine.config;
+  c.scalars = c.vorticity = c.combustion = c.expansion = c.multigrid = true;
+  c.macCormack  = sc.macCormack;
+  c.upres       = 2;
+  c.burnRate    = sc.burnRate;
+  c.mixing      = sc.mixing;
+  c.vorticityEps = sc.vorticityEps;
+  c.radEscape   = sc.radEscape;
+  c.radOpacity  = sc.radEscape ? 14.0f : 0.0f;
+  c.radLength   = 0.35f;
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+
+  auto turb       = std::make_shared<SmokeTurbulenceForce>();
+  turb->strength = 8.0f, turb->scale = 0.8f, turb->evolve = 1.0f;
+  engine.addForce(turb);
+  if(sc.wind) {
+    auto wind       = std::make_shared<WindDragForce>();
+    wind->velocity  = {0.5f, 0.0f, 0.0f}, wind->rate = 0.5f;
+    engine.addForce(wind);
+  }
+  const glm::uvec3 n = engine.gridRes();
+  if(sc.obstacle) {
+    std::vector<float> sdf(size_t(n.x) * n.y * n.z, 1e6f);
+    const glm::vec3 c0 = glm::vec3(n) * cell * glm::vec3(0.5f, 0.5f, 0.25f);
+    const float r      = float(n.x) * cell * 0.16f;
+    const glm::vec3 bc = glm::vec3(n) * cell * glm::vec3(0.72f, 0.3f, 0.18f);
+    const glm::vec3 bh = glm::vec3(n) * cell * glm::vec3(0.10f, 0.18f, 0.18f);
+    for(uint32_t z = 0; z < n.z; z++)
+      for(uint32_t y = 0; y < n.y; y++)
+        for(uint32_t x = 0; x < n.x; x++) {
+          const glm::vec3 p = (glm::vec3(x, y, z) + 0.5f) * cell;
+          float d           = glm::length(p - c0) - r;
+          const glm::vec3 q = glm::abs(p - bc) - bh;
+          d                 = std::min(d, glm::length(glm::max(q, glm::vec3(0.0f))) + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f));
+          sdf[x + size_t(n.x) * (y + size_t(n.y) * z)] = d;
+        }
+    engine.setColliderSDF(sdf);
+  }
+  for(int i = 0; i < sc.emitters; i++) {
+    auto e              = std::make_shared<SphereEmitter>();
+    e->step_count       = 0;
+    e->center           = sc.domain * glm::vec3(0.35f + 0.15f * float(i), 0.5f, 0.12f + 0.05f * float(i));
+    e->radius           = sc.domain.x * (0.05f + 0.02f * float(i));
+    e->inflowVelocity   = {0.0f, 0.0f, 4.0f};
+    e->radialSpeed      = 2.0f;
+    e->velRate          = 6.0f;
+    e->densityRate      = 1.2f;
+    e->fuelRate         = 1.5f;
+    e->temperature      = 1200.0f;
+    e->noise            = 0.35f;
+    e->breakup          = 0.7f;
+    e->noiseScale       = 0.5f;
+    e->seed             = float(11 + i);
+    e->expansion        = 0.4f;
+    engine.addEmitter(e);
+  }
+  for(int i = 0; i < 7; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, sc.dt);
+    ctx.submitCmd(cmd);
+  }
+
+  const size_t NC  = engine.totalCells();
+  const size_t NRB = size_t(2) * ((n.x + 1) / 2) * n.y * n.z;
+  const size_t NH  = NC * 8;
+  std::vector<std::pair<std::string, std::vector<float>>> fields;
+  auto read = [&](const char* name, VkBuffer buf, size_t floats) {
+    std::vector<float> v(floats);
+    ctx.readBuffer(buf, 0, v.data(), floats * sizeof(float));
+    fields.emplace_back(name, std::move(v));
+  };
+  read("vel", engine.getVelocityBuffer(), NC * 4);
+  read("pres", engine.getPressureBuffer(), NRB);
+  read("div", engine.getDivergenceBuffer(), NRB);
+  read("dens", engine.getDensityBuffer(), NC);
+  read("temp", engine.getTemperatureBuffer(), NC);
+  read("fuel", engine.getFuelBuffer(), NC);
+  read("flame", engine.getFlameBuffer(), NC);
+  read("outDens", engine.getOutputDensityBuffer(), NH);
+  read("outTemp", engine.getOutputTemperatureBuffer(), NH);
+  read("outFlame", engine.getOutputFlameBuffer(), NH);
+  engine.cleanup();
+  return fields;
+}
+
+} // namespace
+
+TEST_CASE("Pyro GPU - determinism: explosion (radEscape) and fire (mixing) scenarios are bit-identical across two runs") {
+  HeadlessCtx ctx;
+  ctx.init();
+  const DeterminismScenario scenarios[] = {
+      {"explosion_mg_upres", {12, 12, 16}, {64, 64, 80}, 1.0f / 90.0f, true, 3.5f, 0.0f, 10.0f, true, false, false, 3},
+      {"fire_mixing", {18, 12, 9}, {96, 64, 48}, 1.0f / 60.0f, false, 2.0f, 0.95f, 20.0f, false, true, true, 4},
+  };
+  for(const auto& sc : scenarios) {
+    const auto run1 = runDeterminismScenario(ctx, sc);
+    const auto run2 = runDeterminismScenario(ctx, sc);
+    REQUIRE(run1.size() == run2.size());
+    for(size_t i = 0; i < run1.size(); i++) {
+      const uint64_t h1 = fnv1aBytes(run1[i].second.data(), run1[i].second.size() * sizeof(float));
+      const uint64_t h2 = fnv1aBytes(run2[i].second.data(), run2[i].second.size() * sizeof(float));
+      INFO(std::string(sc.name) << " field " << run1[i].first);
+      CHECK(h1 == h2);
+      CHECK(run1[i].second.size() == run2[i].second.size());
+      CHECK(std::memcmp(run1[i].second.data(), run2[i].second.data(), run1[i].second.size() * sizeof(float)) == 0);
+    }
   }
   ctx.cleanup();
 }

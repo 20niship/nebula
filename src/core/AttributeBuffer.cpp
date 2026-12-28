@@ -1,8 +1,10 @@
-#include "AttributeBuffer.h"
-#include "Profiling.h"
+#include "core/AttributeBuffer.h"
+#include "core/Profiling.h"
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include <stdexcept>
+
+namespace nebula {
 
 namespace {
 std::vector<uint32_t> packVec4Array(const glm::vec4* data, size_t n) {
@@ -489,3 +491,5 @@ void AttributeBuffer::registerBuffer(uint32_t index, VkBuffer buffer) {
 
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 }
+
+} // namespace nebula

@@ -18,4 +18,5 @@ runs:
           vulkan-sdk \
           libglm-dev \
           libglfw3-dev \
+          python3-numpy \
           mesa-vulkan-drivers

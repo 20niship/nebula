@@ -1,7 +1,7 @@
 #include "App.h"
-#include "Collider.h"
-#include "MaterialParams.h"
-#include "engine/MPMEngine.h"
+#include "core/Collider.h"
+#include "engine/mpm/MaterialParams.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -12,6 +12,8 @@
 #include <glm/gtc/quaternion.hpp>
 #include <stdexcept>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -137,7 +139,7 @@ private:
     }
     rebuildColliders();
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle_mat.vert.spv", SHADER_DIR_STR + "/particle_mat.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle_mat.vert.spv", SHADER_DIR_STR + "/render/particle_mat.frag.spv");
 
     base_.createFrameData();
   }
@@ -191,7 +193,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx        = engine_.posIdx;
     renderPc.velIdx        = engine_.velIdx;
     renderPc.particleCount = engine_.liveParticleCount();

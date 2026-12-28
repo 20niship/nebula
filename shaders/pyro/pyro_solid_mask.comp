@@ -1,0 +1,30 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "pyro/pyro_common.glsl"
+
+// 圧力 GS 用の solid マスクを事前計算する。固体が変わったとき (静的障害物の設定時、
+// 移動コライダーは毎 step) に 1 回だけ走らせ、GS の各 sweep では SDF を 7 回読む代わりに
+// マスク 1 回の読みで済ませる。配置は圧力と同じ色優先レイアウト (pyroRBIndex)。
+// bit0: 自セルが固体 / bit1..6: +x,-x,+y,-y,+z,-z の近傍が固体 (領域外は 0。
+// 境界セルの一般経路は従来どおり PRESSURE_NEIGHBOR が処理する)。
+// dispatch: 3D (ceil(nx/32), ceil(ny/2), ceil(nz/4))
+
+layout(local_size_x = 32, local_size_y = 2, local_size_z = 4) in;
+
+bool solidAt(ivec3 c) {
+    return readFloat(pc.colliderSDFIdx, pyroCellIndex(c)) < 0.0;
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, ivec3(pc.gridRes)))) return;
+    uint mask = 0u;
+    if (solidAt(c)) mask |= 1u;
+    if (c.x + 1 < int(pc.gridRes.x) && solidAt(c + ivec3(1, 0, 0))) mask |= 2u;
+    if (c.x > 0 && solidAt(c - ivec3(1, 0, 0))) mask |= 4u;
+    if (c.y + 1 < int(pc.gridRes.y) && solidAt(c + ivec3(0, 1, 0))) mask |= 8u;
+    if (c.y > 0 && solidAt(c - ivec3(0, 1, 0))) mask |= 16u;
+    if (c.z + 1 < int(pc.gridRes.z) && solidAt(c + ivec3(0, 0, 1))) mask |= 32u;
+    if (c.z > 0 && solidAt(c - ivec3(0, 0, 1))) mask |= 64u;
+    writeUint(pc.solidMaskIdx, pyroRBIndex(c), mask);
+}

@@ -44,7 +44,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFile
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))
 import pyro_raymarch  # noqa: E402  (.pvox -> PNG レンダリングを直接呼び出す)
 
 ROOT      = Path(__file__).resolve().parent.parent

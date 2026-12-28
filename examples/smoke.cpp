@@ -1,6 +1,6 @@
 #include "App.h"
 #include "core/Emitter.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <string>
 #include <vk_mem_alloc.h>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -124,7 +126,7 @@ private:
     wind_->affectMask = ForceAffectTypeFlag(4u); // 煙粒子 (typeFlag==4) のみ
     engine_.addForce(wind_);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     base_.createFrameData();
   }
@@ -181,7 +183,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx        = engine_.posIdx();
     pc.velIdx        = engine_.velIdx();
     pc.particleCount = engine_.nFluid();

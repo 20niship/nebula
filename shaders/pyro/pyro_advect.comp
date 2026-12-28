@@ -1,0 +1,69 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "pyro/pyro_common.glsl"
+
+// Semi-Lagrangian 移流 (RK2 中点法) + 三線形補間。
+// A バッファ (dt 前の場) を読み、逆追跡した位置からサンプルして B バッファへ書き込む。
+// velocity/density/temperature/fuel をまとめて1パスで処理する
+// (いずれも同じ backtrace 位置を使う標準的な semi-Lagrangian の仮定)。
+// dispatch: 3D (ceil(nx/32), ceil(ny/2), ceil(nz/4))。gl_GlobalInvocationID がそのまま
+// セル座標になるので、1D dispatch の添字除算・剰余 (pyroCellCoord) が不要。
+// 逆追跡点の 8 コーナー添字は場の間で共有する (mix の順序は従来の TRILERP_* と同一)。
+
+layout(local_size_x = 32, local_size_y = 2, local_size_z = 4) in;
+
+struct Tri { uint i[8]; vec3 f; };
+Tri tri(vec3 g) {
+    Tri t;
+    ivec3 hi = ivec3(pc.gridRes) - 1;
+    ivec3 i0 = ivec3(floor(g));
+    t.f = g - vec3(i0);
+    ivec3 a = clamp(i0, ivec3(0), hi), b = clamp(i0 + 1, ivec3(0), hi);
+    // 軸成分を先に stride 乗算しておき、コーナー添字は和で作る
+    uint xa = uint(a.x), xb = uint(b.x);
+    uint ya = pc.gridRes.x * uint(a.y), yb = pc.gridRes.x * uint(b.y);
+    uint za = pc.gridRes.x * pc.gridRes.y * uint(a.z), zb = pc.gridRes.x * pc.gridRes.y * uint(b.z);
+    t.i[0] = xa + ya + za; t.i[1] = xb + ya + za;
+    t.i[2] = xa + yb + za; t.i[3] = xb + yb + za;
+    t.i[4] = xa + ya + zb; t.i[5] = xb + ya + zb;
+    t.i[6] = xa + yb + zb; t.i[7] = xb + yb + zb;
+    return t;
+}
+
+vec3 sampleVec3(uint buf, Tri t) {
+    vec3 c[8];
+    for (int k = 0; k < 8; k++) c[k] = readVec4(buf, t.i[k]).xyz;
+    return mix(mix(mix(c[0], c[1], t.f.x), mix(c[2], c[3], t.f.x), t.f.y),
+               mix(mix(c[4], c[5], t.f.x), mix(c[6], c[7], t.f.x), t.f.y), t.f.z);
+}
+
+float sampleFloat(uint buf, Tri t) {
+    float c[8];
+    for (int k = 0; k < 8; k++) c[k] = readFloat(buf, t.i[k]);
+    return mix(mix(mix(c[0], c[1], t.f.x), mix(c[2], c[3], t.f.x), t.f.y),
+               mix(mix(c[4], c[5], t.f.x), mix(c[6], c[7], t.f.x), t.f.y), t.f.z);
+}
+
+void main() {
+    ivec3 ijk = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(ijk, ivec3(pc.gridRes)))) return;
+    uint gid = pyroCellIndex(ijk);
+    vec3 xi  = (vec3(ijk) + 0.5) * pc.cellSize + pc.worldMin;
+
+    vec3 v0 = readVec4(pc.velIdxA, gid).xyz;
+
+    // RK2 中点法による逆追跡
+    vec3 pMid = xi - 0.5 * pc.dt * v0;
+    vec3 vMid = sampleVec3(pc.velIdxA, tri(WORLD_TO_GRID(pMid)));
+
+    vec3 pBack = xi - pc.dt * vMid;
+    Tri tb = tri(WORLD_TO_GRID(pBack));
+
+    writeVec4(pc.velIdxB, gid, vec4(sampleVec3(pc.velIdxA, tb), 0.0));
+
+#ifdef SCALARS
+    writeFloat(pc.densityIdxB, gid, max(sampleFloat(pc.densityIdxA, tb), 0.0));
+    writeFloat(pc.temperatureIdxB, gid, sampleFloat(pc.temperatureIdxA, tb));
+    writeFloat(pc.fuelIdxB, gid, max(sampleFloat(pc.fuelIdxA, tb), 0.0));
+#endif
+}

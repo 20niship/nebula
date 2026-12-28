@@ -7,10 +7,10 @@
  * 結果は stdout に `BENCH_JSON {...}` の 1 行で出力する。
  */
 
-#include "Force.h"
-#include "MaterialParams.h"
-#include "engine/MPMEngine.h"
-#include "engine/SoftBodyEngine.h"
+#include "core/Force.h"
+#include "engine/mpm/MaterialParams.h"
+#include "engine/mpm/MPMEngine.h"
+#include "engine/softbody/SoftBodyEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 

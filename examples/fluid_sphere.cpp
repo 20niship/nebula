@@ -1,6 +1,6 @@
 #include "App.h"
 #include "core/Force.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "FluidStats.h"
 #include "graphics/GraphicsPipeline.h"
 
@@ -9,6 +9,8 @@
 #include <array>
 #include <stdexcept>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
@@ -75,7 +77,7 @@ private:
 
     engine_.loadBoundary(spherePath, spacing);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
 
     base_.createFrameData();
   }
@@ -132,7 +134,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx   = engine_.posIdx();
     pc.velIdx   = engine_.velIdx();
     pc.worldMin = glm::vec3(0.0f);

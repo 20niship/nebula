@@ -1,9 +1,11 @@
 #include "PBFHarness.h"
-#include "Domain.h"
-#include "ForceShaderCompiler.h"
+#include "core/Domain.h"
+#include "core/ForceShaderCompiler.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+
+namespace nebula {
 
 void PBFHarness::computeBarrier(VkCommandBuffer cmd) {
   VkMemoryBarrier b{};
@@ -26,6 +28,22 @@ void PBFHarness::fillBarrier(VkCommandBuffer cmd, VkBuffer buf) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr);
 }
 
+void PBFHarness::copySnapshot(VkCommandBuffer cmd, const char* srcName, const char* dstName, VkDeviceSize bytes) {
+  auto barrier = [&](VkPipelineStageFlags srcStage, VkAccessFlags srcAccess, VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) {
+    VkMemoryBarrier b{};
+    b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask = srcAccess;
+    b.dstAccessMask = dstAccess;
+    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &b, 0, nullptr, 0, nullptr);
+  };
+  // 直前の compute の書き込みを転送読みに、転送書き込みを次の compute 読みに見えるようにする
+  barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  VkBufferCopy region{};
+  region.size = bytes;
+  vkCmdCopyBuffer(cmd, attrBuf_.getBuffer(srcName), attrBuf_.getBuffer(dstName), 1, &region);
+  barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+}
+
 void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::string& shaderDir, const std::vector<glm::vec4>& initPos, const std::vector<glm::vec4>& initInvMass, const std::vector<glm::vec4>& boundaryPos) {
   ctx_               = &ctx;
   cfg_               = cfg;
@@ -45,8 +63,10 @@ void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::stri
   cellCntIdx_ = attrBuf_.addAttribute("cellCnt", sizeof(uint32_t), nCells_);
   cellOffIdx_ = attrBuf_.addAttribute("cellOff", sizeof(uint32_t), nCells_ + nGroups);
   sortedIdx_  = attrBuf_.addAttribute("sorted", sizeof(uint32_t), totalN);
-  densityIdx_ = attrBuf_.addAttribute("density", sizeof(float), totalN);
-  lambdaIdx_  = attrBuf_.addAttribute("lambdaPbf", sizeof(float), totalN);
+  densityIdx_   = attrBuf_.addAttribute("density", sizeof(float), totalN);
+  lambdaIdx_    = attrBuf_.addAttribute("lambdaPbf", sizeof(float), totalN);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnapshot", sizeof(glm::vec4), totalN);
+  velSnapIdx_   = attrBuf_.addAttribute("velSnapshot", sizeof(glm::vec4), totalN);
 
   auto pool  = ctx.commandPool;
   auto queue = ctx.computeQueue;
@@ -88,20 +108,20 @@ void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::stri
 
   auto load = [&](ComputePipeline& k, const char* name) { k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name); };
   {
-    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "predict.comp");
+    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "pbd/predict.comp");
     kPredict_.initFromSpirv(ctx.device, attrBuf_.descriptorSetLayout, spirv);
   }
-  load(kSdf_, "sdf_collision.comp.spv");
-  load(kScanLoc_, "hash_scan_local.comp.spv");
-  load(kScanGlob_, "hash_scan_global.comp.spv");
-  load(kAddBase_, "hash_add_base.comp.spv");
-  load(kSdfVel_, "sdf_collision_velocity.comp.spv"); // 末尾のkSdf_+kUpdateVel_を統合
+  load(kSdf_, "pbd/sdf_collision.comp.spv");
+  load(kScanLoc_, "pbd/hash_scan_local.comp.spv");
+  load(kScanGlob_, "pbd/hash_scan_global.comp.spv");
+  load(kAddBase_, "pbd/hash_add_base.comp.spv");
+  load(kSdfVel_, "pbd/sdf_collision_velocity.comp.spv"); // 末尾のkSdf_+kUpdateVel_を統合
 
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
   // 実行時コンパイルする (FluidEngine::init() 等と同じ理由・同じパターン)。
   // このハーネスは常に立方体ドメイン (gridRes 一律) を想定している。
-  const domain::AdaptiveMortonParams morton                            = domain::computeAdaptiveMortonParams(glm::uvec3(cfg_.gridRes));
+  const detail::AdaptiveMortonParams morton                            = detail::computeAdaptiveMortonParams(glm::uvec3(cfg_.gridRes));
   const std::vector<std::pair<std::string, std::string>> mortonDefines = {
     {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},      {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"}, {"ADAPTIVE_SHIFT_X", std::to_string(morton.shiftX) + "u"},
     {"ADAPTIVE_SHIFT_Y", std::to_string(morton.shiftY) + "u"}, {"ADAPTIVE_SHIFT_Z", std::to_string(morton.shiftZ) + "u"},
@@ -109,11 +129,11 @@ void PBFHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::stri
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
-  loadAdaptive(kHashCnt_, "hash_count.comp");
-  loadAdaptive(kSort_, "hash_sort.comp");
-  loadAdaptive(kPbfDensity_, "pbf_density.comp");
-  loadAdaptive(kPbfDeltaP_, "pbf_delta_p.comp");
-  loadAdaptive(kPbfViscosity_, "pbf_viscosity.comp");
+  loadAdaptive(kHashCnt_, "pbd/hash_count.comp");
+  loadAdaptive(kSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kPbfDensity_, "fluid/pbf_density.comp");
+  loadAdaptive(kPbfDeltaP_, "fluid/pbf_delta_p.comp");
+  loadAdaptive(kPbfViscosity_, "fluid/pbf_viscosity.comp");
 }
 
 void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
@@ -121,7 +141,7 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   uint32_t totalN = cfg_.N + cfg_.boundaryCount;
   float h         = (cfg_.worldMax - cfg_.worldMin) / float(cfg_.gridRes);
 
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.posIdx            = posIdx_;
   pc.velIdx            = velIdx_;
   pc.predPIdx          = predPIdx_;
@@ -153,6 +173,8 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   pc.forceCount        = (uint32_t)forces_.size();
   pc.densityIdx        = densityIdx_;
   pc.lambdaPbfIdx      = lambdaIdx_;
+  pc.predPSortedIdx    = predPNeighborIdx_; // フォールバック: delta_p の近傍読み用 predP スナップショット
+  pc.velSortedIdx      = velSnapIdx_;   // フォールバック: viscosity の近傍読み用 vel スナップショット
   pc.boundaryStart     = cfg_.N;
   pc.cfmEpsilon        = cfg_.cfmEpsilon;
   pc.surfaceTension    = cfg_.surfaceTension;
@@ -181,7 +203,7 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanLoc_.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanLoc_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-    vkCmdPushConstants(cmd, kScanLoc_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+    vkCmdPushConstants(cmd, kScanLoc_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
     vkCmdDispatch(cmd, (nCells_ + 255u) / 256u, 1, 1);
   }
   computeBarrier(cmd);
@@ -189,7 +211,7 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanGlob_.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kScanGlob_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-    vkCmdPushConstants(cmd, kScanGlob_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+    vkCmdPushConstants(cmd, kScanGlob_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
     vkCmdDispatch(cmd, 1, 1, 1);
   }
   computeBarrier(cmd); // exclusive prefix を書き戻してから kAddBase_ が読む
@@ -204,6 +226,9 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   for(int iter = 0; iter < cfg_.pbfIterations; ++iter) {
     kPbfDensity_.dispatch(cmd, ds, pc, totalN);
     computeBarrier(cmd);
+    // delta_p は近傍の predP を読みながら自分の predP を in-place で書くため、
+    // パス前の predP をスナップショットへコピーし、近傍はそちらから読ませる
+    copySnapshot(cmd, "predP", "predPSnapshot", sizeof(glm::vec4) * totalN);
     kPbfDeltaP_.dispatch(cmd, ds, pc, totalN);
     computeBarrier(cmd);
   }
@@ -212,7 +237,8 @@ void PBFHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   kSdfVel_.dispatch(cmd, ds, pc, totalN);
   computeBarrier(cmd);
 
-  // 7. XSPH viscosity
+  // 7. XSPH viscosity (近傍 vel 読みが in-place 書きと競合しないようパス前スナップショットを取る)
+  copySnapshot(cmd, "v", "velSnapshot", sizeof(glm::vec4) * totalN);
   kPbfViscosity_.dispatch(cmd, ds, pc, totalN);
   computeBarrier(cmd);
 }
@@ -256,3 +282,5 @@ void PBFHarness::cleanup() {
   kSdfVel_.cleanup();
   attrBuf_.cleanup();
 }
+
+} // namespace nebula

@@ -1,9 +1,9 @@
 // .nbp は材料 id を持たないので、Blender 側で材料別に描けるよう milk_*.nbp と cookie_*.nbp に分けて dump する。
-#include "Collider.h"
-#include "Force.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "core/Force.h"
+#include "engine/mpm/MaterialParams.h"
 #include "NbpDump.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -17,6 +17,8 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 

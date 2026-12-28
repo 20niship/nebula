@@ -1,6 +1,6 @@
 #include "App.h"
-#include "MaterialParams.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MaterialParams.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -9,6 +9,8 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -89,7 +91,7 @@ private:
     addSeedEmitter(cx - glm::vec3(0.0f, 0.0f, fullSize.z * 0.25f), halfSize, particleCount / 2u, 0u); // 下半分=弾性体
     addSeedEmitter(cx + glm::vec3(0.0f, 0.0f, fullSize.z * 0.25f), halfSize, particleCount / 2u, 1u); // 上半分=砂
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     base_.createFrameData();
   }
@@ -143,7 +145,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx        = engine_.posIdx;
     renderPc.velIdx        = engine_.velIdx;
     renderPc.particleCount = engine_.liveParticleCount();

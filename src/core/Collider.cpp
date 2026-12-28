@@ -1,7 +1,9 @@
-#include "Collider.h"
+#include "core/Collider.h"
 
 #include <algorithm>
 #include <cmath>
+
+namespace nebula {
 
 namespace {
 
@@ -110,3 +112,5 @@ LocalMeshSDF bakeLocalMeshSDF(const std::vector<MeshTriangle>& tris, uint32_t re
   grid.localMin += 0.5f * grid.cellSize;
   return grid;
 }
+
+} // namespace nebula

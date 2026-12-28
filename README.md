@@ -118,7 +118,7 @@ The Warp side (`benchmarks/warp/warp_bench.py`) builds the matching scene with `
 
 ## Examples
 
-One GIF per example in `examples/`. Every example takes its parameters on the command line (`--help`: gravity, resolution, solver iterations, …); the `pyro_*` examples are headless and dump `.pvox` voxels rendered by `tools/pyro_raymarch.py`.
+One GIF per example in `examples/`. Every example takes its parameters on the command line (`--help`: gravity, resolution, solver iterations, …); the `pyro_*` examples are headless and dump `.pvox` voxels rendered by `examples/pyro_raymarch.py`.
 
 ### Cloth (XPBD)
 
@@ -156,6 +156,22 @@ One GIF per example in `examples/`. Every example takes its parameters on the co
 <tr><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/db93238e-eb6c-4ba9-acc8-c6b87a1ebe09" alt="pyro_basic" width="360"></p><p align="center"><b><code>pyro_basic</code></b><br>Grid-based combustion/smoke with sources and a moving sphere obstacle (headless)</p></td><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/3d188b26-538c-43a5-8e09-027f5435a696" alt="pyro_explosion" width="360"></p><p align="center"><b><code>pyro_explosion</code></b><br>Ground-level explosion forming a mushroom cloud (headless)</p></td></tr>
 <tr><td width="50%" valign="top"><p align="center"><img src="https://github.com/user-attachments/assets/bb22bbb4-3361-4610-bfad-76d2e88b60a9" alt="pyro_cow_blast" width="360"></p><p align="center"><b><code>pyro_cow_blast</code></b><br>Dense blast wave hitting a cow-shaped STL obstacle (headless)</p></td><td></td></tr>
 </table>
+
+### LBM (lattice Boltzmann)
+
+Headless examples (no built-in renderer): physics only, writing VTK `.vti`
+(density / velocity / vorticity / solid mask) plus a statistics `.csv`.
+Render with PyVista: `uv run examples/lbm_view.py lbm_cavity2d.vti`.
+
+- `lbm_cavity2d` — 2D lid-driven cavity
+- `lbm_cylinder2d` — channel flow around a cylinder (Zou-He inlet/outlet,
+  momentum-exchange drag/lift in the CSV)
+- `lbm_cavity3d` — 3D lid-driven cavity
+
+All run on Vulkan compute only (no CPU solver) and take `--lattice`
+(D2Q5/D2Q9/D2Q13/D2Q17/D2Q21 or D3Q7/D3Q13/D3Q15/D3Q19/D3Q27/D3Q33/D3Q39),
+`--collision bgk|trt|regularized`, `--streaming aa|ab`,
+`--storage fp32|fp16`, `--steps`, `--re`, and more (`--help`).
 
 ---
 
@@ -223,11 +239,54 @@ Unlike the particle-based MPM/PBF solvers, this is an **Eulerian grid method** i
 6. **Pressure projection** (incompressibility): computes divergence and solves the Poisson equation with **Jacobi iteration** (`numJacobiIters` iterations) to remove divergence from the velocity field
 7. **Advection**: semi-Lagrangian advection of every channel from buffer A to buffer B
 
-It runs headless — with no particles or mesh to render — dumping every channel (density/temperature/fuel/flame/velocity/sdf) to a custom `.pvox` binary format, which is ray-marched and rendered offline in Python (`tools/pyro_raymarch.py`). Obstacle STLs can be rebuilt into an SDF at any interval via `MeshSDF.h`'s `buildMeshSDF()`, supporting moving/rotating obstacles (`pyro_basic`).
+It runs headless — with no particles or mesh to render — dumping every channel (density/temperature/fuel/flame/velocity/sdf) to a custom `.pvox` binary format, which is ray-marched and rendered offline in Python (`examples/pyro_raymarch.py`). Obstacle STLs can be rebuilt into an SDF at any interval via `MeshSDF.h`'s `buildMeshSDF()`, supporting moving/rotating obstacles (`pyro_basic`).
 
 ### 6. Bidirectional cloth↔fluid coupling (`MultiPhysicsEngine`)
 
 Combines the XPBD cloth solver and the PBF fluid solver into a single buffer set and GPU pipeline, adding a **coupling force pass** (`kCouplingCloth_`) between them. `enableCoupling` toggles the two-way interaction (fluid pushing cloth / cloth pushing fluid) on or off.
+
+
+### 7. Lattice Boltzmann method (`LBMEngine`)
+
+A weakly-compressible LBM solver for isothermal single-phase flow. All
+physics runs in Vulkan compute (`src/engine/lbm/LBMEngine`, shaders `shaders/lbm/*.comp`);
+there is no CPU solver. The host only builds initial conditions / boundary
+masks, controls dispatch, and writes VTK/CSV output. Even the initial
+equilibrium populations are built by a GPU init kernel.
+
+- **Lattices**: D2Q5 / D2Q9 / D2Q13 / D2Q17 / D2Q21 and D3Q7 / D3Q13 /
+  D3Q15 / D3Q19 / D3Q27 / D3Q33 / D3Q39, switchable at runtime in one binary
+  (shader variants via defines; Q/directions/weights are compile-time
+  constants in GLSL). Diffusion lattices (D2Q5/D3Q7) and multi-speed lattices
+  carry documented restrictions; invalid combinations (regularized/LES
+  without 4th-order isotropy, Zou-He on multi-speed lattices) are rejected
+  with explicit reasons.
+- **Collision**: BGK, TRT (magic parameter Lambda = 3/16), and regularized
+  (non-equilibrium part reconstructed from the stress tensor), with an
+  optional Smagorinsky LES eddy viscosity. Equilibrium, Guo forcing, moving
+  walls, and Zou-He are generalized to each lattice's cs^2.
+- **Streaming**: AB (two-grid push) or AA (in-place single buffer), fused
+  collide-stream, SoA layout in bindless SSBOs via `AttributeBuffer`.
+- **Boundaries/features**: periodic, halfway bounce-back solid mask (from
+  shapes/SDF), moving walls, Zou-He velocity inlet / density outlet, Guo
+  body forcing, sparse-brick skipping, single-GPU domain decomposition with
+  a halo-exchange kernel (AB only), and momentum-exchange solid forces with
+  GPU reduction.
+- **Memory**: macroscopic density/velocity are *not* stored resident; they are
+  recomputed on output. FP16 population storage (deviation form `f_i - w_i`,
+  FP32 arithmetic; native `uint16_t` SSBO when `VK_KHR_16bit_storage` is
+  available, `packHalf2x16` fallback otherwise) gives D3Q19 + AA + FP16 =
+  39 bytes/cell theoretical (FluidX3D nominal is 55, including resident
+  rho/u). See `docs/LBM.md` for the full bytes/cell table.
+- **Output**: VTK `.vti` (appended binary) + statistics CSV; visualization is
+  left to PyVista (`examples/lbm_view.py`). There is no built-in LBM renderer.
+
+Validation (all-lattice equilibrium moments / mass conservation / smoke,
+Poiseuille/Couette analytic profiles, Taylor-Green decay, lid-driven cavity
+vs Ghia et al. 1982, AA vs AB, sparse vs dense, decomposition vs single,
+FP16 native/packed vs FP32, Zou-He + solid force, high-Re LES stability)
+runs in `vulkan_tests`; the `lbm_*` examples print their MLUPS.
+See `docs/LBM.md`.
 
 ### Shared infrastructure: the spatial hash grid
 
@@ -246,7 +305,8 @@ src/
   core/          Vulkan context, compute pipelines, attribute buffers,
                  material parameters, colliders, MeshSDF, source emitters
   engine/        SimulationEngine (XPBD cloth), ClothSceneEngine, SoftBodyEngine,
-                 FluidEngine (PBF), MPMEngine, PyroEngine, MultiPhysicsEngine
+                 FluidEngine (PBF), MPMEngine, PyroEngine, MultiPhysicsEngine,
+                 LBMEngine (lattice Boltzmann, Vulkan compute only)
   graphics/      Render pipelines, cloth renderer
 shaders/         GLSL compute & graphics shaders (compiled to SPIR-V)
 examples/        Per-scene entry points (18 scenes)
@@ -274,7 +334,7 @@ tools/           .sb soft-body generation, STL terrain/cow/sphere generation, Py
 | Vulkan SDK | 1.3.280.1 (LunarG or Homebrew) |
 | Task | latest |
 | GLFW, GLM | via Homebrew or apt install |
-| Python 3 | for the `tools/` scripts, `pyro_raymarch.py`, and `tools/capture_sim.py` |
+| Python 3 | for the `tools/` scripts, `examples/pyro_raymarch.py`, and `tools/capture_sim.py` |
 
 Developed on macOS (MoltenVK) and Linux (Ubuntu 24.04; CI uses Mesa lavapipe, benchmarks on an NVIDIA GPU). Windows is untested.
 

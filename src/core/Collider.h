@@ -1,10 +1,12 @@
 #pragma once
-#include "MeshSDF.h" // MeshTriangle/closestPtOnTriangleを共有(ワールド空間ベイクのPyro用と同じ幾何プリミティブ)
+#include "core/MeshSDF.h" // MeshTriangle/closestPtOnTriangleを共有(ワールド空間ベイクのPyro用と同じ幾何プリミティブ)
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <vector>
+
+namespace nebula {
 
 // MeshSDF.h(ワールド空間・毎回全ドメイン再ベイク、Pyro障害物用)と異なり、こちらはメッシュローカル空間の小さいグリッドを一度だけ焼き、移動/回転はシェーダー側で毎フレームクォータニオン変換して参照する(MPMのColliderPrimitive MESH_SDF用)。
 struct LocalMeshSDF {
@@ -201,3 +203,5 @@ inline void ColliderSet::addCapsule(glm::vec3 start, glm::vec3 axisVec, float ra
   p.friction    = friction;
   primitives_.push_back(p);
 }
+
+} // namespace nebula

@@ -1,9 +1,11 @@
 #include "PhysicsHarness.h"
-#include "Domain.h"
-#include "ForceShaderCompiler.h"
+#include "core/Domain.h"
+#include "core/ForceShaderCompiler.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+
+namespace nebula {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -76,6 +78,7 @@ void PhysicsHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::
   posIdx_     = attrBuf_.addAttribute("P", sizeof(glm::vec4), cfg.N);
   velIdx_     = attrBuf_.addAttribute("v", sizeof(glm::vec4), cfg.N);
   predPIdx_   = attrBuf_.addAttribute("predP", sizeof(glm::vec4), cfg.N);
+  predPNeighborIdx_ = attrBuf_.addAttribute("predPSnap", sizeof(glm::vec4), cfg.N);
   invMIdx_    = attrBuf_.addAttribute("invMass", sizeof(glm::vec4), cfg.N);
   typeFIdx_   = attrBuf_.addAttribute("typeFlag", sizeof(uint32_t), cfg.N);
   cellCntIdx_ = attrBuf_.addAttribute("cellCnt", sizeof(uint32_t), nCells_);
@@ -119,21 +122,21 @@ void PhysicsHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::
   // Load shaders
   auto load = [&](ComputePipeline& k, const char* name) { k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name); };
   {
-    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "predict.comp");
+    std::vector<uint32_t> spirv = ForceShaderCompiler::compile(forces_, "pbd/predict.comp");
     kPredict_.initFromSpirv(ctx.device, attrBuf_.descriptorSetLayout, spirv);
   }
-  load(kSdf_, "sdf_collision.comp.spv");
-  load(kScanLoc_, "hash_scan_local.comp.spv");
-  load(kScanGlob_, "hash_scan_global.comp.spv");
-  load(kAddBase_, "hash_add_base.comp.spv");
-  load(kSolveSt_, "solve_stretch.comp.spv");
-  load(kSdfVel_, "sdf_collision_velocity.comp.spv"); // 末尾のkSdf_+kUpdateVel_を統合
+  load(kSdf_, "pbd/sdf_collision.comp.spv");
+  load(kScanLoc_, "pbd/hash_scan_local.comp.spv");
+  load(kScanGlob_, "pbd/hash_scan_global.comp.spv");
+  load(kAddBase_, "pbd/hash_add_base.comp.spv");
+  load(kSolveSt_, "pbd/solve_stretch.comp.spv");
+  load(kSdfVel_, "pbd/sdf_collision_velocity.comp.spv"); // 末尾のkSdf_+kUpdateVel_を統合
 
   // 空間ハッシュ近傍探索シェーダー (cellId()/mortonAxisTriples() 使用) はアダプティブ
   // (直方体)Morton定数をドメイン形状から算出し#defineで注入する必要があるため、
   // 実行時コンパイルする (FluidEngine::init() 等と同じ理由・同じパターン)。
   // このハーネスは常に立方体ドメイン (gridRes 一律) を想定している。
-  const domain::AdaptiveMortonParams morton                            = domain::computeAdaptiveMortonParams(glm::uvec3(cfg.gridRes));
+  const detail::AdaptiveMortonParams morton                            = detail::computeAdaptiveMortonParams(glm::uvec3(cfg.gridRes));
   const std::vector<std::pair<std::string, std::string>> mortonDefines = {
     {"ADAPTIVE_MASK", std::to_string(morton.mask) + "u"},      {"ADAPTIVE_COMMON_BITS", std::to_string(morton.commonBits) + "u"}, {"ADAPTIVE_SHIFT_X", std::to_string(morton.shiftX) + "u"},
     {"ADAPTIVE_SHIFT_Y", std::to_string(morton.shiftY) + "u"}, {"ADAPTIVE_SHIFT_Z", std::to_string(morton.shiftZ) + "u"},
@@ -141,9 +144,9 @@ void PhysicsHarness::init(const HeadlessCtx& ctx, const Config& cfg, const std::
   auto loadAdaptive = [&](ComputePipeline& k, const std::string& name) {
     k.init(ctx.device, attrBuf_.descriptorSetLayout, shaderDir + "/" + name + ".spv", mortonDefines);
   };
-  loadAdaptive(kHashCnt_, "hash_count.comp");
-  loadAdaptive(kSort_, "hash_sort.comp");
-  loadAdaptive(kSolveDen_, "solve_density.comp");
+  loadAdaptive(kHashCnt_, "pbd/hash_count.comp");
+  loadAdaptive(kSort_, "pbd/hash_sort.comp");
+  loadAdaptive(kSolveDen_, "pbd/solve_density.comp");
 }
 
 // ── recordSubstep ─────────────────────────────────────────────────────────────
@@ -152,10 +155,11 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
   auto ds = attrBuf_.descriptorSet;
   auto N  = cfg_.N;
 
-  SimPC pc{};
+  detail::SimPC pc{};
   pc.posIdx            = posIdx_;
   pc.velIdx            = velIdx_;
   pc.predPIdx          = predPIdx_;
+  pc.predPNeighborIdx      = predPNeighborIdx_;
   pc.invMassIdx        = invMIdx_;
   pc.typeFlagIdx       = typeFIdx_;
   pc.cellCountIdx      = cellCntIdx_;
@@ -208,7 +212,7 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
         pc.batchEdgeEnd   = end;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kSolveSt_.pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kSolveSt_.pipelineLayout, 0, 1, &ds, 0, nullptr);
-        vkCmdPushConstants(cmd, kSolveSt_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &pc);
+        vkCmdPushConstants(cmd, kSolveSt_.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(detail::SimPC), &pc);
         vkCmdDispatch(cmd, ((end - start) + 255u) / 256u, 1, 1);
         computeBarrier(cmd);
       };
@@ -237,6 +241,19 @@ void PhysicsHarness::recordSubstep(VkCommandBuffer cmd, float subDt) {
     computeBarrier(cmd);
     kSort_.dispatch(cmd, ds, pc, N);
     computeBarrier(cmd);
+    // 近傍読み用 Jacobi スナップショット (predP -> predPSnap)
+    {
+      VkMemoryBarrier b{};
+      b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+      VkBufferCopy region{0, 0, VkDeviceSize(N) * sizeof(glm::vec4)};
+      vkCmdCopyBuffer(cmd, attrBuf_.getBuffer("predP"), attrBuf_.getBuffer("predPSnap"), 1, &region);
+      b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
     kSolveDen_.dispatch(cmd, ds, pc, N);
     computeBarrier(cmd);
 
@@ -289,3 +306,5 @@ void PhysicsHarness::cleanup() {
   kSdfVel_.cleanup();
   attrBuf_.cleanup();
 }
+
+} // namespace nebula

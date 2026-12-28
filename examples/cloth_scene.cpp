@@ -1,8 +1,8 @@
 #include "App.h"
 #include "core/Force.h"
-#include "engine/ClothConstraint.h"
-#include "engine/ClothMesh.h"
-#include "engine/ClothSceneEngine.h"
+#include "engine/cloth/ClothConstraint.h"
+#include "engine/cloth/ClothMesh.h"
+#include "engine/cloth/ClothSceneEngine.h"
 #include "graphics/ClothRenderer.h"
 #include "graphics/GraphicsPipeline.h"
 
@@ -15,6 +15,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -165,7 +167,7 @@ private:
       clothRenderers_[i].uploadIndices(meshTriIndices_[i], base_.ctx.graphicsCommandPool, base_.ctx.graphicsQueue);
     }
 
-    particlePipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    particlePipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     base_.createFrameData();
   }
@@ -233,7 +235,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx           = engine_.posIdx;
     pc.velIdx           = engine_.velIdx;
     pc.particleCount    = engine_.totalParticleCount();

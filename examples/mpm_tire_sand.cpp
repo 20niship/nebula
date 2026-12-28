@@ -1,8 +1,8 @@
 #include "App.h"
-#include "Collider.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "engine/mpm/MaterialParams.h"
 #include "core/Profiling.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -153,7 +155,7 @@ private:
 
     placeSand(sandNx, sandNy, sandLayers);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
     base_.createFrameData();
   }
 
@@ -206,7 +208,7 @@ private:
     sc.extent = base_.ctx.swapchainExtent;
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx        = engine_.posIdx;
     renderPc.velIdx        = engine_.velIdx;
     renderPc.particleCount = engine_.liveParticleCount();

@@ -1,8 +1,10 @@
 // FragmentSolver (結合した剛体欠片) のテスト。CPU のみ
-#include "engine/FragmentSolver.h"
+#include "engine/fragment/FragmentSolver.h"
 #include <doctest/doctest.h>
 #include <glm/glm.hpp>
 #include <vector>
+
+using namespace nebula;
 
 namespace {
 constexpr float kR = 0.001f, kM = 6e-6f;

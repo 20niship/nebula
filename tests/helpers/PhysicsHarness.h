@@ -1,15 +1,17 @@
 #pragma once
-#include "AttributeBuffer.h"
-#include "ComputePipeline.h"
-#include "Force.h"
+#include "core/AttributeBuffer.h"
+#include "core/ComputePipeline.h"
+#include "core/Force.h"
 #include "HeadlessCtx.h"
-#include "SimPC.h"
+#include "core/SimPC.h"
 #include <cstdint>
 #include <cstring>
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace nebula {
 
 // GPU XPBD physics harness for headless tests.
 // Handles rope/string (with stretch edges) and particle-box/fluid (without edges),
@@ -62,7 +64,7 @@ private:
   uint32_t nGroups_ = 0;
 
   AttributeBuffer attrBuf_;
-  uint32_t posIdx_ = 0, velIdx_ = 0, predPIdx_ = 0;
+  uint32_t posIdx_ = 0, velIdx_ = 0, predPIdx_ = 0, predPNeighborIdx_ = 0;
   uint32_t invMIdx_ = 0, typeFIdx_ = 0;
   uint32_t cellCntIdx_ = 0, cellOffIdx_ = 0, sortedIdx_ = 0;
   uint32_t edgesIdx_ = 0, lambdaIdx_ = 0;
@@ -81,3 +83,5 @@ private:
   void computeBarrier(VkCommandBuffer cmd);
   void fillBarrier(VkCommandBuffer cmd, VkBuffer buf);
 };
+
+} // namespace nebula

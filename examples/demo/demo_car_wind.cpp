@@ -3,9 +3,9 @@
 // ("TRC1" 形式: ヘッダ + steps x M x {xyz, gen})。車 (SDF) は car/make_car.py が手続き生成する。Blender 側は car/render_car.py。
 // 格子は既定 1024x512x256 (風下 x 幅 x 高さ。Z-up)。車は高さ方向に薄く、自転すると幅方向に約 4.8m 掃くので、高さに 256・幅に 512 を割り当てる
 // (高さに 512 を割り当てるとセルは 2cm 止まり)。Pyro のバッファは線形配置 (nx*ny*nz = 約 1.34 億セル) で、速度場しか使わないので
-// 密度・温度・燃料・炎・渦度のバッファを持たず (PyroEngine::kChVelocityOnly) 1 セル約 44 byte、合計約 10.3GB で 12GB GPU に載る (全チャンネルだと約 20.7GB)。
+// 密度・温度・燃料・炎・渦度のバッファを持たず (config.scalars = false ほか) 1 セル約 44 byte、合計約 10.3GB で 12GB GPU に載る (全チャンネルだと約 20.7GB)。
 #include "core/MeshSDF.h"
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -19,6 +19,8 @@
 #include <filesystem>
 #include <random>
 #include <thread>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -123,15 +125,11 @@ int main(int argc, char* argv[]) {
     PyroEngine e;
     e.domainSize  = domain;
     e.cellSize    = a.cell;
-    e.maxEmitters = 8;
-    e.channels    = PyroEngine::kChVelocityOnly;  // 風洞は速度場だけ。メモリを半分にする
+    // 風洞は速度場だけ。メモリを抑えるためスカラー場・MacCormack・マルチグリッドの作業領域を持たない
+    e.config.scalars = e.config.combustion = e.config.expansion = e.config.vorticity = false;
+    e.config.macCormack = e.config.multigrid = e.config.groundBlock = false;
     e.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
-    e.numPressureIters       = a.iters;
-    e.pc_.openBoundaryMask   = 1u | 2u | 4u | 8u | 32u;  // 地面以外は開放
-    e.pc_.buoyancyAlpha      = 0.0f;
-    e.pc_.buoyancyBeta       = 0.0f;
-    e.pc_.vorticityEps       = 0.0f;
-    e.pc_.densityDissipation = 0.02f;
+    e.config.pressureIters = a.iters; // 既定の openBoundaryMask は地面以外が開放
     PyroEngine::RigidBodyState car;  // 車は鉛直軸まわりに一定角速度で自転する (任意の軸・並進も同じ API で表せる)
     car.position        = {pivot.x, pivot.y, 0.0f};
     car.angularVelocity = {0.0f, 0.0f, a.omega};
@@ -140,14 +138,16 @@ int main(int argc, char* argv[]) {
     // 圧力ソルバ (Gauss-Seidel) は大域的な圧力場の収束が遅いため、最初の数十ステップだけ領域全体を一様流へ寄せ、車の周りの局所補正だけ解かせる。
     auto init            = std::make_shared<AABBEmitter>();
     init->center         = domain * 0.5f;
-    init->size           = domain;
+    init->size           = domain * 1.5f; // 端まで一様に (形の縁はなめらかに減衰する)
     init->inflowVelocity = {a.wind, 0.0f, 0.0f};
+    init->velRate        = 5.0f;
     init->step_count     = 45;
     e.addEmitter(init);
     auto fan            = std::make_shared<AABBEmitter>();  // 上流の断面全体を風速に保つ
     fan->center         = {0.15f * a.cell * 20.0f, domain.y * 0.5f, domain.z * 0.5f};
-    fan->size           = {0.3f, domain.y - 0.1f, domain.z - 0.1f};
+    fan->size           = {0.45f, domain.y * 1.5f, domain.z * 1.5f};
     fan->inflowVelocity = {a.wind, 0.0f, 0.0f};
+    fan->velRate        = 5.0f;
     e.addEmitter(fan);
 
     // ── トレーサ (格子速度に乗せて流し、軌跡を記録) ──

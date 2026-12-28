@@ -5,12 +5,12 @@
 // 色の濃淡 *.shade (粒子ごとに 1 バイト。焼きむらとチョコ片。初期位置から決めて粒子と一緒に動く。描画だけで使い、物性は変えない) と pestle.txt (frame, 先端球の中心, 軸の向き)。
 // 末尾の状態は crumbs.bin (demo_cookie_latte がマグへ移す欠片) に書く: u32 粒子数, f32 粒子間隔, 粒子ごとに f32×3 位置 + u32 材料番号。
 // 形状はすべて式で定義し、メッシュや画像は使わない。描画はライブラリの外で行う。
-#include "Collider.h"
-#include "Force.h"
-#include "MaterialParams.h"
+#include "core/Collider.h"
+#include "core/Force.h"
+#include "engine/mpm/MaterialParams.h"
 #include "NbpDump.h"
-#include "engine/FragmentSolver.h"
-#include "engine/MPMEngine.h"
+#include "engine/fragment/FragmentSolver.h"
+#include "engine/mpm/MPMEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -20,6 +20,8 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+
+using namespace nebula;
 
 struct Args : public argparse::Args {
   std::string& out   = kwarg("out", "output directory").set_default(std::string("out/cookie_crush"));

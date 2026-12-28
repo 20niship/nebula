@@ -1,0 +1,232 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// collider_common.glsl の MESH_SDF マクロが使う読み取り (bindless 経由)
+float readFloat(uint bufIdx, uint wordIdx) { return lbmBufReadF32(bufIdx, wordIdx); }
+#include "common/collider_common.glsl"
+
+// 移動・回転 Collider の flags 再構築 (毎ステップ、lbm_step.comp の直前)。
+// 静的 flags (pc.macroIdx = baseFlags: 固体マスク・非活性・ghost を含む
+// ホスト構築分) を土台に、ColliderPrimitive 配列 (pc.colliderIdx、
+// pc.brickSize = 個数) の SDF で内部セル (halo 込み) ごとに固体判定を
+// GPU で作り直す。CPU は毎ステップ flags を作らない (プリミティブ配列の
+// アップロードのみ)。あわせて:
+//   - セルごとの壁速度 v + omega x r を格子単位で pc.wallVelIdx へ書く
+//     (lbm_step.comp の LBM_COLLIDERS 経路が反射補正に使う)
+//   - 内部セル印 0x80 を付け直す (全近傍がドメイン内の流体セル)
+//   - 固体から流体に戻った担当セルは、直前の壁速度の平衡分布 (rho=1) で
+//     人口を埋め直す
+// flags は 1 byte/cell の詰め込み配置なので、1 スレッドが 1 格納ワード
+// (FP16 native は uint16 = 2 セル、それ以外は uint32 = 4 セル) 分を
+// まとめて書いて競合を避ける。pc.totalCells = ワード数。
+// pc.faceParam[0] = (原点 [m], cellSize [m])、
+// pc.faceParam[1].x = dt / cellSize (物理速度 → 格子速度)。
+// pc.parity はこのステップの相 (AA の埋め直しスロット決定用)。
+layout(local_size_x = LBM_WORKGROUP) in;
+
+float primF(uint base, uint field) { return lbmBufReadF32(pc.colliderIdx, base + field); }
+
+// 点 p [m] における全コライダーの最小 SDF と、その壁速度 [m/s]。
+// 内部 (sdf < 0) のときだけ壁速度に意味がある。反発・摩擦係数は LBM の
+// bounce-back (no-slip) では使わない。
+float evalColliders(vec3 p, out vec3 wallVelPhys) {
+    float best = 1e30;
+    wallVelPhys = vec3(0.0);
+    for (uint ci = 0u; ci < pc.brickSize; ++ci) {
+        uint base = ci * 24u;
+        uint type = lbmBufReadU32(pc.colliderIdx, base + 0u);
+        vec3 pos = vec3(primF(base, 1u), primF(base, 2u), primF(base, 3u));
+        vec3 nrm = vec3(primF(base, 4u), primF(base, 5u), primF(base, 6u));
+        float radius = primF(base, 7u);
+        vec3 vel = vec3(primF(base, 8u), primF(base, 9u), primF(base, 10u));
+        vec3 n;
+        float sdf;
+        vec3 omega = vec3(0.0);
+        if (type == COLL_PLANE) {
+            sdf = planeSDF(p, pos, nrm, n);
+        } else if (type == COLL_SPHERE) {
+            sdf = sphereSDF(p, pos, radius, n);
+        } else if (type == COLL_BOX) {
+            vec4 q = vec4(primF(base, 16u), primF(base, 17u), primF(base, 18u), primF(base, 19u));
+            omega = vec3(primF(base, 20u), primF(base, 21u), primF(base, 22u));
+            sdf = boxSDF(p, pos, nrm, q, n);
+        } else if (type == COLL_CAPSULE) {
+            sdf = capsuleSDF(p, pos, nrm, radius, n);
+        } else if (type == COLL_CYLINDER) {
+            vec4 q = vec4(primF(base, 16u), primF(base, 17u), primF(base, 18u), primF(base, 19u));
+            omega = vec3(primF(base, 20u), primF(base, 21u), primF(base, 22u));
+            sdf = cylinderSDF(p, pos, radius, nrm.z, q, n);
+        } else { // COLL_MESH_SDF: ローカル SDF グリッドを姿勢変換して参照
+            vec4 q = vec4(primF(base, 16u), primF(base, 17u), primF(base, 18u), primF(base, 19u));
+            omega = vec3(primF(base, 20u), primF(base, 21u), primF(base, 22u));
+            uint sdfBufIdx = lbmBufReadU32(pc.colliderIdx, base + 13u);
+            uint res = lbmBufReadU32(pc.colliderIdx, base + 14u);
+            vec3 localP = quatRotate(quatConj(q), p - pos);
+            vec3 nLocal;
+            MESH_SDF_SAMPLE(sdfBufIdx, localP, nrm, radius, res, sdf, nLocal)
+            n = quatRotate(q, nLocal);
+        }
+        if (sdf < best) {
+            best = sdf;
+            wallVelPhys = vel + cross(omega, p - pos);
+        }
+    }
+    return best;
+}
+
+void main() {
+    uint gid = lbmGid();
+    if (gid >= pc.totalCells) return;
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+    const uint cellsPerWord = 2u;
+#else
+    const uint cellsPerWord = 4u;
+#endif
+    // 担当セル添字の列挙。通常は格納ワード単位 (競合回避)、
+    // LBM_COLLIDER_AABB (既定) は物体 AABB 箱の中だけを dispatch する
+    // (faceParam[1].yzw = 箱最小内部座標、[2].x = x 方向スレッド数、
+    // [2].yz = 箱 y/z サイズ (ホスト側 float 配列では [5..10])。FP16 native は x 2 セル/スレッドで
+    // ワードを丸ごと書き、それ以外は 1 セル/スレッドで atomic バイト更新)。
+    uint idxs[4];
+    uint cellCount;
+    uint wordIdx = gid;
+#ifdef LBM_COLLIDER_AABB
+    {
+        uint countX = uint(pc.faceParam[2].x);
+        uint sizeY = uint(pc.faceParam[2].y);
+        uint ux = gid % countX;
+        uint t = gid / countX;
+        ivec3 lo = ivec3(int(pc.faceParam[1].y), int(pc.faceParam[1].z),
+                         int(pc.faceParam[1].w));
+#if defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE)
+        ivec3 internal = lo + ivec3(int(ux * 2u), int(t % sizeY), int(t / sizeY));
+        uint base = uint(internal.x) + pc.ix * (uint(internal.y) + pc.iy * uint(internal.z));
+        idxs[0] = base;
+        idxs[1] = base + 1u;
+        cellCount = 2u;
+        wordIdx = base >> 1;
+#else
+        ivec3 internal = lo + ivec3(int(ux), int(t % sizeY), int(t / sizeY));
+        idxs[0] = uint(internal.x) + pc.ix * (uint(internal.y) + pc.iy * uint(internal.z));
+        cellCount = 1u;
+#endif
+    }
+#else
+    cellCount = cellsPerWord;
+    for (uint k = 0u; k < cellsPerWord; ++k) idxs[k] = gid * cellsPerWord + k;
+#endif
+    uint internalCells = lbmInternalCells();
+    vec3 origin = pc.faceParam[0].xyz;
+    float cellSize = pc.faceParam[0].w;
+    float velScale = pc.faceParam[1].x; // dt / cellSize
+    vec3 solidVel = vec3(pc.solidVelX, pc.solidVelY, pc.solidVelZ);
+    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    // 近傍セル中心までの最大距離。これより SDF が大きければ近傍も全て
+    // コライダー外なので、内部セル判定で近傍ごとの SDF 評価を省ける。
+    float maxNeighborDist = 0.0;
+    for (int i = 0; i < LBM_Q; ++i)
+        maxNeighborDist = max(maxNeighborDist, length(vec3(LBM_E[i])));
+    maxNeighborDist *= cellSize;
+
+    uint packed = 0u;
+    for (uint k = 0u; k < cellCount; ++k) {
+        uint idx = idxs[k];
+        if (idx >= internalCells) break;
+        uint x = idx % pc.ix;
+        uint t = idx / pc.ix;
+        ivec3 internal = ivec3(int(x), int(t % pc.iy), int(t / pc.iy));
+        ivec3 cell = internal - lbmHaloVec(); // 担当セル座標 (halo は負/超過)
+        ivec3 global = lbmGlobalCoord(cell);
+        uint baseFlag = lbmFlagFrom(pc.macroIdx, idx) & LBM_FLAG_TYPE_MASK;
+        uint prevFlag = lbmFlag(idx);
+        vec3 prevWallVel = lbmWallVel(idx);
+
+        uint newFlag;
+        vec3 wallVel = vec3(0.0);
+        if (baseFlag == LBM_GHOST_WALL || baseFlag == LBM_GHOST_ZOUHE_VEL ||
+            baseFlag == LBM_GHOST_ZOUHE_DEN || baseFlag == LBM_INACTIVE) {
+            // ドメイン外 ghost と非活性は静的 flags のまま (面速度は
+            // lbm_step.comp が faceParam から取る)
+            newFlag = baseFlag;
+        } else {
+            // 周期軸の halo セルは巻き戻した全体座標で評価する
+            ivec3 evalGlobal = lbmWrapGlobal(global);
+            vec3 p = origin + (vec3(evalGlobal) + 0.5) * cellSize;
+            vec3 wallVelPhys;
+            float sdf = evalColliders(p, wallVelPhys);
+            if (sdf < 0.0) {
+                newFlag = LBM_SOLID;
+                wallVel = wallVelPhys * velScale;
+            } else if (baseFlag == LBM_SOLID) {
+                newFlag = LBM_SOLID; // 静的固体マスク
+                wallVel = solidVel;
+            } else {
+                newFlag = LBM_FLUID;
+                bool owned = lbmCellInDomain(cell);
+                if (owned && prevFlag == LBM_SOLID) {
+                    // 固体から流体に戻ったセル: 直前の壁速度の平衡分布で
+                    // 埋め直す (rho=1)。AA の相に応じたスロットへ書く。
+                    for (int i = 0; i < LBM_Q; ++i)
+                        lbmSetPop(cell, i, lbmEquilibrium(i, 1.0, prevWallVel));
+                }
+                if (owned) {
+                    // 内部セル印: 全近傍が流体セルか。周期境界の外の近傍は
+                    // 巻き戻し先が流体なら fast に入れる (halo コピー pass が
+                    // 反対側とつなぐ)。非周期面・固体・ghost が近傍にある
+                    // セルは slow path のまま。
+                    bool fast = true;
+                    for (int i = 0; i < LBM_Q && fast; ++i) {
+                        ivec3 ng = global + LBM_E[i];
+                        for (int a = 0; a < 3; ++a) {
+                            int c = (a == 0) ? ng.x : (a == 1) ? ng.y : ng.z;
+                            int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+                            if (c >= 0 && c < n) continue;
+#ifdef LBM_BENCH_NO_PERIODIC_FAST
+                            fast = false;
+#else
+                            if ((pc.modeFlags & (1u << (8u + uint(a)))) == 0u ||
+                                n <= 2 * LBM_MAX_SPEED)
+                                fast = false;
+#endif
+                        }
+                        if (!fast) break;
+                        uint nIdx = lbmInternalIndex(cell + LBM_E[i]);
+                        if ((lbmFlagFrom(pc.macroIdx, nIdx) & LBM_FLAG_TYPE_MASK) != LBM_FLUID) {
+                            fast = false;
+                            break;
+                        }
+                        if (sdf <= maxNeighborDist) {
+                            // 周期軸は巻き戻し先で評価する (decomposition 時も
+                            // lbmWrapGlobal は巻き戻さないため手で巻く)
+                            ivec3 wrapped = ng;
+                            for (int a = 0; a < 3; ++a) {
+                                if ((pc.modeFlags & (1u << (8u + uint(a)))) == 0u) continue;
+                                int c = (a == 0) ? wrapped.x : (a == 1) ? wrapped.y : wrapped.z;
+                                int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+                                if (c < 0) c += n;
+                                else if (c >= n) c -= n;
+                                if (a == 0) wrapped.x = c;
+                                else if (a == 1) wrapped.y = c;
+                                else wrapped.z = c;
+                            }
+                            vec3 np = origin + (vec3(wrapped) + 0.5) * cellSize;
+                            vec3 dummy;
+                            if (evalColliders(np, dummy) < 0.0) fast = false;
+                        }
+                    }
+                    if (fast) newFlag |= LBM_FLAG_FAST;
+                }
+            }
+        }
+        lbmWriteWallVel(idx, wallVel);
+        packed |= (newFlag & 0xffu) << (k * 8u);
+    }
+#if defined(LBM_COLLIDER_AABB) && !(defined(LBM_STORAGE_FP16) && defined(LBM_FP16_NATIVE))
+    // 1 セル/スレッド: 自分のバイトだけ atomic で差し替える (他バイトの
+    // And/Or と干渉しない)。チャンク選択は lbm_common.glsl 内に閉じる。
+    lbmAtomicWriteFlagByte(pc.flagsIdx, idxs[0], packed & 0xffu);
+#else
+    lbmWriteFlagWord(pc.flagsIdx, wordIdx, packed);
+#endif
+}

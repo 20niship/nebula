@@ -4,11 +4,11 @@
  * 可視化は不要 (ウィンドウ/ImGui なし)。複数の Emitter (炎/煙の発生源、位置違い・
  * 一部は移動) + 1個の移動 STL 障害物 (--obstacle-rebuild-interval フレームごとに
  * SDF 再構築) を設定し、--n-frames 回 step() を回して --dump-every フレームごとに
- * ボクセルを .pvox としてダンプする。可視化は tools/pyro_raymarch.py (Python) 側で行う。
+ * ボクセルを .pvox としてダンプする。可視化は examples/pyro_raymarch.py (Python) 側で行う。
  */
 
 #include "core/MeshSDF.h"
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
@@ -55,23 +57,16 @@ int main(int argc, char* argv[]) {
     engine.cellSize   = args.cell_size;
     engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADER_DIR_STR);
 
-    engine.numSubsteps           = args.substeps;
-    engine.numPressureIters      = args.pressure_iters;
-    engine.pc_.vorticityEps      = args.vorticity_eps;
-    engine.pc_.buoyancyAlpha     = 1.2f;
-    engine.pc_.buoyancyBeta      = 0.4f;
-    engine.pc_.ambientTemp       = 0.0f;
-    engine.pc_.densityDissipation = 0.05f;
-    engine.pc_.tempDissipation   = 0.2f;
+    engine.config.substeps      = args.substeps;
+    engine.config.pressureIters = args.pressure_iters; // multigrid=false のとき
+    engine.config.vorticityEps  = args.vorticity_eps;
     // 燃焼 (fire) パラメータ
-    engine.pc_.ignitionTemp      = 0.5f;
-    engine.pc_.burnRate          = 1.5f;
-    engine.pc_.heatRelease       = 4.0f;
-    engine.pc_.smokeYieldPerFuel = 2.0f;
-    engine.pc_.flameBrightness   = 3.0f;
+    engine.config.burnRate  = 1.5f;
+    engine.config.heatK     = 900.0f;
+    engine.config.sootYield = 2.0f;
 
     // issue #30 デモ: Pyroは従来wind非対応だったが、addForce()で任意方向の風を
-    // 浮力(buoyancyAlpha/Beta)と独立に追加できる。--wind-x/--wind-y で指定。
+    // 浮力(BuoyancyForce)と独立に追加できる。--wind-x/--wind-y で指定。
     if(args.wind_x != 0.0f || args.wind_y != 0.0f) {
       engine.addForce(ConstantWindForce::FromDirection({args.wind_x, args.wind_y, 0.0f}, 1.0f));
       std::printf("風を追加: wind=(%.2f, %.2f, 0)\n", args.wind_x, args.wind_y);
@@ -86,7 +81,8 @@ int main(int argc, char* argv[]) {
       fire1->radius          = W.x * 0.06f;
       fire1->inflowVelocity  = {0.0f, 0.0f, 2.0f};
       fire1->densityRate     = 0.5f;
-      fire1->temperatureRate = 3.0f;
+      fire1->temperature     = 600.0f;
+      fire1->velRate         = 5.0f;
       fire1->fuelRate        = 2.0f;
       fire1->step_count      = 0; // 無限
       engine.addEmitter(fire1);
@@ -97,7 +93,8 @@ int main(int argc, char* argv[]) {
       fire2->center_vel      = {0.0f, 0.3f, 0.0f}; // Y方向へゆっくり移動
       fire2->inflowVelocity  = {0.0f, 0.0f, 1.8f};
       fire2->densityRate     = 0.4f;
-      fire2->temperatureRate = 2.5f;
+      fire2->temperature     = 500.0f;
+      fire2->velRate         = 5.0f;
       fire2->fuelRate        = 1.6f;
       fire2->step_count      = 0;
       engine.addEmitter(fire2);
@@ -110,7 +107,8 @@ int main(int argc, char* argv[]) {
       smoke3->center_vel      = {0.15f, 0.0f, 0.0f}; // X方向へ移動 (燃料なし、煙のみ)
       smoke3->inflowVelocity  = {0.0f, 0.0f, 1.0f};
       smoke3->densityRate     = 0.6f;
-      smoke3->temperatureRate = 0.8f;
+      smoke3->temperature     = 160.0f;
+      smoke3->velRate         = 5.0f;
       smoke3->fuelRate        = 0.0f;
       smoke3->step_count      = 0;
       engine.addEmitter(smoke3);

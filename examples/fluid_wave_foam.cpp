@@ -5,9 +5,9 @@
 #include "FluidStats.h"
 #include "core/Emitter.h"
 #include "core/Force.h"
-#include "engine/BoundaryParticles.h"
-#include "engine/FLIPEngine.h"
-#include "engine/FluidEngine.h"
+#include "engine/fluid/BoundaryParticles.h"
+#include "engine/flip/FLIPEngine.h"
+#include "engine/fluid/FluidEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 #include <vk_mem_alloc.h>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 static const std::string ASSET_DIR_STR  = ASSET_DIR;
@@ -226,13 +228,13 @@ private:
     if(cfg.halfVec4 || cfg.halfVec4Vel) {
       // vがpackHalf2x16詰めのため、静的SPV(FP32想定)のままだとストライド不一致でゴミ値を読む。FluidEngine::init()のextraForceDefines_と同じ判定。
       const std::vector<std::pair<std::string, std::string>> halfDefines = cfg.halfVec4 ? std::vector<std::pair<std::string, std::string>>{{"HALF_VEC4", "1"}, {"HALF_VEC4_V", "1"}} : std::vector<std::pair<std::string, std::string>>{{"HALF_VEC4_V", "1"}};
-      auto fluidVert                                                     = ComputePipeline::compileShader("fluid_particle_wave.vert", halfDefines, /*isVertexShader=*/true);
-      auto foamVert                                                      = ComputePipeline::compileShader("foam_particle_wave.vert", halfDefines, /*isVertexShader=*/true);
-      graphicsPipe_.initVertFromSpirv(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, fluidVert, SHADER_DIR_STR + "/fluid.frag.spv");
-      foamGraphicsPipe_.initVertFromSpirv(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, foamVert, SHADER_DIR_STR + "/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
+      auto fluidVert                                                     = ComputePipeline::compileShader("render/fluid_particle_wave.vert", halfDefines, /*isVertexShader=*/true);
+      auto foamVert                                                      = ComputePipeline::compileShader("render/foam_particle_wave.vert", halfDefines, /*isVertexShader=*/true);
+      graphicsPipe_.initVertFromSpirv(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, fluidVert, SHADER_DIR_STR + "/render/fluid.frag.spv");
+      foamGraphicsPipe_.initVertFromSpirv(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, foamVert, SHADER_DIR_STR + "/render/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
     } else {
-      graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle_wave.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
-      foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/foam_particle_wave.vert.spv", SHADER_DIR_STR + "/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
+      graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle_wave.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
+      foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/foam_particle_wave.vert.spv", SHADER_DIR_STR + "/render/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
     }
 
     base_.createFrameData();
@@ -270,8 +272,8 @@ private:
     src->step_count         = -1;
     flipEngine_.addEmitter(src);
 
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, flipEngine_.descriptorSetLayout, SHADER_DIR_STR + "/fluid_particle_wave.vert.spv", SHADER_DIR_STR + "/fluid.frag.spv");
-    foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, flipEngine_.descriptorSetLayout, SHADER_DIR_STR + "/foam_particle_wave.vert.spv", SHADER_DIR_STR + "/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, flipEngine_.descriptorSetLayout, SHADER_DIR_STR + "/render/fluid_particle_wave.vert.spv", SHADER_DIR_STR + "/render/fluid.frag.spv");
+    foamGraphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, flipEngine_.descriptorSetLayout, SHADER_DIR_STR + "/render/foam_particle_wave.vert.spv", SHADER_DIR_STR + "/render/foam.frag.spv", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, /*enableBlend=*/true);
     base_.createFrameData();
   }
 
@@ -354,7 +356,7 @@ private:
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     if(flip_) {
-      SimPC fpc{};
+      detail::SimPC fpc{};
       fpc.posIdx        = flipEngine_.posIdx;
       fpc.velIdx        = flipEngine_.velIdx;
       fpc.worldMin      = glm::vec3(0.0f);
@@ -363,7 +365,7 @@ private:
       fpc.particleCount = flipEngine_.liveParticleCount();
       graphicsPipe_.draw(cmd, flipEngine_.descriptorSet, fpc, fpc.particleCount);
       if(flipEngine_.foamEnabled) {
-        SimPC foamPc{};
+        detail::SimPC foamPc{};
         foamPc.posIdx        = flipEngine_.foamPosIdx();
         foamPc.velIdx        = flipEngine_.foamVelIdx();
         foamPc.typeFlagIdx   = flipEngine_.foamKindIdx();
@@ -378,7 +380,7 @@ private:
       return;
     }
 
-    SimPC pc{};
+    detail::SimPC pc{};
     pc.posIdx   = engine_.posIdx();
     pc.velIdx   = engine_.velIdx();
     pc.worldMin = glm::vec3(0.0f);
@@ -396,7 +398,7 @@ private:
 
     // 泡 (spray/foam/bubble)
     if(engine_.config().maxDiffuseParticles > 0) {
-      SimPC foamPc{};
+      detail::SimPC foamPc{};
       foamPc.posIdx        = engine_.foamPosIdx();
       foamPc.velIdx        = engine_.foamVelIdx();
       foamPc.typeFlagIdx   = engine_.foamKindIdx();

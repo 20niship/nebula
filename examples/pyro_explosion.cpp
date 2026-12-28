@@ -7,7 +7,7 @@
  * ドームは高さ方向を広めに取り、傘の広がりが見えるようにする。
  */
 
-#include "engine/PyroEngine.h"
+#include "engine/pyro/PyroEngine.h"
 #include "helpers/HeadlessCtx.h"
 
 #include <argparse/argparse.hpp>
@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -51,20 +53,14 @@ int main(int argc, char* argv[]) {
     engine.enableGpuProfiling(ctx.physicalDevice);
 #endif
 
-    engine.numSubsteps           = args.substeps;
-    engine.numPressureIters      = args.pressure_iters;
-    engine.pc_.vorticityEps      = args.vorticity_eps;
-    engine.pc_.buoyancyAlpha     = 5.0f; // 強い浮力で急速に立ち上らせる
-    engine.pc_.buoyancyBeta      = 0.5f;
-    engine.pc_.ambientTemp       = 0.0f;
-    engine.pc_.densityDissipation = 0.02f; // 傘の煙が長く残るよう減衰を抑える
-    engine.pc_.tempDissipation   = 0.3f;
+    engine.config.substeps = args.substeps;
+    engine.config.pressureIters = args.pressure_iters;
+    engine.config.vorticityEps  = args.vorticity_eps;
+    engine.config.densDiss      = 0.02f; // 傘の煙が長く残るよう減衰を抑える
     // 燃焼 (fire) パラメータ: 短時間の一気燃焼
-    engine.pc_.ignitionTemp      = 1.0f;
-    engine.pc_.burnRate          = 4.0f;
-    engine.pc_.heatRelease       = 6.0f;
-    engine.pc_.smokeYieldPerFuel = 2.5f;
-    engine.pc_.flameBrightness   = 4.0f;
+    engine.config.burnRate                 = 4.0f;
+    engine.config.sootYield                = 1.0f;
+    engine.buoyancyForce()->alpha          = 0.02f; // 強い浮力で急速に立ち上らせる
 
     const glm::vec3 W = engine.domainSize;
 
@@ -74,7 +70,8 @@ int main(int argc, char* argv[]) {
     blast->radius          = W.x * 0.07f;
     blast->inflowVelocity  = {0.0f, 0.0f, 4.0f}; // 上向きの初速キック
     blast->densityRate     = 30.0f;
-    blast->temperatureRate = 40.0f;
+    blast->temperature     = 1500.0f;
+    blast->velRate         = 5.0f;
     blast->fuelRate        = 25.0f;
     blast->step_count      = args.burst_frames;
     engine.addEmitter(blast);

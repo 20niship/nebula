@@ -1,5 +1,5 @@
 #include "App.h"
-#include "engine/MPMEngine.h"
+#include "engine/mpm/MPMEngine.h"
 #include "graphics/GraphicsPipeline.h"
 
 #include <argparse/argparse.hpp>
@@ -8,6 +8,8 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+
+using namespace nebula;
 
 static const std::string SHADER_DIR_STR = SHADER_DIR;
 
@@ -86,7 +88,7 @@ private:
     addSeedEmitter(particleCount);
 
     // 既存のパーティクルシェーダーを流用（posIdx/velIdx は同じ形式）
-    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/particle.vert.spv", SHADER_DIR_STR + "/particle.frag.spv");
+    graphicsPipe_.init(base_.ctx.device, base_.ctx.renderPass, engine_.descriptorSetLayout, SHADER_DIR_STR + "/render/particle.vert.spv", SHADER_DIR_STR + "/render/particle.frag.spv");
 
     base_.createFrameData();
   }
@@ -143,7 +145,7 @@ private:
     // particle.vert は SimPC.posIdx/velIdx/particleCount/worldMin/worldMax を使う
     // MPMSimPC のオフセット 0(posIdx), 4(velIdx), 32(particleCount), 56(worldMin), 60(worldMax) は
     // SimPC と互換
-    SimPC renderPc{};
+    detail::SimPC renderPc{};
     renderPc.posIdx        = engine_.posIdx;
     renderPc.velIdx        = engine_.velIdx;
     renderPc.particleCount = engine_.liveParticleCount();

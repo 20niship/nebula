@@ -15,3 +15,9 @@
 #define TracyMessage(txt, size)
 #define TracyMessageL(txt)
 #endif
+
+namespace nebula {
+
+
+
+} // namespace nebula

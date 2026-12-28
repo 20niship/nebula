@@ -122,7 +122,19 @@ bool parseLBMLattice(const std::string& s, LBMLattice& out);
 
 // ── 設定 ─────────────────────────────────────────────────────────────────────
 // PyroEngine 流に、設定は init() 前に LBMEngine::config へ直接書き込む。
+// 速度と精度のプリセット。
+//  Accurate (既定): 固体・壁に接するセルは毎ステップ近傍を調べて即時の
+//    halfway bounce-back をする。
+//  Fast: 動かない固体・壁だけに接するセルは内部セルと同じ経路で処理し、
+//    固体側スロットに値を 1 往復ぶん保持させる陰的な bounce-back にする
+//    (反射が 2 ステップ遅れる)。動く壁・Zou-He 面・周期面をまたぐ固体の
+//    周りは Accurate と同じ。AA streaming かつ solidVelocity = 0、
+//    computeSolidForce / domain decomposition / sparse なしのときだけ効き、
+//    それ以外は Accurate と同じになる。壁速度は init() 時点の値で判定する。
+enum class LBMPreset { Accurate, Fast };
+
 struct LBMConfig {
+  LBMPreset preset = LBMPreset::Accurate;
   LBMLattice lattice = LBMLattice::D3Q19;
   int nx = 64, ny = 64, nz = 64; // 2D 格子では nz=1 に正規化される
 

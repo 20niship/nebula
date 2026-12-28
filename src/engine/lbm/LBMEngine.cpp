@@ -591,6 +591,22 @@ bool LBMEngine::hasBenchDefine(const char* name) const {
   return false;
 }
 
+bool LBMEngine::implicitWallsEnabled() const {
+  return config.preset == LBMPreset::Fast &&
+         config.streaming == LBMStreaming::AA && !config.computeSolidForce &&
+         config.brickSize == 0 && !decomposed_ &&
+         config.solidVelocity == std::array<double, 3>{0.0, 0.0, 0.0};
+}
+
+uint32_t LBMEngine::staticFaceMask() const {
+  uint32_t mask = 0;
+  for(int face = 0; face < 6; ++face)
+    if(config.faces[face].type == LBMFaceBC::Wall &&
+       config.faces[face].velocity == std::array<double, 3>{0.0, 0.0, 0.0})
+      mask |= 1u << face;
+  return mask;
+}
+
 bool LBMEngine::wallLeanEnabled() const {
   if(hasBenchDefine("LBM_BENCH_NO_WALL_LEAN")) return false;
   // lean slow path の周期巻き戻し補正は 1 回の加減前提。周期軸寸法が
@@ -638,6 +654,7 @@ void LBMEngine::createPipelines() {
   // slow_list の有無で stepFast/stepSlow の要否が変わるため key に含める
   // (Collider 有効化で従来経路へ戻る場合も variant が分かれる)
   if(slowListActive()) key += "slowlist=1;";
+  if(implicitWallsEnabled()) key += "implicitwalls=1;";
   variantKey_ = key;
   if(pipelineCache_.count(key)) return; // variant キャッシュ命中
   PipelineSet& set = pipelineCache_[key];
@@ -663,7 +680,9 @@ void LBMEngine::createPipelines() {
     load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
   }
   if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", aux);
-  load(set.macro, "lbm/lbm_macroscopic.comp", aux);
+  ShaderDefines macroDefines = aux;
+  if(implicitWallsEnabled()) macroDefines.push_back({"LBM_IMPLICIT_WALLS", "1"});
+  load(set.macro, "lbm/lbm_macroscopic.comp", macroDefines);
   load(set.init, "lbm/lbm_init.comp", aux);
   if(decomposed_) {
     load(set.halo, "lbm/lbm_halo.comp", aux);
@@ -696,6 +715,7 @@ void LBMEngine::createPipelines() {
     // 印を確定する。lbm_collider.comp の LBM_COLLIDER_MARKS 参照)
     ShaderDefines marksDefines = aux;
     marksDefines.push_back({"LBM_COLLIDER_MARKS", "1"});
+    if(implicitWallsEnabled()) marksDefines.push_back({"LBM_IMPLICIT_WALLS", "1"});
     load(set.colliderMarks, "lbm/lbm_collider.comp", marksDefines);
     ShaderDefines marksAabbDefines = marksDefines;
     marksAabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
@@ -1635,6 +1655,25 @@ void LBMEngine::uploadFlagsAndInitial() {
                : static_cast<uint8_t>(LBMCellFlag::Fluid);
   };
   const bool wallLean = wallLeanEnabled();
+  // Fast プリセット: 動かない固体・壁の近傍は内部セル印を妨げない。周期面を
+  // またぐ固体も同じに扱う (端だけ反射の仕方が違うと周期方向の一様性が
+  // 崩れる)。lbm_collider.comp の lbmStaticWall と同じ判定。
+  const bool implicitWalls = implicitWallsEnabled();
+  flagStaticFaces_         = staticFaceMask();
+  auto isStaticWall = [&](const int ng[3]) {
+    int face = -1;
+    for(int axis = 0; axis < info.dim; ++axis) {
+      if(ng[axis] >= 0 && ng[axis] < dims[axis]) continue;
+      if(config.periodic[axis]) continue;
+      if(face < 0) face = axis * 2 + (ng[axis] < 0 ? 0 : 1);
+    }
+    const uint8_t type = typeAt(ng);
+    if(face >= 0)
+      return (type == static_cast<uint8_t>(LBMCellFlag::GhostWall) ||
+              type == static_cast<uint8_t>(LBMCellFlag::Solid)) &&
+             (flagStaticFaces_ & (1u << face)) != 0u;
+    return type == static_cast<uint8_t>(LBMCellFlag::Solid);
+  };
   // Collider 有効時は slow リストを毎ステップ GPU 構築するので、
   // ホスト構築は Collider 無効時だけ行う
   const bool slowList = slowListActive() && !collidersEnabled_;
@@ -1666,6 +1705,7 @@ void LBMEngine::uploadFlagsAndInitial() {
           for(const auto& e : info.e) {
             const int ng[3] = {global[0] + e[0], global[1] + e[1],
                                global[2] + e[2]};
+            if(implicitWalls && isStaticWall(ng)) continue;
             for(int axis = 0; axis < 3; ++axis) {
               if(ng[axis] >= 0 && ng[axis] < dims[axis]) continue;
               if(!periodicFastAxis(axis)) fast = false;
@@ -1826,6 +1866,7 @@ detail::LBMSimPC LBMEngine::buildPC(const Tile& tile, uint32_t totalCells, uint3
   pc.originZ    = tile.origin[2];
   pc.halo       = static_cast<uint32_t>(info.maxSpeed);
   pc.modeFlags  = (config.les ? 1u : 0u) | (decomposed_ ? 2u : 0u);
+  if(implicitWallsEnabled()) pc.modeFlags |= flagStaticFaces_ << 20;
   for(int axis = 0; axis < 3; ++axis)
     if(config.periodic[axis]) pc.modeFlags |= (1u << (8 + axis));
   pc.tau   = static_cast<float>(config.tau);
@@ -2636,6 +2677,10 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
 
 void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
   if(!initialized_) throw std::runtime_error("LBMEngine::step: not initialized");
+  if(implicitWallsEnabled() && staticFaceMask() != flagStaticFaces_)
+    throw std::runtime_error(
+        "LBMEngine: a face wall velocity changed between zero and nonzero after "
+        "init(); LBMPreset::Fast fixes this at init(), use LBMPreset::Accurate");
   if(collidersEnabled_ && collidersDirty_ && !pendingColliders_.empty()) {
     // プリミティブ配列 + AABB 配列をまとめてアップロードする
     // (レイアウトは kColliderBufferBytes のコメント参照)。AABB は
@@ -2962,6 +3007,7 @@ void LBMEngine::forEachMacroBlock(
   PipelineSet& set = pipelines();
   if(!set.macroSlabLoaded) {
     ShaderDefines defines = auxDefines();
+    if(implicitWallsEnabled()) defines.push_back({"LBM_IMPLICIT_WALLS", "1"});
     defines.push_back({"LBM_MACRO_SLAB", "1"});
     set.macroSlab.init(device_, attrBuf_.descriptorSetLayout,
                        shaderDir_ + "/lbm/lbm_macroscopic.comp.spv", defines);

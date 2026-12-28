@@ -463,7 +463,16 @@ float lbmGetPop(ivec3 cell, int i) {
     if (pc.parity == 1u) {
         ivec3 srcGlobal = lbmWrapGlobal(lbmGlobalCoord(cell) - LBM_E[i]);
         ivec3 src = srcGlobal - ivec3(pc.originX, pc.originY, pc.originZ);
-        return lbmReadDist(pc.distIdxA, LBM_OPP[i], lbmInternalIndex(src));
+        uint srcIdx = lbmInternalIndex(src);
+#ifdef LBM_IMPLICIT_WALLS
+        // 内部セルが周期面の向こうの固体から反射を受けるときは、fast path
+        // が使う halo 側のスロットに値がある (巻き戻し先の固体セルではない)
+        ivec3 raw = lbmGlobalCoord(cell) - LBM_E[i];
+        if (raw != srcGlobal && lbmFlag(srcIdx) != LBM_FLUID &&
+            (lbmFlagRaw(lbmInternalIndex(cell)) & LBM_FLAG_FAST) != 0u)
+            srcIdx = lbmInternalIndex(raw - ivec3(pc.originX, pc.originY, pc.originZ));
+#endif
+        return lbmReadDist(pc.distIdxA, LBM_OPP[i], srcIdx);
     }
 #endif
     return lbmReadDist(pc.distIdxA, i, lbmInternalIndex(cell));

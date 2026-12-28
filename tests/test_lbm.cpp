@@ -3260,3 +3260,94 @@ TEST_CASE("LBM stats and readback do not keep a full macroscopic buffer") {
   CHECK(whole.first == blocks.first);
   CHECK(whole.second == blocks.second);
 }
+
+TEST_CASE("LBM fast preset: implicit static walls stay close to accurate and conserve mass") {
+  // 静止壁 + 静的固体 + 回転 Collider。Fast は動かない固体・壁の近傍を
+  // 内部セル経路で処理するので、内部セル印が増え、場は Accurate に近いままで
+  // 質量が保たれること。Collider の印はホスト構築と一致すること。
+  Harness h;
+  struct Result {
+    std::vector<float> rho, vel;
+    LBMFlagStats flags;
+    double massEnd = 0.0;
+  };
+  auto run = [&](LBMPreset preset, bool rotate) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 16);
+    cfg.preset    = preset;
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, false};
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(32 * 32 * 16, 0);
+    for(int z = 0; z < 16; ++z)
+      for(int y = 4; y < 8; ++y)
+        for(int x = 4; x < 8; ++x) mask[x + 32 * (y + 32 * z)] = 1;
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    ColliderSet cols;
+    const float omega = rotate ? 0.01f : 0.0f;
+    cols.addCylinder({16.0f, 16.0f, 8.0f}, 5.0f, 5.0f, 0.0f, 0.0f, {0, 0, 0},
+                     glm::quat(1, 0, 0, 0), {0, 0, omega});
+    engine.setColliders(cols);
+    h.initEngine(engine);
+    Result res;
+    h.run(engine, 200);
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    res.massEnd = engine.computeStats().mass;
+    res.flags   = engine.computeFlagStats();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return res;
+  };
+  for(bool rotate : {false, true}) {
+    CAPTURE(rotate);
+    const Result accurate = run(LBMPreset::Accurate, rotate);
+    const Result fast     = run(LBMPreset::Fast, rotate);
+    CHECK(fast.flags.fastFluid > accurate.flags.fastFluid);
+    CHECK(fast.flags.fluid() == accurate.flags.fluid());
+    CHECK(std::abs(fast.massEnd - accurate.massEnd) / accurate.massEnd < 2e-3);
+    double diff = 0.0;
+    for(size_t i = 0; i < fast.vel.size(); ++i)
+      diff = std::max(diff, std::abs(static_cast<double>(fast.vel[i]) - accurate.vel[i]));
+    CHECK(diff < 5e-3);
+    // 回転する円柱の周りは slow のまま、静止していれば壁以外は全部 fast
+    if(!rotate) CHECK(fast.flags.slow() == 0);
+    else CHECK(fast.flags.slow() > 0);
+  }
+}
+
+TEST_CASE("LBM fast preset keeps periodic-direction symmetry") {
+  // z 周期の角柱。周期面の端だけ反射の扱いが違うと z 一様な解が崩れる。
+  // 奇数ステップの出力 (巻き戻し先を読む側) も z 一様であること。
+  Harness h;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 6);
+  cfg.preset    = LBMPreset::Fast;
+  cfg.periodic  = {true, true, true};
+  cfg.bodyForce = {1e-5, 0.0, 0.0};
+  LBMEngine engine;
+  engine.config = cfg;
+  std::vector<uint8_t> mask(32 * 32 * 6, 0);
+  for(int z = 0; z < 6; ++z)
+    for(int y = 12; y < 20; ++y)
+      for(int x = 12; x < 20; ++x) mask[x + 32 * (y + 32 * z)] = 1;
+  engine.setSolidMask(mask);
+  engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+  h.initEngine(engine);
+  for(int extra : {100, 1}) {
+    h.run(engine, extra);
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    double diff = 0.0, uz = 0.0;
+    for(int z = 1; z < 6; ++z)
+      for(int i = 0; i < 32 * 32; ++i)
+        for(int a = 0; a < 3; ++a) {
+          diff = std::max(diff, std::abs(static_cast<double>(vel[(z * 1024 + i) * 3 + a]) - vel[i * 3 + a]));
+          uz   = std::max(uz, std::abs(static_cast<double>(vel[(z * 1024 + i) * 3 + 2])));
+        }
+    CAPTURE(extra);
+    CHECK(diff < 1e-6);
+    CHECK(uz < 1e-6);
+  }
+  CHECK(engine.computeFlagStats().slow() == 0);
+  engine.cleanup();
+}

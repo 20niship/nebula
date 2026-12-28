@@ -574,6 +574,9 @@ private:
   // (単一タイルのみ。decomposition 時は halo exchange が担う)
   bool periodicFastAxis(int axis) const;
   bool wallLeanEnabled() const; // lean slow path を使うか (既定 on)
+  bool implicitWallsEnabled() const; // LBMPreset::Fast の陰的 bounce-back が効くか
+  uint32_t staticFaceMask() const;   // 速度 0 の Wall 面 (bit = 面番号)
+  uint32_t flagStaticFaces_ = 0;     // flags を作ったときの staticFaceMask()
   void recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre);
   void uploadFlagsAndInitial();
   // 補助バッファ確保 (分割時は線形チャンク化し、先頭チャンク index を返す。

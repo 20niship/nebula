@@ -314,6 +314,27 @@ void colliderDispatchCells(uint gid, out uint idxs[4], out uint cellCount,
 #endif
 }
 
+#ifdef LBM_IMPLICIT_WALLS
+// LBMPreset::Fast: 近傍 ng (全体座標、内部添字 nIdx) が動かない固体・壁か。
+// 非周期面の外は速度 0 の Wall 面 (modeFlags の bit 20..25)、それ以外
+// (周期面の巻き戻し先を含む) は壁速度 0 の固体セル。ホストの isStaticWall と同じ。
+bool lbmStaticWall(ivec3 ng, uint nIdx, ivec3 globalN) {
+    int face = -1;
+    for (int a = 0; a < LBM_DIM; ++a) {
+        int c = (a == 0) ? ng.x : (a == 1) ? ng.y : ng.z;
+        int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;
+        if (c >= 0 && c < n) continue;
+        if ((pc.modeFlags & (1u << (8u + uint(a)))) != 0u) continue;
+        if (face < 0) face = a * 2 + (c < 0 ? 0 : 1);
+    }
+    uint type = lbmFlagFrom(pc.flagsIdx, nIdx) & 0x1fu;
+    if (face >= 0)
+        return (type == LBM_GHOST_WALL || type == LBM_SOLID) &&
+               (pc.modeFlags & (1u << (20u + uint(face)))) != 0u;
+    return type == LBM_SOLID && lbmWallVel(nIdx) == vec3(0.0);
+}
+#endif
+
 #ifdef LBM_COLLIDER_MARKS
 // 印確定 pass: 本 pass が一時印を付けた帯セルについて、近傍セルの
 // 種別 flag (本 pass の書き込み結果) から内部セル印 / 壁面のみ印を
@@ -350,6 +371,10 @@ void main() {
                 bool fast = true;
                 for (int i = 0; i < LBM_Q && fast; ++i) {
                     ivec3 ng = global + LBM_E[i];
+#ifdef LBM_IMPLICIT_WALLS
+                    if (lbmStaticWall(ng, lbmInternalIndex(cell + LBM_E[i]), globalN))
+                        continue;
+#endif
                     for (int a = 0; a < 3; ++a) {
                         int c = (a == 0) ? ng.x : (a == 1) ? ng.y : ng.z;
                         int n = (a == 0) ? globalN.x : (a == 1) ? globalN.y : globalN.z;

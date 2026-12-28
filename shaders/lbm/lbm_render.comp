@@ -336,12 +336,9 @@ void main() {
             vec3 pos = eye + dir * hitT;
             // 法線 = -grad Q / |grad Q| (Q は渦核内部で大きい)
             const float h = 0.75;
-            // 注: y 成分の第 2 項が x オフセットなのは従来式のまま
-            // (法線シェーディングの既存挙動。直すと既定画像が変わる
-            // ため、高速化・計測の本変更では触らない)
             vec3 gradQ = vec3(
                 lbmRenderQ(pos + vec3(h, 0, 0)) - lbmRenderQ(pos - vec3(h, 0, 0)),
-                lbmRenderQ(pos + vec3(0, h, 0)) - lbmRenderQ(pos - vec3(h, 0, 0)),
+                lbmRenderQ(pos + vec3(0, h, 0)) - lbmRenderQ(pos - vec3(0, h, 0)),
                 lbmRenderQ(pos + vec3(0, 0, h)) - lbmRenderQ(pos - vec3(0, 0, h)));
             vec3 normal = (dot(gradQ, gradQ) > 0.0)
                               ? -normalize(gradQ) : -dir;

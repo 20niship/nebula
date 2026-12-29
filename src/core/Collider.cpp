@@ -22,6 +22,8 @@ struct TriBuckets {
   void build(const std::vector<MeshTriangle>& tris) {
     for(size_t ti = 0; ti < tris.size(); ++ti) {
       const auto& t = tris[ti];
+      // 面積ゼロの三角形は法線が NaN で、最近傍になると外側を内側と判定する
+      if(!(glm::length(glm::cross(t.v[1] - t.v[0], t.v[2] - t.v[0])) > 1e-9f)) continue;
       glm::vec3 tmin = glm::min(t.v[0], glm::min(t.v[1], t.v[2]));
       glm::vec3 tmax = glm::max(t.v[0], glm::max(t.v[1], t.v[2]));
       glm::ivec3 c0 = cellsOf(tmin), c1 = cellsOf(tmax);

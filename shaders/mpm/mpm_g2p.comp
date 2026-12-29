@@ -44,11 +44,13 @@ mat3 projectVonMises(mat3 F, float mu, float lam, float q_max, out mat3 U_out, o
 
 // ── Drucker-Prager 塑性射影 ───────────────────────────────────────────────
 // U_out/eps_out: projectVonMisesと同じくsvd3再計算省略用
-mat3 projectDruckerPrager(mat3 F, float mu, float lam, float M, float q_c, out mat3 U_out, out vec3 eps_out) {
+// vc は塑性で捨てた体積ひずみの累積。戻すまで応力が出ないので、膨張が積み上がらない (Tampubolon 2017)
+mat3 projectDruckerPrager(mat3 F, float mu, float lam, float M, float q_c, inout float vc, out mat3 U_out, out vec3 eps_out) {
     mat3 U; vec3 sigma; mat3 V;
     svd3(F, U, sigma, V);
     sigma = max(abs(sigma), vec3(1e-6));
-    vec3 eps    = log(sigma);
+    float trF   = log(sigma.x * sigma.y * sigma.z);
+    vec3 eps    = log(sigma) + vec3(vc / 3.0);
     float trEps = eps.x + eps.y + eps.z;
     vec3  devEps = eps - (trEps / 3.0) * vec3(1.0);
     float normDev = length(devEps);
@@ -70,6 +72,7 @@ mat3 projectDruckerPrager(mat3 F, float mu, float lam, float M, float q_c, out m
     }
 
     sigma   = exp(eps);
+    vc += trF - (eps.x + eps.y + eps.z);
     U_out   = U;
     eps_out = eps;
     return U * mat3(sigma.x, 0, 0,  0, sigma.y, 0,  0, 0, sigma.z) * transpose(V);
@@ -453,7 +456,9 @@ void main() {
     else if (mat_model == MAT_DRUCKER_PRAGER || mat_model == MAT_GRANULAR_POWDER) {
         mat3 U_e; vec3 eps_e;
         mat3 F_pre = F_new;
-        F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, U_e, eps_e);
+        float vc = readFloat(pc.alphaIdx, 2u * p);
+        F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, vc, U_e, eps_e);
+        writeFloat(pc.alphaIdx, 2u * p, vc);
         // 破砕遷移: 射影前後の対数特異値の差 (塑性ひずみの増分) が閾値を超えた粒子は破砕先材料へ切り替える。
         // F の差で測ると、特異値が縮退した F=I で svd3 の符号 (反射) が揺れて静止粒子でも大きく変わるので使わない。
 #if MPM_FEAT_BREAK
@@ -484,7 +489,9 @@ void main() {
 #if MPM_MODEL_MUD
     else if (mat_model == MAT_VISCOPLASTIC_MUD) {
         mat3 U_e; vec3 eps_e;
-        F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, U_e, eps_e);
+        float vc = readFloat(pc.alphaIdx, 2u * p);
+        F_new   = projectDruckerPrager(F_new, mat_mu, mat_lam, mat_M, mat_qc, vc, U_e, eps_e);
+        writeFloat(pc.alphaIdx, 2u * p, vc);
         tau_new = henckyStressFromEigen(U_e, eps_e, mat_mu, mat_lam);
         // 粘性偏差応力: 2η * dev(sym(∇v))
         mat3  D    = 0.5 * (vgrad + transpose(vgrad));

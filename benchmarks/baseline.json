@@ -1,22 +1,30 @@
 {
-  "generated_at": "2026-11-03T09:40:34Z",
-  "commit": "03b25376f1d6dde21a85ad91a9ed2e3fe7ac3c6f",
+  "generated_at": "2026-12-29T12:11:16Z",
+  "commit": "4351ad5ef2468c420d4a72d7c5aba0ddd07eb9ad",
   "frames": 60,
   "sims": {
     "tc1": {
-      "title": "TC1: Dam Break + Moving Source",
+      "title": "TC1: Dam Break + Moving Source [PBF]",
+      "status": "failed",
+      "frames": 0,
+      "elapsed_s": 2.002,
+      "ms_per_frame": null,
+      "returncode": 1
+    },
+    "tc1_flip": {
+      "title": "TC1: Dam Break + Moving Source [FLIP]",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 30.01,
-      "ms_per_frame": 500.168,
+      "elapsed_s": 30.008,
+      "ms_per_frame": 500.13,
       "returncode": 0
     },
     "tc4": {
       "title": "TC4: Cloth Drape",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 8.002,
-      "ms_per_frame": 133.368,
+      "elapsed_s": 8.005,
+      "ms_per_frame": 133.419,
       "returncode": 0
     },
     "tc5": {
@@ -24,15 +32,15 @@
       "status": "ok",
       "frames": 60,
       "elapsed_s": 6.002,
-      "ms_per_frame": 100.029,
+      "ms_per_frame": 100.04,
       "returncode": 0
     },
     "tc6": {
       "title": "TC6: Smoke",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 2.001,
-      "ms_per_frame": 33.351,
+      "elapsed_s": 4.002,
+      "ms_per_frame": 66.693,
       "returncode": 0
     },
     "tc7": {
@@ -40,39 +48,63 @@
       "status": "ok",
       "frames": 60,
       "elapsed_s": 12.003,
-      "ms_per_frame": 200.049,
+      "ms_per_frame": 200.052,
       "returncode": 0
     },
     "tc8": {
       "title": "TC8: Rotating Screw",
-      "status": "ok",
-      "frames": 60,
-      "elapsed_s": 8.002,
-      "ms_per_frame": 133.368,
-      "returncode": 0
+      "status": "failed",
+      "frames": 0,
+      "elapsed_s": 2.001,
+      "ms_per_frame": null,
+      "returncode": 1
     },
     "tc9": {
       "title": "TC9: Fluid Absorb",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 4.001,
-      "ms_per_frame": 66.688,
+      "elapsed_s": 2.001,
+      "ms_per_frame": 33.355,
       "returncode": 0
     },
     "tc_wave_foam": {
-      "title": "TC11: Wave Paddle + Bunny + Foam",
+      "title": "TC11: Wave Paddle + Bunny + Foam [PBF]",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 14.004,
-      "ms_per_frame": 233.404,
+      "elapsed_s": 10.003,
+      "ms_per_frame": 166.717,
+      "returncode": 0
+    },
+    "tc_wave_foam_flip": {
+      "title": "TC11: Wave Paddle + Bunny + Foam [FLIP]",
+      "status": "ok",
+      "frames": 60,
+      "elapsed_s": 4.002,
+      "ms_per_frame": 66.693,
+      "returncode": 0
+    },
+    "tc_spume": {
+      "title": "TC12: Spume Geyser [MPM]",
+      "status": "ok",
+      "frames": 60,
+      "elapsed_s": 24.008,
+      "ms_per_frame": 400.141,
+      "returncode": 0
+    },
+    "tc_spume_flip": {
+      "title": "TC12: Spume Geyser [FLIP]",
+      "status": "ok",
+      "frames": 60,
+      "elapsed_s": 6.003,
+      "ms_per_frame": 100.054,
       "returncode": 0
     },
     "tc10": {
       "title": "TC10: XPBD Softbody",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 36.008,
-      "ms_per_frame": 600.135,
+      "elapsed_s": 4.002,
+      "ms_per_frame": 66.704,
       "returncode": 0
     },
     "tc_pic": {
@@ -80,23 +112,23 @@
       "status": "ok",
       "frames": 60,
       "elapsed_s": 8.002,
-      "ms_per_frame": 133.374,
+      "ms_per_frame": 133.373,
       "returncode": 0
     },
     "tc_apic": {
       "title": "TC-B: MPM Elastic — APIC",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 8.002,
-      "ms_per_frame": 133.374,
+      "elapsed_s": 6.002,
+      "ms_per_frame": 100.041,
       "returncode": 0
     },
     "tc_avalanche": {
       "title": "TC-E: MPM Avalanche — Snow",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 70.02,
-      "ms_per_frame": 1166.998,
+      "elapsed_s": 66.021,
+      "ms_per_frame": 1100.356,
       "returncode": 0
     },
     "tc_multi": {
@@ -104,47 +136,47 @@
       "status": "ok",
       "frames": 60,
       "elapsed_s": 8.004,
-      "ms_per_frame": 133.393,
+      "ms_per_frame": 133.392,
       "returncode": 0
     },
     "tc_snow": {
       "title": "TC-G: MPM Snow Impact",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 46.014,
-      "ms_per_frame": 766.894,
+      "elapsed_s": 46.016,
+      "ms_per_frame": 766.941,
       "returncode": 0
     },
     "tc_geolayer": {
       "title": "TC-H: MPM Geo-Layer Collapse",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 4.001,
-      "ms_per_frame": 66.687,
+      "elapsed_s": 4.002,
+      "ms_per_frame": 66.695,
       "returncode": 0
     },
     "tc_tire": {
       "title": "TC-M: MPM Tire Rolling Sand",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 58.017,
-      "ms_per_frame": 966.957,
+      "elapsed_s": 52.019,
+      "ms_per_frame": 866.99,
       "returncode": 0
     },
     "tc_cow": {
       "title": "TC-K: Pyro Cow Blast",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 45.066,
-      "ms_per_frame": 751.103,
+      "elapsed_s": 46.918,
+      "ms_per_frame": 781.965,
       "returncode": 0
     },
     "tc_explosion": {
       "title": "TC-L: Pyro Explosion (Mushroom Cloud)",
       "status": "ok",
       "frames": 60,
-      "elapsed_s": 29.527,
-      "ms_per_frame": 492.119,
+      "elapsed_s": 31.842,
+      "ms_per_frame": 530.708,
       "returncode": 0
     }
   }

@@ -1,0 +1,49 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : enable
+#include "lbm/lbm_common.glsl"
+
+// flags のセル種別集計 (計測専用、LBMEngine::computeFlagStats)。
+// 担当セル (pc.nx*pc.ny*pc.nz、pc.totalCells) を分類し、workgroup ごとの
+// 部分和 (6 カウンタ) を pc.macroIdx のバッファへ書く。ホストが部分和を
+// 読み戻して合計する (FP16 native の uint16_t SSBO では 32bit atomic が
+// 使えないため、全体 atomic ではなく決定的な部分和方式にする)。
+// pc.srcIx = このタイルの部分和の先頭 workgroup 添字。
+// 分類: 0=fast 流体 (0x80), 1=slow 流体, 2=固体, 3=ghost, 4=非活性,
+//       5=壁面のみ流体 (0x40)。流体 3 分類は排他。
+layout(local_size_x = 256) in;
+
+shared uint counts[6];
+
+void main() {
+    if (gl_LocalInvocationID.x < 6u) counts[gl_LocalInvocationID.x] = 0u;
+    barrier();
+    uint gid = lbmGid();
+    if (gid < pc.totalCells) {
+        // sparse の brick 経由座標ではなく担当セル線形添字から直接戻す
+        // (% の被除数は uint で非負)
+        ivec3 cell = ivec3(int(gid % pc.nx),
+                           int((gid / pc.nx) % pc.ny),
+                           int(gid / (pc.nx * pc.ny)));
+        uint raw = lbmFlagRaw(lbmInternalIndex(cell));
+        uint type = raw & LBM_FLAG_TYPE_MASK;
+        uint cls;
+        if (type == LBM_FLUID)
+            cls = ((raw & LBM_FLAG_FAST) != 0u) ? 0u
+                  : ((raw & LBM_FLAG_WALL_ONLY) != 0u) ? 5u : 1u;
+        else if (type == LBM_SOLID)
+            cls = 2u;
+        else if (type == LBM_INACTIVE)
+            cls = 4u;
+        else
+            cls = 3u; // ghost (壁 / Zou-He)
+        atomicAdd(counts[cls], 1u);
+    }
+    barrier();
+    if (gl_LocalInvocationID.x < 6u) {
+        uint group = gl_WorkGroupID.x +
+                     gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        lbmBufWriteU32(pc.macroIdx,
+                       (uint(pc.srcIx) + group) * 6u + gl_LocalInvocationID.x,
+                       counts[gl_LocalInvocationID.x]);
+    }
+}

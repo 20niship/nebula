@@ -122,4 +122,98 @@ void LBMStatsCsvWriter::writeRow(const LBMStats& stats, double time,
 
 void LBMStatsCsvWriter::flush() {}
 
+namespace {
+// PNG 用 CRC32 (IEEE) と Adler32。圧縮は stored block のみで外部依存なし。
+uint32_t pngCrc32(const uint8_t* data, size_t bytes) {
+  uint32_t crc = 0xffffffffu;
+  for(size_t i = 0; i < bytes; ++i) {
+    crc ^= data[i];
+    for(int k = 0; k < 8; ++k)
+      crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  return crc ^ 0xffffffffu;
+}
+uint32_t pngAdler32(const uint8_t* data, size_t bytes) {
+  uint32_t a = 1, b = 0;
+  for(size_t i = 0; i < bytes; ++i) {
+    a = (a + data[i]) % 65521u;
+    b = (b + a) % 65521u;
+  }
+  return (b << 16) | a;
+}
+} // namespace
+
+void writePNG(const std::string& path, int width, int height,
+              const std::vector<uint8_t>& rgba) {
+  if(width <= 0 || height <= 0 ||
+     rgba.size() != static_cast<size_t>(width) * height * 4)
+    throw std::invalid_argument("writePNG: size mismatch");
+  std::ofstream out(path, std::ios::binary);
+  if(!out) throw std::runtime_error("writePNG: cannot open " + path);
+  auto writeRaw = [&](const void* data, size_t bytes) {
+    out.write(reinterpret_cast<const char*>(data),
+              static_cast<std::streamsize>(bytes));
+    if(!out) throw std::runtime_error("writePNG: write failed for " + path);
+  };
+  auto writeU32BE = [&](uint32_t v) {
+    const uint8_t b[4] = {static_cast<uint8_t>(v >> 24),
+                          static_cast<uint8_t>(v >> 16),
+                          static_cast<uint8_t>(v >> 8),
+                          static_cast<uint8_t>(v)};
+    writeRaw(b, 4);
+  };
+  auto writeChunk = [&](const char type[4], const std::vector<uint8_t>& data) {
+    writeU32BE(static_cast<uint32_t>(data.size()));
+    std::vector<uint8_t> crcData(type, type + 4);
+    crcData.insert(crcData.end(), data.begin(), data.end());
+    writeRaw(type, 4);
+    if(!data.empty()) writeRaw(data.data(), data.size());
+    writeU32BE(pngCrc32(crcData.data(), crcData.size()));
+  };
+
+  const uint8_t signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+  writeRaw(signature, 8);
+  std::vector<uint8_t> ihdr;
+  auto pushU32BE = [&](uint32_t v) {
+    ihdr.push_back(static_cast<uint8_t>(v >> 24));
+    ihdr.push_back(static_cast<uint8_t>(v >> 16));
+    ihdr.push_back(static_cast<uint8_t>(v >> 8));
+    ihdr.push_back(static_cast<uint8_t>(v));
+  };
+  pushU32BE(static_cast<uint32_t>(width));
+  pushU32BE(static_cast<uint32_t>(height));
+  ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0}); // 8bit RGBA
+  writeChunk("IHDR", ihdr);
+
+  // 各行に filter byte 0 を付け、zlib (stored block 列) に包む
+  std::vector<uint8_t> raw;
+  raw.reserve(static_cast<size_t>(height) * (1 + static_cast<size_t>(width) * 4));
+  for(int y = 0; y < height; ++y) {
+    raw.push_back(0);
+    const uint8_t* row = &rgba[static_cast<size_t>(y) * width * 4];
+    raw.insert(raw.end(), row, row + static_cast<size_t>(width) * 4);
+  }
+  std::vector<uint8_t> idat = {0x78, 0x01}; // zlib header (無圧縮)
+  for(size_t off = 0; off < raw.size();) {
+    const size_t n = std::min<size_t>(65535, raw.size() - off);
+    const bool last = (off + n == raw.size());
+    idat.push_back(last ? 1 : 0);
+    idat.push_back(static_cast<uint8_t>(n & 0xff));
+    idat.push_back(static_cast<uint8_t>((n >> 8) & 0xff));
+    const uint16_t nlen = static_cast<uint16_t>(~static_cast<uint16_t>(n));
+    idat.push_back(static_cast<uint8_t>(nlen & 0xff));
+    idat.push_back(static_cast<uint8_t>((nlen >> 8) & 0xff));
+    idat.insert(idat.end(), raw.begin() + static_cast<std::ptrdiff_t>(off),
+                raw.begin() + static_cast<std::ptrdiff_t>(off + n));
+    off += n;
+  }
+  const uint32_t adler = pngAdler32(raw.data(), raw.size());
+  idat.push_back(static_cast<uint8_t>(adler >> 24));
+  idat.push_back(static_cast<uint8_t>(adler >> 16));
+  idat.push_back(static_cast<uint8_t>(adler >> 8));
+  idat.push_back(static_cast<uint8_t>(adler));
+  writeChunk("IDAT", idat);
+  writeChunk("IEND", {});
+}
+
 } // namespace nebula

@@ -84,6 +84,14 @@ uint32_t AttributeBuffer::addAttribute(const std::string& name, VkDeviceSize ele
   return attr.bindlessIndex;
 }
 
+void AttributeBuffer::removeAttribute(const std::string& name) {
+  auto it = attributes_.find(name);
+  if(it == attributes_.end()) return;
+  vmaDestroyBuffer(allocator_, it->second.buffer, it->second.allocation);
+  if(it->second.bindlessIndex + 1 == nextIndex_) --nextIndex_;
+  attributes_.erase(it);
+}
+
 void AttributeBuffer::upload(const std::string& name, const void* data, VkDeviceSize byteSize, VkCommandPool cmdPool, VkQueue queue) {
   ZoneScoped;
   auto it = attributes_.find(name);

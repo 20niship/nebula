@@ -259,7 +259,9 @@ XPBD布ソルバーとPBF流体ソルバーを1つのバッファ・1つのGPU�
   拡散格子 (D2Q5/D3Q7) と多速度格子には制約があり、使えない組み合わせ
   (4次等方性なしでの regularized/LES、多速度格子での Zou-He) は理由付きで弾く。
 - **衝突**: BGK、TRT (magic parameter Lambda = 3/16)、regularized
-  (非平衡部を応力テンソルから再構成)。Smagorinsky LES オプション付き。
+  (非平衡部を応力テンソルから再構成)、recursive regularized (RR、
+  高 Re 向け、既定 off)。Smagorinsky LES オプション付き。
+  到達 Re/tau の実測表は docs/LBM.md。
   平衡分布・Guo 体積力・移動壁・Zou-He は格子ごとの cs^2 に一般化済み。
 - **streaming**: AB (two-grid push) / AA (in-place 単一バッファ)、fused
   collide-stream、`AttributeBuffer` の bindless SSBO に SoA 配置。
@@ -304,7 +306,7 @@ src/
 shaders/         GLSL コンピュート・グラフィクスシェーダー（SPIR-V にコンパイル）
 examples/        シーンごとのエントリーポイント（18シーン）
 tests/           doctest ユニットテスト、ヘッドレス実行ヘルパー (HeadlessCtx)
-tools/           .sb ソフトボディ生成、STL地形/牛/球体生成、Pyroレイマーチ可視化 (Python)
+tools/           .sb ソフトボディ生成、STL地形/牛/球体生成 (Python)
 (アセットは tools/gen_assets.py がビルドディレクトリへ生成)
 ```
 

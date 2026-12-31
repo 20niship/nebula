@@ -1,5 +1,7 @@
 #define VMA_IMPLEMENTATION
 #include "HeadlessCtx.h"
+#include "core/ComputePipeline.h"
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -12,6 +14,11 @@ extern "C" VkResult tryVkCreateInstance(const VkInstanceCreateInfo*, const VkAll
 #endif
 
 void HeadlessCtx::init() {
+#ifdef __APPLE__
+  // Metal の buffer 引数は 31 本まで。bindless 配列 (buffers[]) を使うシェーダー (LBM は 48 本以上) は
+  // argument buffer が無いと pipeline 生成に失敗する。ユーザ指定の環境変数があれば尊重する。
+  setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
+#endif
   // ── Instance ──────────────────────────────────────────────────────────
   fprintf(stderr, "[HCtx] step 1: vkCreateInstance\n");
   fflush(stderr);
@@ -180,6 +187,7 @@ void HeadlessCtx::cleanup() {
   vkDestroyDescriptorPool(device, descriptorPool, nullptr);
   vkDestroyCommandPool(device, commandPool, nullptr);
   vmaDestroyAllocator(allocator);
+  ComputePipeline::releasePipelineCache(device);
   vkDestroyDevice(device, nullptr);
   vkDestroyInstance(instance, nullptr);
 }

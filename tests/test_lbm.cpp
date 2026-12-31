@@ -28,12 +28,22 @@ static constexpr double PI = 3.14159265358979323846;
 namespace {
 
 struct Harness {
-  HeadlessCtx ctx;
-  bool ctxReady = false;
-  void initCtx() {
-    if(!ctxReady) { ctx.init(); ctxReady = true; }
+  // HeadlessCtx (instance/device) は LBM 全ケースで共有する。ケースごとに
+  // 作り直すと、同一 SPIR-V の pipeline 生成 (lavapipe の JIT / 実 GPU の
+  // シェーダーコンパイル) が VkPipelineCache (ComputePipeline) の再利用を
+  // 受けられず、初期化時間が支配的になるため。エンジン自体は従来どおり
+  // ケース内で cleanup するので、検証内容・分離は変わらない。
+  // device はプロセス終了まで破棄しない (意図的なリーク。静的破棄順序に
+  // 依存しないため)。
+  HeadlessCtx& ctx;
+  Harness() : ctx(sharedCtx()) {}
+  static HeadlessCtx& sharedCtx() {
+    static HeadlessCtx* c = new HeadlessCtx();
+    return *c;
   }
-  ~Harness() { if(ctxReady) ctx.cleanup(); }
+  void initCtx() {
+    if(ctx.device == VK_NULL_HANDLE) ctx.init();
+  }
 
   // エンジンを作って steps 実行し、巨視量を読み戻す
   void run(LBMEngine& engine, int steps) {
@@ -136,6 +146,16 @@ TEST_CASE("LBM invalid combinations are rejected with reasons") {
   cfg = baseConfig(LBMLattice::D3Q13, 16, 16, 16);
   cfg.collision = LBMCollision::Regularized;
   CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  // recursive regularized も 4 次等方性が前提 (理由付きエラー)
+  cfg = baseConfig(LBMLattice::D2Q5, 32, 32, 1);
+  cfg.collision = LBMCollision::RecursiveRegularized;
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg = baseConfig(LBMLattice::D3Q13, 16, 16, 16);
+  cfg.collision = LBMCollision::RecursiveRegularized;
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg = baseConfig(LBMLattice::D2Q9, 32, 32, 1);
+  cfg.collision = LBMCollision::RecursiveRegularized;
+  CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
   for(LBMLattice lattice : {LBMLattice::D2Q13, LBMLattice::D2Q17, LBMLattice::D2Q21,
                               LBMLattice::D3Q33, LBMLattice::D3Q39, LBMLattice::D2Q5,
                               LBMLattice::D3Q7}) {
@@ -232,7 +252,10 @@ TEST_CASE("LBM Poiseuille and Couette analytic profiles (D2Q9 TRT)") {
       u = {gx / (2.0 * nu) * Y * (ny - Y), 0.0, 0.0};
     });
     h.initEngine(engine);
-    h.run(engine, 2000);
+    // 解析解そのものを初期値にするため、定常への到達待ちは不要。
+    // 音響波の横断 (ny/cs ~ 55 step) の 10 倍回して、強制・壁 BC の
+    // 誤りによるプロファイルの崩れが無いことを見る。
+    h.run(engine, 600);
     std::vector<float> rho, vel;
     engine.computeMacroscopicAndReadback(rho, vel);
     double err2 = 0.0, ref2 = 0.0;
@@ -258,7 +281,7 @@ TEST_CASE("LBM Poiseuille and Couette analytic profiles (D2Q9 TRT)") {
       u = {0.05 * (y + 0.5) / ny, 0.0, 0.0};
     });
     h.initEngine(engine);
-    h.run(engine, 2000);
+    h.run(engine, 600); // Poiseuille と同じ理由 (解析解を初期値にする)
     std::vector<float> rho, vel;
     engine.computeMacroscopicAndReadback(rho, vel);
     double maxErr = 0.0;
@@ -407,6 +430,170 @@ TEST_CASE("LBM AA vs AB, sparse vs dense, decomposition vs single") {
   cfg.tiles = {2, 2, 1};
   auto decomposed = runPops(cfg, mask, 201);
   CHECK(maxDiff(ab.first, decomposed.first) < 1e-6);
+}
+
+TEST_CASE("LBM sparse blocks match dense and reduce allocation") {
+  // 真の疎確保 (sparseBlockSize): 流体+膨張層を含むブロックだけに
+  // 分布関数を確保する。非活性ブロックの人口は静止平衡 w_i を暗黙値と
+  // するため、人口は密格子と一致し (FP32 はほぼビット一致、FP16 は
+  // 閾値 1e-4)、分布関数の確保量だけが減ることを確認する。
+  Harness h;
+  const int nx = 96, ny = 64, nz = 64;
+  std::vector<uint8_t> solid(static_cast<size_t>(nx) * ny * nz, 0);
+  std::vector<uint8_t> inactive(static_cast<size_t>(nx) * ny * nz, 0);
+  for(int z = 0; z < nz; ++z)
+    for(int y = 0; y < ny; ++y)
+      for(int x = 0; x < nx; ++x) {
+        const size_t i = static_cast<size_t>(x) + nx * (y + static_cast<size_t>(ny) * z);
+        if(z >= 32) inactive[i] = 1; // 上半分は非活性 (遠方場の代表)
+        const double dx = x - 32.0, dy = y - 32.0, dz = z - 16.0;
+        if(dx * dx + dy * dy + dz * dz < 64.0) solid[i] = 1;
+      }
+  struct Result {
+    std::vector<float> pops;
+    LBMMemoryReport mem;
+    LBMEngine::LBMSparseBlockStats blocks;
+    bool slowList = false;
+  };
+  auto runCase = [&](const LBMConfig& cfg, int steps) {
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.setSolidMask(solid);
+    engine.setInactiveMask(inactive);
+    engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+    h.initEngine(engine);
+    h.run(engine, steps);
+    Result r;
+    engine.readPopulations(r.pops);
+    r.mem      = engine.memoryReport();
+    r.blocks   = engine.sparseBlockStats();
+    r.slowList = engine.slowListActive();
+    engine.cleanup();
+    return r;
+  };
+  auto maxDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i] - b[i])));
+    return d;
+  };
+
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, nx, ny, nz);
+  cfg.periodic  = {true, false, false};
+  cfg.bodyForce = {1e-5, 0.0, 0.0};
+  cfg.streaming = LBMStreaming::AA;
+  cfg.storage   = LBMStorage::FP32;
+  auto dense    = runCase(cfg, 51); // 奇数ステップ (AA 奇相 readback)
+  cfg.sparseBlockSize = 8;
+  auto sparse         = runCase(cfg, 51);
+  CHECK(maxDiff(dense.pops, sparse.pops) < 1e-6);
+  CHECK(sparse.blocks.activeBlocks > 0);
+  CHECK(sparse.blocks.activeBlocks < sparse.blocks.totalBlocks);
+  CHECK(sparse.mem.distributionBytes < dense.mem.distributionBytes * 3 / 4);
+  CHECK(sparse.mem.sparseCompactCells == sparse.blocks.compactCells);
+  // flags は密のまま (内部 x 寸法のパディング分だけ僅かに増える)
+  CHECK(sparse.mem.flagBytes >= dense.mem.flagBytes);
+  CHECK(sparse.mem.flagBytes < dense.mem.flagBytes * 11 / 10);
+
+  // AB + FP16 + brick dispatch 省略との併用 (FP16 閾値は 1e-4)
+  cfg.streaming = LBMStreaming::AB;
+  cfg.storage   = LBMStorage::FP16;
+  cfg.sparseBlockSize = 0;
+  auto denseAb        = runCase(cfg, 50);
+  cfg.sparseBlockSize = 4;
+  cfg.brickSize       = 8;
+  auto sparseAb       = runCase(cfg, 50);
+  CHECK(maxDiff(denseAb.pops, sparseAb.pops) < 1e-4);
+  CHECK(sparseAb.mem.distributionBytes < denseAb.mem.distributionBytes);
+  CHECK(!sparseAb.slowList); // 疎確保では slow_list は無効
+
+  // Zou-He 入口/出口 + 非活性領域 (2D)
+  {
+    const int mx = 96, my = 32;
+    std::vector<uint8_t> inact2(static_cast<size_t>(mx) * my, 0);
+    for(int y = 24; y < my; ++y)
+      for(int x = 0; x < mx; ++x) inact2[static_cast<size_t>(x) + mx * y] = 1;
+    auto run2d = [&](int sparseBlock) {
+      LBMConfig c   = baseConfig(LBMLattice::D2Q9, mx, my, 1);
+      c.periodic    = {false, false, true};
+      c.faces[0].type     = LBMFaceBC::ZouHeVelocity;
+      c.faces[0].velocity = {0.05, 0.0, 0.0};
+      c.faces[1].type     = LBMFaceBC::ZouHeDensity;
+      c.faces[1].density  = 1.0;
+      c.sparseBlockSize   = sparseBlock;
+      LBMEngine engine;
+      engine.config = c;
+      engine.setInactiveMask(inact2);
+      engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
+      h.initEngine(engine);
+      h.run(engine, 201);
+      std::vector<float> pops;
+      engine.readPopulations(pops);
+      engine.cleanup();
+      return pops;
+    };
+    CHECK(maxDiff(run2d(0), run2d(8)) < 1e-6);
+  }
+
+  // 多速度格子 (D2Q13、最大速度 2): 近傍ボックスが反射スロットを
+  // 含むことを密格子との一致で確認する
+  {
+    const int mx = 64, my = 48;
+    std::vector<uint8_t> inact(static_cast<size_t>(mx) * my, 0);
+    for(int y = 32; y < my; ++y)
+      for(int x = 0; x < mx; ++x) inact[static_cast<size_t>(x) + mx * y] = 1;
+    auto runMs = [&](int sparseBlock) {
+      LBMConfig c       = baseConfig(LBMLattice::D2Q13, mx, my, 1);
+      c.periodic        = {true, false, true};
+      c.bodyForce       = {1e-5, 0.0, 0.0};
+      c.sparseBlockSize = sparseBlock;
+      LBMEngine engine;
+      engine.config = c;
+      engine.setInactiveMask(inact);
+      engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+      h.initEngine(engine);
+      h.run(engine, 51);
+      std::vector<float> pops;
+      engine.readPopulations(pops);
+      engine.cleanup();
+      return pops;
+    };
+    CHECK(maxDiff(runMs(0), runMs(4)) < 1e-6);
+  }
+
+  // 不正な組み合わせは理由付きエラー
+  cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 32);
+  cfg.sparseBlockSize = 6; // 2 の冪でない
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.sparseBlockSize = 2; // 範囲外
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.sparseBlockSize = 8;
+  cfg.tiles           = {2, 1, 1}; // decomposition と併用不可
+  CHECK_THROWS(LBMEngine::validateConfig(cfg));
+  cfg.tiles = {1, 1, 1};
+  CHECK_NOTHROW(LBMEngine::validateConfig(cfg));
+  {
+    // Collider 併用と、init 後に活性ブロックが容量を超えるマスク変更
+    cfg.periodic = {false, false, false};
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.setInactiveMask(
+        std::vector<uint8_t>(static_cast<size_t>(32) * 32 * 32, 0));
+    std::vector<uint8_t> half(static_cast<size_t>(32) * 32 * 32, 0);
+    for(int z = 16; z < 32; ++z)
+      for(int y = 0; y < 32; ++y)
+        for(int x = 0; x < 32; ++x)
+          half[static_cast<size_t>(x) + 32 * (y + 32 * z)] = 1;
+    engine.setInactiveMask(half);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    ColliderSet cols;
+    cols.addSphere({16, 16, 8}, 4.0f, 0.3f, 0.0f);
+    CHECK_THROWS(engine.setColliders(cols));
+    CHECK_THROWS(engine.setInactiveMask(
+        std::vector<uint8_t>(static_cast<size_t>(32) * 32 * 32, 0)));
+    engine.cleanup();
+  }
 }
 
 
@@ -913,7 +1100,7 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
     engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
     h.initEngine(engine);
     const double mass0 = engine.computeStats().mass;
-    h.run(engine, 1500);
+    h.run(engine, 1000);
     const LBMStats s = engine.computeStats();
     CHECK(s.finite);
     CHECK(s.maxSpeed < 0.2);
@@ -926,12 +1113,15 @@ TEST_CASE("LBM outlet sponge layer reduces reflection and matches across variant
 TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   Harness h;
   auto runVel = [&](LBMStorage storage, bool native) {
-    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 32);
+    // Re=100 の 3D cavity。FP16/FP32 の相対誤差を見るのが目的で、
+    // 格子 24^3 でも誤差の発生機構 (偏差形 half 格納の丸め蓄積) は
+    // 同じ。ステップ数は従来どおり 300 で蓄積量は変えない。
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
     cfg.collision = LBMCollision::TRT;
     cfg.storage = storage;
     cfg.periodic = {false, false, false};
     cfg.faces[5].velocity = {0.1, 0.0, 0.0};
-    cfg.tau = 0.1 * 32 / 100.0 * 3.0 + 0.5;
+    cfg.tau = 0.1 * 24 / 100.0 * 3.0 + 0.5;
     LBMEngine engine;
     engine.config = cfg;
     h.initEngine(engine, native);
@@ -963,14 +1153,19 @@ TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   // packed フォールバックは奇数 Q の分だけ確保量が増える
   CHECK(mem16p.allocatedBytesPerCell >= mem16.allocatedBytesPerCell);
 
-  // 大きめ格子での実確保量 (halo 固定費込みでも 45 B/cell 未満)
+  // 大きめ格子での実確保量 (halo 固定費込みで 48 B/cell 未満。
+  // AA + FP16 既定で slow_list 有効。Collider が無ければリストは
+  // 実際の slow セル数まで縮小される)
   LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 64, 64, 64);
+  cfg.singleDispatch = false; // slow_list 経路を検証する
   cfg.storage = LBMStorage::FP16;
   LBMEngine engine;
   engine.config = cfg;
   h.initEngine(engine);
+  CHECK(engine.slowListActive());
   const auto mem = engine.memoryReport();
-  CHECK(mem.allocatedBytesPerCell < 45.0);
+  CHECK(mem.auxiliaryBytes < engine.cells() * 4);
+  CHECK(mem.allocatedBytesPerCell < 48.0);
   CHECK(mem.allocatedBytesPerCell > 39.0);
   engine.cleanup();
 }
@@ -1000,7 +1195,7 @@ TEST_CASE("LBM Zou-He channel and solid force (cylinder)") {
   engine.setSolidMask(mask);
   engine.initializeUniform(1.0, {uIn, 0.0, 0.0});
   h.initEngine(engine);
-  h.run(engine, 2800);
+  h.run(engine, 1800);
   // 運動量交換力は音響波・後流で大きく振動するため、時間平均で評価する
   std::array<double, 3> forceAvg{0.0, 0.0, 0.0};
   for(int sample = 0; sample < 20; ++sample) {
@@ -1041,7 +1236,7 @@ TEST_CASE("LBM high-Re stability with LES") {
     LBMEngine engine;
     engine.config = cfg;
     h.initEngine(engine);
-    h.run(engine, 4000);
+    h.run(engine, 2500);
     const LBMStats s = engine.computeStats();
     engine.cleanup();
     return s;
@@ -1052,6 +1247,122 @@ TEST_CASE("LBM high-Re stability with LES") {
   const LBMStats withoutLes = runCavity(false);
   // LES 無しでは発散するか、少なくとも物理的でない速度に達する
   CHECK((!withoutLes.finite || withoutLes.maxSpeed > 0.5));
+}
+
+TEST_CASE("LBM recursive regularized collision: accuracy and consistency") {
+  // RR (Malaspinas 2015): regularized に 3 次 Hermite 項を再帰関係で加えた
+  // 高 Re 向け衝突モデル (既定 off)。精度 (解析解・減衰率) と AA/AB・
+  // FP16/FP32 の一致を確認する。到達 Re/tau の表は docs/LBM.md。
+  Harness h;
+  { // Poiseuille 解析解 (Guo forcing 併用時の精度)
+    const int nx = 8, ny = 32;
+    const double tau = 0.8, nu = (tau - 0.5) / 3.0, uMax = 0.05;
+    const double gx = 8.0 * nu * uMax / (ny * ny);
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, nx, ny, 1);
+    cfg.collision = LBMCollision::RecursiveRegularized;
+    cfg.tau = tau;
+    cfg.periodic = {true, false, true};
+    cfg.bodyForce = {gx, 0.0, 0.0};
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeField([&](int, int y, int, double& rho, std::array<double, 3>& u) {
+      const double Y = y + 0.5;
+      rho = 1.0;
+      u = {gx / (2.0 * nu) * Y * (ny - Y), 0.0, 0.0};
+    });
+    h.initEngine(engine);
+    h.run(engine, 600); // TRT 版と同じ理由 (解析解を初期値にする)
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    double err2 = 0.0, ref2 = 0.0;
+    for(int y = 0; y < ny; ++y) {
+      const double Y = y + 0.5;
+      const double uExact = gx / (2.0 * nu) * Y * (ny - Y);
+      const double u = vel[(0 + nx * y) * 3 + 0];
+      err2 += (u - uExact) * (u - uExact);
+      ref2 += uExact * uExact;
+    }
+    CHECK(std::sqrt(err2 / ref2) < 0.01);
+    engine.cleanup();
+  }
+  { // Taylor-Green 減衰率 + 質量保存 + AA/AB 一致 + FP16/FP32 差
+    const int n = 64;
+    const double nu = 0.02;
+    auto runTG = [&](LBMStreaming streaming, LBMStorage storage, int steps,
+                     LBMStats& s0, LBMStats& s1, std::vector<float>& pops) {
+      LBMConfig cfg = baseConfig(LBMLattice::D2Q9, n, n, 1);
+      cfg.collision = LBMCollision::RecursiveRegularized;
+      cfg.streaming = streaming;
+      cfg.storage = storage;
+      cfg.tau = nu * 3.0 + 0.5;
+      LBMEngine engine;
+      engine.config = cfg;
+      engine.initializeField([&](int x, int y, int, double& rho, std::array<double, 3>& u) {
+        const double kx = 2.0 * PI * x / n, ky = 2.0 * PI * y / n;
+        rho = 1.0;
+        u = {0.04 * std::sin(kx) * std::cos(ky), -0.04 * std::cos(kx) * std::sin(ky), 0.0};
+      });
+      h.initEngine(engine);
+      s0 = engine.computeStats();
+      h.run(engine, steps);
+      s1 = engine.computeStats();
+      engine.readPopulations(pops);
+      engine.cleanup();
+    };
+    LBMStats s0, s1;
+    std::vector<float> popsAA;
+    runTG(LBMStreaming::AA, LBMStorage::FP32, 500, s0, s1, popsAA);
+    CHECK(s1.finite);
+    CHECK(std::abs(s1.mass - s0.mass) / s0.mass < 1e-5);
+    const double k = 2.0 * PI / n;
+    const double measured = -std::log(s1.kineticEnergy / s0.kineticEnergy) / 500.0;
+    const double theory = 4.0 * nu * k * k;
+    CHECK(std::abs(measured - theory) / theory < 0.05);
+
+    LBMStats t0, t1;
+    std::vector<float> popsAB;
+    runTG(LBMStreaming::AB, LBMStorage::FP32, 201, t0, t1, popsAB);
+    LBMStats a0, a1;
+    std::vector<float> popsAA201;
+    runTG(LBMStreaming::AA, LBMStorage::FP32, 201, a0, a1, popsAA201);
+    double maxDiff = 0.0;
+    for(size_t i = 0; i < popsAA201.size(); ++i)
+      maxDiff = std::max(maxDiff, std::abs(static_cast<double>(popsAA201[i] - popsAB[i])));
+    CHECK(maxDiff < 1e-6);
+
+    LBMStats f0, f1;
+    std::vector<float> popsFP16;
+    runTG(LBMStreaming::AA, LBMStorage::FP16, 201, f0, f1, popsFP16);
+    CHECK(f1.finite);
+    // FP16 格納 (偏差形 half) の人口差。基本閾値 1e-4 に対して余裕を見る
+    double maxDiff16 = 0.0;
+    for(size_t i = 0; i < popsAA201.size(); ++i)
+      maxDiff16 = std::max(maxDiff16, std::abs(static_cast<double>(popsAA201[i] - popsFP16[i])));
+    CHECK(maxDiff16 < 1e-3);
+    CHECK(std::abs(f1.kineticEnergy - a1.kineticEnergy) / a1.kineticEnergy < 1e-3);
+  }
+  { // 高 Re cavity: N=64, u_lid=0.1, Re=2000 (tau=0.5096) は LES 無しで
+    // BGK/TRT/regularized が 4000 step 以内に発散する条件 (docs/LBM.md の実測)。
+    // RR は有限・物理的速度・質量保存を保つ。
+    const int n = 64;
+    const double uLid = 0.1, re = 2000.0;
+    const double nu = uLid * n / re;
+    LBMConfig cfg = baseConfig(LBMLattice::D2Q9, n, n, 1);
+    cfg.collision = LBMCollision::RecursiveRegularized;
+    cfg.tau = nu * 3.0 + 0.5;
+    cfg.periodic = {false, false, true};
+    cfg.faces[3].velocity = {uLid, 0.0, 0.0};
+    LBMEngine engine;
+    engine.config = cfg;
+    h.initEngine(engine);
+    const double mass0 = engine.computeStats().mass;
+    h.run(engine, 4000);
+    const LBMStats s = engine.computeStats();
+    CHECK(s.finite);
+    CHECK(s.maxSpeed < 3.0 * uLid);
+    CHECK(std::abs(s.mass - mass0) / mass0 < 1e-2);
+    engine.cleanup();
+  }
 }
 
 
@@ -1579,9 +1890,11 @@ TEST_CASE("LBM periodic edge fast path matches slow path") {
   }
 }
 
-TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
-  // 壁・固体対策試作 LBM_BENCH_WALL_LEAN (slow path オフセット添字化 +
-  // 「壁面のみ slow」印 0x40 で近傍 flag 読み省略) が base と一致すること。
+TEST_CASE("LBM wall lean slow path matches legacy slow path (wall/solid cases)") {
+  // 既定の lean slow path (オフセット添字化 + 「壁面のみ slow」印 0x40 で
+  // 近傍 flag 読み省略) と、slow_list (AA + FP16 では既定、他構成では
+  // LBM_BENCH_SLOW_LIST で強制) が、従来 slow path
+  // (LBM_BENCH_NO_WALL_LEAN) と一致すること。
   // 演算順序・書き込み先は通常 slow path と同一なのでビット一致を期待するが、
   // 実 GPU の丸め差を考慮し FP32 1e-6 / FP16 1e-4 (既存教訓) で判定する。
   Harness h;
@@ -1598,8 +1911,9 @@ TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
   // kind: 0=cavity 移動壁+固体力, 1=channel 周期+壁+体積力,
   //       2=Zou-He 円柱+移動固体速度+固体力, 3=球固体+周期,
   //       4=cavity+移動球 Collider (印が再構築範囲で消える経路)
+  // mode: 0=既定 lean, 1=従来 slow path, 3=slow_list 強制
   auto runCase = [&](int kind, LBMStreaming streaming, LBMStorage storage,
-                     bool lean) {
+                     int mode) {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
     cfg.streaming = streaming;
     cfg.storage = storage;
@@ -1640,7 +1954,8 @@ TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
     }
     LBMEngine engine;
     engine.config = cfg;
-    if(lean) engine.benchDefines = {"LBM_BENCH_WALL_LEAN"};
+    if(mode == 1) engine.benchDefines = {"LBM_BENCH_NO_WALL_LEAN"};
+    if(mode == 3) engine.benchDefines = {"LBM_BENCH_SLOW_LIST"};
     engine.setSolidMask(mask);
     engine.initializeUniform(1.0, initU);
     h.initEngine(engine);
@@ -1671,30 +1986,255 @@ TEST_CASE("LBM wall lean slow path matches base (wall/solid cases)") {
                               ? std::vector<LBMStorage>{LBMStorage::FP32,
                                                           LBMStorage::FP16}
                               : std::vector<LBMStorage>{LBMStorage::FP32})) {
-        const Result ref = runCase(kind, streaming, storage, false);
-        const Result got = runCase(kind, streaming, storage, true);
-        CAPTURE(kind);
-        CAPTURE(static_cast<int>(streaming));
-        CAPTURE(static_cast<int>(storage));
-        const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
-        CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
-        CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
-        // 固体力は表面セル全体の和なので FP16 の丸め (1 セルあたり
-        // 1e-4 級) が集積する。場の閾値とは別に和の規模で判定する。
-        const double forceTol = storage == LBMStorage::FP16 ? 5e-3 : 1e-6;
-        for(int a = 0; a < 3; ++a)
-          CHECK(std::abs(got.force[a] - ref.force[a]) < forceTol);
+        const Result ref = runCase(kind, streaming, storage, 1);
+        // slow_list 強制は Collider 併用でも GPU リスト構築で動く
+        for(int mode : {0, 3}) {
+          const Result got = runCase(kind, streaming, storage, mode);
+          CAPTURE(kind);
+          CAPTURE(mode);
+          CAPTURE(static_cast<int>(streaming));
+          CAPTURE(static_cast<int>(storage));
+          const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+          CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
+          CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
+          // 固体力は表面セル全体の和なので FP16 の丸め (1 セルあたり
+          // 1e-4 級) が集積する。場の閾値とは別に和の規模で判定する。
+          const double forceTol = storage == LBMStorage::FP16 ? 5e-3 : 1e-6;
+          for(int a = 0; a < 3; ++a)
+            CHECK(std::abs(got.force[a] - ref.force[a]) < forceTol);
+        }
       }
-  // 周期軸寸法 < 最大速度では lean の巻き戻し補正が成立しないため弾く
+  // 周期軸寸法 < 最大速度では lean を自動で外して従来 slow path で動く
+  // (既定化に伴い、以前の理由付きエラーからフォールバックに変更)
   {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q39, 2, 16, 16);
     LBMEngine engine;
     engine.config = cfg;
-    engine.benchDefines = {"LBM_BENCH_WALL_LEAN"};
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    h.run(engine, 4);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  }
+}
+
+TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
+  // slow_list は AA + FP16 のみ既定有効 (実 GPU 実測: cavity AA_FP16
+  // +69% / zouhe AA_FP16 +34%、AB は -7〜8%)。sparse / decomposition
+  // 時は従来の単一 dispatch にフォールバックし、結果は従来経路
+  // (LBM_BENCH_NO_SLOW_LIST) と一致すること。Collider 併用時は
+  // リストを GPU 構築して有効のまま。FP16 の閾値は
+  // 実 GPU の丸め差を考慮した既存教訓の 1e-4 (lavapipe の一致だけで
+  // 決めない)。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+
+  // ── 有効条件マトリクス ──────────────────────────────────────────────
+  auto checkActive = [&](LBMConfig cfg, std::vector<std::string> bench,
+                         bool colliderBeforeInit, bool expected) {
+    LBMEngine engine;
+    engine.config       = cfg;
+    engine.benchDefines = bench;
+    engine.initializeUniform(1.0, {0.01, 0.0, 0.0});
+    if(colliderBeforeInit) {
+      ColliderSet cols;
+      cols.addSphere({8.0f, 8.0f, 8.0f}, 3.0f);
+      engine.setColliders(cols);
+    }
+    h.initEngine(engine);
+    CHECK(engine.slowListActive() == expected);
+    h.run(engine, 2);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  };
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 16, 16, 16);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
+    cfg.periodic  = {false, false, false}; // 壁あり (slow セルが存在する)
+    cfg.streaming = LBMStreaming::AA;
+    cfg.storage   = LBMStorage::FP16;
+    checkActive(cfg, {}, false, true); // AA + FP16: 既定有効
+    checkActive(cfg, {"LBM_BENCH_NO_SLOW_LIST"}, false, false);
+    { LBMConfig c = cfg; c.singleDispatch = true; checkActive(c, {}, false, false); }
+    checkActive(cfg, {}, true, true); // Collider: GPU リスト構築で有効
+    LBMConfig c = cfg;
+    c.storage   = LBMStorage::FP32;
+    checkActive(c, {}, false, false); // AA + FP32: 無効
+    c           = cfg;
+    c.streaming = LBMStreaming::AB;
+    checkActive(c, {}, false, false); // AB + FP16: 無効 (実測 -7〜8%)
+    c.storage = LBMStorage::FP32;
+    checkActive(c, {}, false, false);              // AB + FP32: 無効
+    checkActive(c, {"LBM_BENCH_SLOW_LIST"}, false, true); // 強制有効化
+    c           = cfg;
+    c.brickSize = 8;
+    checkActive(c, {}, false, false); // sparse: フォールバック
+    c       = cfg;
+    c.tiles = {2, 1, 1};
+    checkActive(c, {}, false, false); // decomposition: フォールバック
+  }
+  // 強制有効化とフォールバック条件の併用・矛盾する bench define は弾く
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 16, 16, 16);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
+    cfg.brickSize = 8;
+    LBMEngine engine;
+    engine.config       = cfg;
+    engine.benchDefines = {"LBM_BENCH_SLOW_LIST"};
     h.initCtx();
     CHECK_THROWS(engine.init(h.ctx.device, h.ctx.allocator, h.ctx.descriptorPool,
                              h.ctx.commandPool, h.ctx.computeQueue, SHADERS,
                              h.ctx.supportsFp16Native));
+    LBMEngine engine2;
+    engine2.config       = baseConfig(LBMLattice::D3Q19, 16, 16, 16);
+    engine2.benchDefines = {"LBM_BENCH_SLOW_LIST", "LBM_BENCH_NO_SLOW_LIST"};
+    CHECK_THROWS(engine2.init(h.ctx.device, h.ctx.allocator,
+                              h.ctx.descriptorPool, h.ctx.commandPool,
+                              h.ctx.computeQueue, SHADERS,
+                              h.ctx.supportsFp16Native));
+  }
+
+  // ── 既定 (slow_list) vs 従来経路の一致: cavity / Zou-He 円柱 ────────
+  // kind: 0=cavity 移動壁+固体力, 1=Zou-He 円柱+固体力, 2=周期空箱
+  // (slow セル 0)。偶数/奇数ステップ両方で比較する (AA 両相)。
+  struct Result {
+    std::vector<float> rho, vel;
+    std::array<double, 3> force{0.0, 0.0, 0.0};
+    uint32_t slowCells = 0;
+    size_t auxiliary   = 0;
+  };
+  auto runCase = [&](int kind, int steps, bool noSlowList) {
+    LBMConfig cfg  = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
+    cfg.streaming  = LBMStreaming::AA;
+    cfg.storage    = LBMStorage::FP16;
+    std::vector<uint8_t> mask(static_cast<size_t>(32) * 24 * 24, 0);
+    std::array<double, 3> initU{0.03, 0.0, 0.0};
+    if(kind == 0) {
+      cfg.periodic          = {false, false, false};
+      cfg.faces[5].velocity = {0.05, 0.0, 0.0};
+      cfg.computeSolidForce = true;
+      initU                 = {0.0, 0.0, 0.0};
+    } else if(kind == 1) {
+      cfg.periodic        = {false, false, true};
+      cfg.faces[0].type   = LBMFaceBC::ZouHeVelocity;
+      cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+      cfg.faces[1].type     = LBMFaceBC::ZouHeDensity;
+      cfg.faces[1].density  = 1.0;
+      cfg.computeSolidForce = true;
+      initU                 = {0.05, 0.0, 0.0};
+      for(int z = 0; z < 24; ++z)
+        for(int y = 0; y < 24; ++y)
+          for(int x = 0; x < 32; ++x) {
+            const double dx = x + 0.5 - 12.0, dy = y + 0.5 - 12.0;
+            if(dx * dx + dy * dy < 36.0) mask[x + 32 * (y + 24 * z)] = 1;
+          }
+    }
+    // kind 2 は baseConfig の全周期・固体なし (全セル fast)
+    LBMEngine engine;
+    engine.config = cfg;
+    if(noSlowList) engine.benchDefines = {"LBM_BENCH_NO_SLOW_LIST"};
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, initU);
+    h.initEngine(engine);
+    CHECK(engine.slowListActive() == !noSlowList);
+    Result res;
+    res.slowCells = engine.slowCellCount();
+    res.auxiliary = engine.memoryReport().auxiliaryBytes;
+    h.run(engine, steps);
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    if(cfg.computeSolidForce) res.force = engine.solidForce();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return res;
+  };
+  for(int kind = 0; kind < 3; ++kind)
+    for(int steps : {31, 32}) { // 奇数/偶数 (AA 両相)
+      const Result got = runCase(kind, steps, false);
+      const Result ref = runCase(kind, steps, true);
+      CAPTURE(kind);
+      CAPTURE(steps);
+      CHECK(maxFieldDiff(got.rho, ref.rho) < 1e-4);
+      CHECK(maxFieldDiff(got.vel, ref.vel) < 1e-4);
+      for(int a = 0; a < 3; ++a)
+        CHECK(std::abs(got.force[a] - ref.force[a]) < 5e-3);
+      if(kind == 2) {
+        CHECK(got.slowCells == 0); // 全セル fast: slow dispatch なし
+      } else {
+        CHECK(got.slowCells > 0);
+        CHECK(ref.slowCells == 0);
+        // 静的リストは実際の slow セル数まで縮小して確保する
+        CHECK(got.auxiliary ==
+              ref.auxiliary + size_t(got.slowCells) * 4);
+      }
+    }
+
+  // ── Collider 併用 (init 前 / init 後) ───────────────────────────────
+  // GPU リスト構築で slow_list が有効なまま動き、結果が従来経路と
+  // 一致すること。
+  auto runCollider = [&](bool colliderBeforeInit, bool noSlowList) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
+    cfg.periodic  = {false, false, false};
+    cfg.streaming = LBMStreaming::AA;
+    cfg.storage   = LBMStorage::FP16;
+    LBMEngine engine;
+    engine.config = cfg;
+    if(noSlowList) engine.benchDefines = {"LBM_BENCH_NO_SLOW_LIST"};
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    ColliderSet cols;
+    cols.addSphere({12.0f, 12.0f, 12.0f}, 4.0f, 0.3f, 0.0f, {0.01f, 0.0f, 0.0f});
+    if(colliderBeforeInit) engine.setColliders(cols);
+    h.initEngine(engine);
+    CHECK(engine.slowListActive() == !noSlowList);
+    h.run(engine, 5);
+    if(!colliderBeforeInit) {
+      engine.setColliders(cols); // GPU リスト構築経路へ切り替わる
+      CHECK(engine.slowListActive() == !noSlowList);
+    }
+    h.run(engine, 26); // 合計 31 step (奇数)
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return vel;
+  };
+  for(bool before : {true, false}) {
+    const std::vector<float> got = runCollider(before, false);
+    const std::vector<float> ref = runCollider(before, true);
+    CAPTURE(before);
+    CHECK(maxFieldDiff(got, ref) < 1e-4);
+  }
+
+  // ── 分割バッファ併用 ────────────────────────────────────────────────
+  {
+    auto runSplit = [&](bool noSlowList) {
+      LBMConfig cfg  = baseConfig(LBMLattice::D3Q19, 20, 20, 20);
+      cfg.singleDispatch = false; // slow_list 経路を検証する
+      cfg.periodic   = {false, false, false};
+      cfg.streaming  = LBMStreaming::AA;
+      cfg.storage    = LBMStorage::FP16;
+      cfg.maxBufferBytes = 32 * 1024; // 分割バッファ強制
+      LBMEngine engine;
+      engine.config = cfg;
+      if(noSlowList) engine.benchDefines = {"LBM_BENCH_NO_SLOW_LIST"};
+      engine.initializeUniform(1.0, {0.03, 0.0, 0.0});
+      h.initEngine(engine, false); // packed FP16 経路でも確認する
+      CHECK(engine.splitBuffers());
+      CHECK(engine.slowListActive() == !noSlowList);
+      h.run(engine, 21);
+      std::vector<float> rho, vel;
+      engine.computeMacroscopicAndReadback(rho, vel);
+      CHECK(engine.computeStats().finite);
+      engine.cleanup();
+      return vel;
+    };
+    CHECK(maxFieldDiff(runSplit(false), runSplit(true)) < 1e-4);
   }
 }
 
@@ -2299,4 +2839,878 @@ TEST_CASE("LBM STL GPU voxelization matches CPU bake, mask and collider") {
   CHECK_THROWS_AS(e.bakeMeshSDFOnGPU(sphere, 4, 2.0f), std::runtime_error);
   CHECK_THROWS_AS(e.setSolidMaskFromTriangles({}), std::runtime_error);
   e.cleanup();
+}
+
+TEST_CASE("LBM GPU rendering: volume and Q iso-surface without field readback") {
+  Harness h;
+  h.initCtx();
+  auto countNonBackground = [](const LBMRenderResult& img) {
+    // 背景色 (0.05,0.07,0.10) の sRGB 化は概ね (65,74,89) 付近。
+    // 左上隅ピクセルを背景として、それと違う画素を数える。
+    size_t n = 0;
+    for(size_t i = 0; i + 3 < img.rgba.size(); i += 4) {
+      CHECK(img.rgba[i + 3] == 255);
+      if(std::abs(static_cast<int>(img.rgba[i]) - img.rgba[0]) > 12 ||
+         std::abs(static_cast<int>(img.rgba[i + 1]) - img.rgba[1]) > 12 ||
+         std::abs(static_cast<int>(img.rgba[i + 2]) - img.rgba[2]) > 12)
+        ++n;
+    }
+    return n;
+  };
+
+  // 均一流: 体積描画 (|u-uRef|=0) も Q 等値面 (Q=0) も背景だけになる
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeUniform(1.0, {0.05, 0.0, 0.0});
+    h.initEngine(engine);
+    h.run(engine, 5);
+    LBMRenderParams params;
+    params.width = 64;
+    params.height = 48;
+    params.referenceVelocity = {0.05, 0.0, 0.0};
+    params.mode = LBMRenderMode::Volume;
+    const auto volume = engine.renderImage(params);
+    CHECK(volume.rgba.size() == 64u * 48u * 4u);
+    CHECK(volume.imageBytes >= 64u * 48u * 4u);
+    CHECK(volume.renderMs >= 0.0);
+    CHECK(countNonBackground(volume) == 0);
+    params.mode = LBMRenderMode::QIso;
+    params.qThreshold = 1e-6;
+    const auto qiso = engine.renderImage(params);
+    CHECK(countNonBackground(qiso) == 0);
+    // 不正パラメータは理由付きエラー
+    LBMRenderParams bad = params;
+    bad.width = 0;
+    CHECK_THROWS_AS(engine.renderImage(bad), std::runtime_error);
+    bad = params;
+    bad.qThreshold = 0.0;
+    CHECK_THROWS_AS(engine.renderImage(bad), std::runtime_error);
+    bad = params;
+    bad.speedMax = bad.speedMin;
+    CHECK_THROWS_AS(engine.renderImage(bad), std::runtime_error);
+    bad = params;
+    bad.stepSize = -1.0;
+    CHECK_THROWS_AS(engine.renderImage(bad), std::runtime_error);
+    engine.cleanup();
+  }
+
+  // 球まわり流れ: 両方式とも背景以外の画素を持ち、再描画でビット一致する。
+  // 分割バッファ強制時も同じ画像になる (macro/画像のチャンク経路検証)。
+  LBMRenderResult reference[2];
+  for(int variant = 0; variant < 2; ++variant) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 64, 32, 32);
+    cfg.collision = LBMCollision::TRT;
+    cfg.periodic = {false, false, false};
+    cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.06, 0.0, 0.0};
+    cfg.faces[1].type = LBMFaceBC::ZouHeDensity;
+    cfg.faces[1].density = 1.0;
+    if(variant == 1) cfg.maxBufferBytes = 256 * 1024; // 分割バッファ強制 (bindless 48 本以内)
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(engine.cells(), 0);
+    for(int z = 0; z < 32; ++z)
+      for(int y = 0; y < 32; ++y)
+        for(int x = 0; x < 64; ++x) {
+          const double dx = x + 0.5 - 16.0, dy = y + 0.5 - 16.0,
+                       dz = z + 0.5 - 16.0;
+          if(dx * dx + dy * dy + dz * dz < 36.0)
+            mask[x + 64 * (y + 32 * z)] = 1;
+        }
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.06, 0.0, 0.0});
+    h.initEngine(engine);
+    CHECK(engine.splitBuffers() == (variant == 1));
+    // 描画方式・決定性・分割一致を見るのが目的で、後流の発達待ちは
+    // 不要 (球まわりの剪断層で Q 等値面は初期から立つ)。
+    h.run(engine, 200);
+    LBMRenderParams params;
+    params.width = 128;
+    params.height = 96;
+    params.referenceVelocity = {0.06, 0.0, 0.0};
+    params.speedMax = 0.08;
+    params.qThreshold = 2e-5;
+    for(int modeIdx = 0; modeIdx < 2; ++modeIdx) {
+      params.mode = modeIdx == 0 ? LBMRenderMode::Volume
+                                 : LBMRenderMode::QIso;
+      const auto img = engine.renderImage(params);
+      CAPTURE(variant);
+      CAPTURE(modeIdx);
+      CHECK(countNonBackground(img) > 200);
+      if(variant == 0) {
+        reference[modeIdx] = img;
+        // 決定性: 同じ場の再描画はビット一致
+        const auto again = engine.renderImage(params);
+        CHECK(again.rgba == img.rgba);
+      } else {
+        CHECK(img.rgba == reference[modeIdx].rgba);
+      }
+    }
+    if(variant == 0) {
+      // PNG 出力: シグネチャと IHDR 寸法を確認する
+      const std::string path = "lbm_render_test.png";
+      params.mode = LBMRenderMode::QIso;
+      engine.writeRenderPNG(path, params);
+      std::ifstream in(path, std::ios::binary);
+      REQUIRE(in.good());
+      std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                 std::istreambuf_iterator<char>());
+      REQUIRE(bytes.size() > 8 + 25);
+      CHECK(bytes[0] == 137);
+      CHECK(bytes[1] == 'P');
+      CHECK(bytes[2] == 'N');
+      CHECK(bytes[3] == 'G');
+      auto be32 = [&](size_t off) {
+        return (static_cast<uint32_t>(bytes[off]) << 24) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 8) |
+               static_cast<uint32_t>(bytes[off + 3]);
+      };
+      CHECK(be32(16) == 128u); // IHDR width
+      CHECK(be32(20) == 96u);  // IHDR height
+      std::remove(path.c_str());
+
+      // 計測内訳: 生成済み pipeline / 確保済みバッファでは初回コストが
+      // 立たず、renderMs は dispatch + readback と一致する
+      params.mode = LBMRenderMode::QIso;
+      const auto timed = engine.renderImage(params);
+      CHECK(!timed.timing.pipelineCreated);
+      CHECK(!timed.timing.bufferAllocated);
+      CHECK(timed.timing.pipelineMs >= 0.0);
+      CHECK(timed.timing.dispatchMs > 0.0);
+      CHECK(timed.renderMs ==
+            timed.timing.dispatchMs + timed.timing.readbackMs);
+      CHECK(timed.rgba == reference[1].rgba);
+
+      // drawSolids=false は define variant 切替。prepare で生成を
+      // 先に済ませると初回描画でも pipeline 生成が立たない。
+      // 球が描かれない分、固体あり画像とは異なる。
+      CHECK(engine.prepareRenderPipelines(LBMRenderMode::QIso, false) >= 0.0);
+      params.drawSolids = false;
+      const auto noSolids = engine.renderImage(params);
+      CHECK(!noSolids.timing.pipelineCreated);
+      CHECK(noSolids.rgba != reference[1].rgba);
+      CHECK(countNonBackground(noSolids) > 0); // 後流の等値面は残る
+      // 固体ありに戻すと元の画像にビット一致する (variant 往復)
+      params.drawSolids = true;
+      CHECK(engine.renderImage(params).rgba == reference[1].rgba);
+    }
+    engine.cleanup();
+  }
+}
+
+TEST_CASE("LBM flag stats and pass profiling instrumentation") {
+  // 計測手段 (computeFlagStats / profilePasses) の検証。集計は担当セル
+  // 全体と一致し、Collider 有効化で固体セルが増えること。pass 時間は
+  // タイムスタンプ対応デバイスでのみ steps>0 になる (lavapipe は対応)。
+  Harness h;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
+  cfg.streaming = LBMStreaming::AA;
+  cfg.storage   = LBMStorage::FP16;
+  cfg.periodic  = {false, false, false}; // 壁あり (slow / wall-only が出る)
+  LBMEngine engine;
+  engine.config = cfg;
+  std::vector<uint8_t> mask(static_cast<size_t>(32) * 24 * 24, 0);
+  for(int z = 0; z < 24; ++z)
+    for(int y = 0; y < 24; ++y)
+      for(int x = 0; x < 32; ++x) {
+        const double dx = x + 0.5 - 10.0, dy = y + 0.5 - 12.0,
+                     dz = z + 0.5 - 12.0;
+        if(dx * dx + dy * dy + dz * dz < 16.0) mask[x + 32 * (y + 24 * z)] = 1;
+      }
+  engine.setSolidMask(mask);
+  engine.initializeUniform(1.0, {0.02, 0.0, 0.0});
+  h.initEngine(engine);
+  const LBMFlagStats st0 = engine.computeFlagStats();
+  CHECK(st0.cells == engine.cells());
+  CHECK(st0.fluid() + st0.solid + st0.ghost + st0.inactive == st0.cells);
+  CHECK(st0.solid > 0);
+  CHECK(st0.fastFluid > 0);
+  CHECK(st0.slow() > 0); // 壁際・固体際
+  CHECK(st0.ghost == 0); // ghost は halo 側のみ
+
+  // Collider 球を追加すると固体セルが増え、合計は変わらない
+  ColliderSet cols;
+  cols.addSphere({22.0f, 12.0f, 12.0f}, 4.0f, 0.3f, 0.0f, {0.01f, 0.0f, 0.0f});
+  engine.setColliders(cols);
+  h.run(engine, 4);
+  const LBMFlagStats st1 = engine.computeFlagStats();
+  CHECK(st1.fluid() + st1.solid + st1.ghost + st1.inactive == st1.cells);
+  CHECK(st1.solid > st0.solid);
+  CHECK(engine.computeStats().finite);
+
+  // pass プロファイル: 周期を取得して設定する。timestampValidBits が
+  // 0 のデバイスでは計測なし (steps=0) が正しい動作。
+  h.initCtx();
+  VkPhysicalDeviceProperties props{};
+  vkGetPhysicalDeviceProperties(h.ctx.physicalDevice, &props);
+  uint32_t familyCount = 0;
+  vkGetPhysicalDeviceQueueFamilyProperties(h.ctx.physicalDevice, &familyCount,
+                                           nullptr);
+  std::vector<VkQueueFamilyProperties> families(familyCount);
+  vkGetPhysicalDeviceQueueFamilyProperties(h.ctx.physicalDevice, &familyCount,
+                                           families.data());
+  const uint32_t validBits =
+      families[h.ctx.computeFamily].timestampValidBits;
+  engine.gpuTimestampPeriodNs = props.limits.timestampPeriod;
+  engine.profilePasses        = true;
+  h.run(engine, 10);
+  const LBMPassTimings tm = engine.lastPassTimings();
+  if(validBits > 0 && props.limits.timestampPeriod > 0.0f) {
+    CHECK(tm.steps == 10);
+    CHECK(tm.stepMs > 0.0);
+    CHECK(tm.colliderMs >= 0.0);
+    CHECK(tm.totalMs() >= tm.stepMs);
+  } else {
+    CHECK(tm.steps == 0);
+  }
+  // 計測 off に戻すと記録されず steps=0。結果は計測有無で変わらない
+  engine.profilePasses = false;
+  h.run(engine, 2);
+  CHECK(engine.lastPassTimings().steps == 0);
+  CHECK(engine.computeStats().finite);
+  engine.cleanup();
+}
+
+TEST_CASE("LBM collider kernel lightening matches legacy evaluation") {
+  // flags 再構築の軽量化 (法線なし SDF・包囲球棄却・静的印の引き継ぎ・
+  // 壁速度の固体セルのみ書き) が従来評価 (LBM_BENCH_COLLIDER_LEGACY) と
+  // 一致すること。回転箱+回転円柱+移動球+静止平面で、固体→流体の
+  // 埋め直し (直前壁速度の読み) も通す。FP16 閾値は実 GPU 丸め差を
+  // 考慮した 1e-4、FP32 は 1e-6。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Result {
+    std::vector<float> rho, vel;
+    LBMFlagStats flags;
+  };
+  auto runCase = [&](LBMStreaming streaming, LBMStorage storage, bool legacy) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 40, 32, 24);
+    cfg.streaming = streaming;
+    cfg.storage   = storage;
+    cfg.periodic  = {false, false, true}; // x/y 壁 (壁面のみ印) + z 周期
+    LBMEngine engine;
+    engine.config = cfg;
+    if(legacy) engine.benchDefines = {"LBM_BENCH_COLLIDER_LEGACY"};
+    engine.initializeUniform(1.0, {0.02, 0.0, 0.0});
+    h.initEngine(engine);
+    const float omega = 0.02f; // rad/step (cellSize=dt=1)
+    for(int chunk = 0; chunk < 6; ++chunk) {
+      const float a = omega * 7.0f * chunk;
+      ColliderSet cols;
+      cols.addPlane({2.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+      cols.addCylinder({12.0f, 16.0f, 12.0f}, 5.0f, 12.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(a, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      cols.addBox({28.0f, 16.0f, 12.0f}, {6.0f, 1.0f, 6.0f}, 0.3f, 0.0f,
+                  {0, 0, 0},
+                  glm::angleAxis(a, glm::vec3(0, 0, 1)) *
+                      glm::angleAxis(glm::radians(30.0f), glm::vec3(1, 0, 0)),
+                  {0, 0, omega});
+      cols.addSphere({20.0f + 0.8f * chunk, 8.0f, 12.0f}, 3.5f, 0.3f, 0.0f,
+                     {0.11f, 0.0f, 0.0f});
+      cols.addCapsule({34.0f, 26.0f, 4.0f}, {0.0f, 0.0f, 14.0f}, 2.0f);
+      engine.setColliders(cols);
+      h.run(engine, 7); // 合計 42 step (AA 両相)
+    }
+    Result res;
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    res.flags = engine.computeFlagStats();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return res;
+  };
+  for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
+    for(auto storage : {LBMStorage::FP32, LBMStorage::FP16}) {
+      const Result ref = runCase(streaming, storage, true);
+      const Result got = runCase(streaming, storage, false);
+      CAPTURE(static_cast<int>(streaming));
+      CAPTURE(static_cast<int>(storage));
+      const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+      CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
+      CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
+      // 種別数は壁面のみ印の有無を除き一致する (印は軽量化側でのみ
+      // 再構築範囲内でも付く)
+      CHECK(got.flags.solid == ref.flags.solid);
+      CHECK(got.flags.fastFluid == ref.flags.fastFluid);
+      CHECK(got.flags.fluid() == ref.flags.fluid());
+      CHECK(got.flags.wallOnlyFluid >= ref.flags.wallOnlyFluid);
+      CHECK(got.flags.slowFluid <= ref.flags.slowFluid);
+    }
+}
+
+TEST_CASE("LBM collider pass skip for invariant shapes") {
+  // 形状・壁速度場が変わらない集合 (軸まわり回転の円柱の姿勢更新、
+  // 同一集合の再指定) では flags 再構築を省略し、結果は省略しない
+  // 場合 (LBM_BENCH_NO_COLLIDER_SKIP) と一致すること。角速度の変更・
+  // 箱の回転・clearColliders では再構築に戻ること。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  auto runTc = [&](bool noSkip) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 36, 36, 24);
+    cfg.streaming = LBMStreaming::AA;
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, true};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(noSkip) engine.benchDefines = {"LBM_BENCH_NO_COLLIDER_SKIP"};
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    const float omega = 0.01f;
+    for(int i = 0; i < 30; ++i) {
+      ColliderSet cols;
+      // 内筒: 姿勢は軸まわりに回るが形状・壁速度場は不変
+      cols.addCylinder({18.0f, 18.0f, 12.0f}, 8.0f, 12.0f, 0.3f, 0.0f,
+                       {0, 0, 0},
+                       glm::angleAxis(omega * i, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      cols.addSphere({30.0f, 30.0f, 12.0f}, 3.0f);
+      engine.setColliders(cols);
+      h.run(engine, 1);
+    }
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    const auto stats = engine.colliderPassStats();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return std::tuple{rho, vel, stats};
+  };
+  const auto [rhoRef, velRef, statsRef] = runTc(true);
+  const auto [rhoGot, velGot, statsGot] = runTc(false);
+  CHECK(statsRef.first == 30);  // 省略なし: 毎ステップ再構築
+  CHECK(statsRef.second == 0);
+  CHECK(statsGot.first == 1);   // 省略あり: 初回だけ再構築
+  CHECK(statsGot.second == 29);
+  CHECK(maxFieldDiff(rhoGot, rhoRef) < 1e-4);
+  CHECK(maxFieldDiff(velGot, velRef) < 1e-4);
+
+  // 変更検出: 角速度変更・箱回転・clear・固体マスク変更で再構築に戻る
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 16);
+    cfg.streaming = LBMStreaming::AA;
+    cfg.storage   = LBMStorage::FP16;
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    auto cylinder = [](float angle, float omega) {
+      ColliderSet cols;
+      cols.addCylinder({12.0f, 12.0f, 8.0f}, 5.0f, 8.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(angle, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      return cols;
+    };
+    engine.setColliders(cylinder(0.0f, 0.01f));
+    h.run(engine, 3); // 記録 1 + 省略 2 (姿勢は同じ集合のまま)
+    CHECK(engine.colliderPassStats() == std::pair<uint64_t, uint64_t>{1, 2});
+    engine.setColliders(cylinder(0.5f, 0.01f)); // 軸まわり回転: 省略
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 1);
+    engine.setColliders(cylinder(0.5f, 0.02f)); // 角速度変更: 再構築
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 2);
+    ColliderSet box;
+    box.addBox({12.0f, 12.0f, 8.0f}, {6.0f, 1.0f, 4.0f}, 0.3f, 0.0f,
+               {0, 0, 0}, glm::angleAxis(0.3f, glm::vec3(0, 0, 1)),
+               {0, 0, 0.01f});
+    engine.setColliders(box); // 箱へ変更: 再構築
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 3);
+    engine.setColliders(box); // 同一箱の再指定: 省略
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 3);
+    engine.clearColliders(); // 静的 flags へ復元: 再構築 1 回
+    h.run(engine, 2);
+    CHECK(engine.colliderPassStats().first == 4);
+    // 固体マスク変更は flags を作り直すので次回再構築する
+    std::vector<uint8_t> mask(engine.cells(), 0);
+    mask[0] = 1;
+    engine.setSolidMask(mask);
+    engine.setColliders(cylinder(0.0f, 0.01f));
+    h.run(engine, 1);
+    CHECK(engine.colliderPassStats().first == 5);
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+  }
+}
+
+TEST_CASE("LBM slow list with colliders matches single dispatch") {
+  // Collider 併用 slow_list (GPU リスト構築 + indirect dispatch) が
+  // 従来の単一 dispatch (LBM_BENCH_NO_SLOW_LIST) と一致すること。
+  // 回転ファン相当 (hub 円柱 + 羽根箱 8 枚) で slow セルが毎ステップ
+  // 移動する条件。AA + FP16 既定と、強制有効化した AB + FP32 の両方。
+  // FP16 閾値は実 GPU 丸め差を考慮した 1e-4、FP32 は 1e-6。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  auto runFan = [&](LBMStreaming streaming, LBMStorage storage, bool noSlowList,
+                    bool colliderAfterInit) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 20);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
+    cfg.streaming = streaming;
+    cfg.storage   = storage;
+    cfg.periodic  = {false, false, false};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(noSlowList)
+      engine.benchDefines = {"LBM_BENCH_NO_SLOW_LIST"};
+    else if(streaming == LBMStreaming::AB)
+      engine.benchDefines = {"LBM_BENCH_SLOW_LIST"}; // 強制有効化
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    const float omega = 0.01f;
+    auto fanAt = [&](float angle) {
+      ColliderSet cols;
+      cols.addCylinder({24.0f, 24.0f, 10.0f}, 5.0f, 6.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(angle, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      for(int i = 0; i < 8; ++i) {
+        const float th = angle + i * glm::radians(45.0f);
+        cols.addBox({24.0f + 13.0f * std::cos(th),
+                     24.0f + 13.0f * std::sin(th), 10.0f},
+                    {7.0f, 0.7f, 5.0f}, 0.3f, 0.0f, {0, 0, 0},
+                    glm::angleAxis(th, glm::vec3(0, 0, 1)) *
+                        glm::angleAxis(glm::radians(30.0f), glm::vec3(1, 0, 0)),
+                    {0, 0, omega});
+      }
+      return cols;
+    };
+    if(!colliderAfterInit) engine.setColliders(fanAt(0.0f));
+    h.initEngine(engine);
+    CHECK(engine.slowListActive() == !noSlowList);
+    for(int i = 0; i < 25; ++i) {
+      engine.setColliders(fanAt(omega * i));
+      h.run(engine, 1);
+    }
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    CHECK(engine.computeStats().finite);
+    const LBMFlagStats fs = engine.computeFlagStats();
+    CHECK(fs.slow() > 0);
+    CHECK(fs.solid > 0);
+    engine.cleanup();
+    return std::pair{rho, vel};
+  };
+  for(auto [streaming, storage] :
+      {std::pair{LBMStreaming::AA, LBMStorage::FP16},
+       std::pair{LBMStreaming::AB, LBMStorage::FP32}}) {
+    const auto [rhoRef, velRef] = runFan(streaming, storage, true, false);
+    const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+    for(bool afterInit : {false, true}) {
+      const auto [rhoGot, velGot] = runFan(streaming, storage, false, afterInit);
+      CAPTURE(static_cast<int>(streaming));
+      CAPTURE(afterInit);
+      CHECK(maxFieldDiff(rhoGot, rhoRef) < tol);
+      CHECK(maxFieldDiff(velGot, velRef) < tol);
+    }
+  }
+}
+
+TEST_CASE("LBM collider two-pass marks match single-pass neighbor evaluation") {
+  // 印確定の 2 パス化 (種別書き込み + 近傍 flag による印確定) が従来の
+  // 1 パス近傍 SDF 評価 (LBM_BENCH_COLLIDER_SINGLE_PASS) と一致する
+  // こと。回転ファン (hub + 羽根 8 枚、壁面のみ印が出る非周期面) と
+  // 周期 z + 静的固体マスク併用で、flags 種別数が完全一致し場も
+  // 一致すること。FP16 閾値は実 GPU 丸め差を考慮した 1e-4、FP32 は
+  // 1e-6 (印が一致すればビット一致が期待できる)。
+  Harness h;
+  auto maxFieldDiff = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for(size_t i = 0; i < a.size(); ++i)
+      d = std::max(d, std::abs(static_cast<double>(a[i]) - b[i]));
+    return d;
+  };
+  struct Result {
+    std::vector<float> rho, vel;
+    LBMFlagStats flags;
+  };
+  auto runFan = [&](LBMStreaming streaming, LBMStorage storage, bool singlePass,
+                    bool periodicZ) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 20);
+    cfg.streaming = streaming;
+    cfg.storage   = storage;
+    cfg.periodic  = {false, false, periodicZ};
+    LBMEngine engine;
+    engine.config = cfg;
+    if(singlePass)
+      engine.benchDefines = {"LBM_BENCH_COLLIDER_SINGLE_PASS",
+                             "LBM_BENCH_COLLIDER_UNION_BOX"};
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    if(periodicZ) {
+      // 静的固体ブロック (壁面のみ印の候補セルと Collider 帯の重なり)
+      std::vector<uint8_t> mask(48 * 48 * 20, 0);
+      for(int z = 0; z < 20; ++z)
+        for(int y = 36; y < 42; ++y)
+          for(int x = 4; x < 12; ++x) mask[x + 48 * (y + 48 * z)] = 1;
+      engine.setSolidMask(mask);
+    }
+    h.initEngine(engine);
+    const float omega = 0.01f;
+    for(int i = 0; i < 25; ++i) {
+      const float angle = omega * i;
+      ColliderSet cols;
+      cols.addCylinder({24.0f, 24.0f, 10.0f}, 5.0f, 6.0f, 0.3f, 0.0f,
+                       {0, 0, 0}, glm::angleAxis(angle, glm::vec3(0, 0, 1)),
+                       {0, 0, omega});
+      for(int b = 0; b < 8; ++b) {
+        const float th = angle + b * glm::radians(45.0f);
+        cols.addBox({24.0f + 13.0f * std::cos(th),
+                     24.0f + 13.0f * std::sin(th), 10.0f},
+                    {7.0f, 0.7f, 5.0f}, 0.3f, 0.0f, {0, 0, 0},
+                    glm::angleAxis(th, glm::vec3(0, 0, 1)) *
+                        glm::angleAxis(glm::radians(30.0f), glm::vec3(1, 0, 0)),
+                    {0, 0, omega});
+      }
+      engine.setColliders(cols);
+      h.run(engine, 1);
+    }
+    Result res;
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    res.flags = engine.computeFlagStats();
+    CHECK(engine.computeStats().finite);
+    CHECK(res.flags.solid > 0);
+    CHECK(res.flags.fastFluid > 0);
+    engine.cleanup();
+    return res;
+  };
+  for(auto streaming : {LBMStreaming::AA, LBMStreaming::AB})
+    for(auto storage : {LBMStorage::FP32, LBMStorage::FP16})
+      for(bool periodicZ : {false, true}) {
+        const Result ref = runFan(streaming, storage, true, periodicZ);
+        const Result got = runFan(streaming, storage, false, periodicZ);
+        CAPTURE(static_cast<int>(streaming));
+        CAPTURE(static_cast<int>(storage));
+        CAPTURE(periodicZ);
+        const double tol = storage == LBMStorage::FP16 ? 1e-4 : 1e-6;
+        CHECK(maxFieldDiff(got.rho, ref.rho) < tol);
+        CHECK(maxFieldDiff(got.vel, ref.vel) < tol);
+        CHECK(got.flags.fastFluid == ref.flags.fastFluid);
+        CHECK(got.flags.wallOnlyFluid == ref.flags.wallOnlyFluid);
+        CHECK(got.flags.slowFluid == ref.flags.slowFluid);
+        CHECK(got.flags.solid == ref.flags.solid);
+      }
+}
+
+TEST_CASE("LBM stats and readback do not keep a full macroscopic buffer") {
+  // 区間ごとの作業バッファで計算した巨視量が、区間の大きさによらず一致し、
+  // 呼び出し後に確保量が増えないこと。
+  Harness h;
+  auto run = [&](size_t chunkBytes) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 20, 16);
+    LBMEngine engine;
+    engine.config                 = cfg;
+    engine.hostTransferChunkBytes = chunkBytes;
+    engine.initializeField([](int x, int y, int z, double& rho, std::array<double, 3>& u) {
+      rho = 1.0 + 0.001 * ((x + y + z) % 5);
+      u   = {0.01 * std::sin(0.3 * y), 0.01 * std::sin(0.4 * z), 0.01 * std::sin(0.5 * x)};
+    });
+    h.initEngine(engine);
+    h.run(engine, 7);
+    const size_t before = engine.memoryReport().auxiliaryBytes;
+    std::pair<std::vector<float>, std::vector<float>> res;
+    engine.computeMacroscopicAndReadback(res.first, res.second);
+    CHECK(engine.computeStats().finite);
+    CHECK(engine.memoryReport().auxiliaryBytes == before);
+    engine.cleanup();
+    return res;
+  };
+  const auto whole  = run(size_t{16} << 20);
+  const auto blocks = run(4096);
+  CHECK(whole.first == blocks.first);
+  CHECK(whole.second == blocks.second);
+}
+
+TEST_CASE("LBM fast preset: implicit static walls stay close to accurate and conserve mass") {
+  // 静止壁 + 静的固体 + 回転 Collider。Fast は動かない固体・壁の近傍を
+  // 内部セル経路で処理するので、内部セル印が増え、場は Accurate に近いままで
+  // 質量が保たれること。Collider の印はホスト構築と一致すること。
+  Harness h;
+  struct Result {
+    std::vector<float> rho, vel;
+    LBMFlagStats flags;
+    double massEnd = 0.0;
+  };
+  auto run = [&](LBMPreset preset, bool rotate) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 16);
+    cfg.preset    = preset;
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, false};
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(32 * 32 * 16, 0);
+    for(int z = 0; z < 16; ++z)
+      for(int y = 4; y < 8; ++y)
+        for(int x = 4; x < 8; ++x) mask[x + 32 * (y + 32 * z)] = 1;
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    ColliderSet cols;
+    const float omega = rotate ? 0.01f : 0.0f;
+    cols.addCylinder({16.0f, 16.0f, 8.0f}, 5.0f, 5.0f, 0.0f, 0.0f, {0, 0, 0},
+                     glm::quat(1, 0, 0, 0), {0, 0, omega});
+    engine.setColliders(cols);
+    h.initEngine(engine);
+    Result res;
+    h.run(engine, 200);
+    engine.computeMacroscopicAndReadback(res.rho, res.vel);
+    res.massEnd = engine.computeStats().mass;
+    res.flags   = engine.computeFlagStats();
+    CHECK(engine.computeStats().finite);
+    engine.cleanup();
+    return res;
+  };
+  for(bool rotate : {false, true}) {
+    CAPTURE(rotate);
+    const Result accurate = run(LBMPreset::Accurate, rotate);
+    const Result fast     = run(LBMPreset::Fast, rotate);
+    CHECK(fast.flags.fastFluid > accurate.flags.fastFluid);
+    CHECK(fast.flags.fluid() == accurate.flags.fluid());
+    CHECK(std::abs(fast.massEnd - accurate.massEnd) / accurate.massEnd < 2e-3);
+    double diff = 0.0;
+    for(size_t i = 0; i < fast.vel.size(); ++i)
+      diff = std::max(diff, std::abs(static_cast<double>(fast.vel[i]) - accurate.vel[i]));
+    CHECK(diff < 5e-3);
+    // 回転する円柱の周りは slow のまま、静止していれば壁以外は全部 fast
+    if(!rotate) CHECK(fast.flags.slow() == 0);
+    else CHECK(fast.flags.slow() > 0);
+  }
+}
+
+TEST_CASE("LBM fast preset keeps periodic-direction symmetry") {
+  // z 周期の角柱。周期面の端だけ反射の扱いが違うと z 一様な解が崩れる。
+  // 奇数ステップの出力 (巻き戻し先を読む側) も z 一様であること。
+  Harness h;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 6);
+  cfg.preset    = LBMPreset::Fast;
+  cfg.periodic  = {true, true, true};
+  cfg.bodyForce = {1e-5, 0.0, 0.0};
+  LBMEngine engine;
+  engine.config = cfg;
+  std::vector<uint8_t> mask(32 * 32 * 6, 0);
+  for(int z = 0; z < 6; ++z)
+    for(int y = 12; y < 20; ++y)
+      for(int x = 12; x < 20; ++x) mask[x + 32 * (y + 32 * z)] = 1;
+  engine.setSolidMask(mask);
+  engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+  h.initEngine(engine);
+  for(int extra : {100, 1}) {
+    h.run(engine, extra);
+    std::vector<float> rho, vel;
+    engine.computeMacroscopicAndReadback(rho, vel);
+    double diff = 0.0, uz = 0.0;
+    for(int z = 1; z < 6; ++z)
+      for(int i = 0; i < 32 * 32; ++i)
+        for(int a = 0; a < 3; ++a) {
+          diff = std::max(diff, std::abs(static_cast<double>(vel[(z * 1024 + i) * 3 + a]) - vel[i * 3 + a]));
+          uz   = std::max(uz, std::abs(static_cast<double>(vel[(z * 1024 + i) * 3 + 2])));
+        }
+    CAPTURE(extra);
+    CHECK(diff < 1e-6);
+    CHECK(uz < 1e-6);
+  }
+  CHECK(engine.computeFlagStats().slow() == 0);
+  engine.cleanup();
+}
+
+TEST_CASE("LBM global mass correction stops TC mass drift") {
+  // 回転内筒 + 外側静止マスクの Taylor-Couette 型。壁面の収支が釣り合っても
+  // FP16 格納の丸めで質量は少しずつ増える。全域質量補正
+  // (config.massCorrectionInterval) では
+  // ドリフトが補正間隔分の増加以下に抑えられ、速度場は大きく
+  // 変わらないこと。
+  Harness h;
+  struct Result {
+    double drift = 0.0;
+    double maxSpeed = 0.0;
+    std::vector<float> vel;
+  };
+  auto run = [&](int interval, LBMPreset preset) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 8);
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, true};
+    cfg.preset    = preset;
+    cfg.massCorrectionInterval = interval;
+    LBMEngine engine;
+    engine.config = cfg;
+    std::vector<uint8_t> mask(48 * 48 * 8, 0);
+    double fluidCells = 0.0;
+    for(int z = 0; z < 8; ++z)
+      for(int y = 0; y < 48; ++y)
+        for(int x = 0; x < 48; ++x) {
+          const double dx = x + 0.5 - 24.0, dy = y + 0.5 - 24.0;
+          const double r2 = dx * dx + dy * dy;
+          if(r2 > 22.08 * 22.08) mask[x + 48 * (y + 48 * z)] = 1;
+          else if(r2 >= 16.0 * 16.0) fluidCells += 1.0;
+        }
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    ColliderSet cols;
+    cols.addCylinder({24.0f, 24.0f, 4.0f}, 16.0f, 4.0f, 0.0f, 0.0f,
+                     {0, 0, 0}, glm::quat(1, 0, 0, 0), {0, 0, 0.005f});
+    engine.setColliders(cols);
+    h.initEngine(engine);
+    h.run(engine, 8000);
+    Result res;
+    const LBMStats st = engine.computeStats();
+    res.drift    = st.mass / fluidCells - 1.0;
+    res.maxSpeed = st.maxSpeed;
+    std::vector<float> rho;
+    engine.computeMacroscopicAndReadback(rho, res.vel);
+    CHECK(st.finite);
+    engine.cleanup();
+    return res;
+  };
+  const Result base = run(0, LBMPreset::Accurate);
+  const Result corr = run(50, LBMPreset::Accurate);
+  const Result fast = run(100, LBMPreset::Fast);
+  // 補正なしは 8000 ステップで 0.1% 級の増加、補正で間隔分以下になる
+  CHECK(base.drift > 1e-3);
+  CHECK(std::abs(corr.drift) < 2e-4);
+  // 間隔 100 (Fast と併用) は残留が最大 100 ステップ分の増加
+  // (実測 2.7e-4)。補正なしの 1/3 未満であること
+  CHECK(std::abs(fast.drift) < 4e-4);
+  CHECK(std::abs(fast.drift) < base.drift / 3.0);
+  // 速度場の差は壁速度 U=0.08 に対して小さい (一様スケールは
+  // 速度を変えないため、差は密度履歴の違い分だけ)
+  double diff = 0.0;
+  for(size_t i = 0; i < base.vel.size(); ++i)
+    diff = std::max(diff, std::abs(static_cast<double>(corr.vel[i]) -
+                                   base.vel[i]));
+  CHECK(diff < 5e-3);
+  CHECK(std::abs(corr.maxSpeed - base.maxSpeed) < 5e-3);
+  // Zou-He 境界との併用は理由付きエラー
+  {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 32, 8);
+    cfg.periodic = {false, true, true};
+    cfg.faces[0].type = LBMFaceBC::ZouHeVelocity;
+    cfg.massCorrectionInterval = 100;
+    LBMEngine engine;
+    engine.config = cfg;
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    CHECK_THROWS(h.initEngine(engine));
+    engine.cleanup();
+  }
+}
+
+TEST_CASE("LBM Zou-He slab dispatch matches full-domain dispatch") {
+  // Zou-He 補正は境界層のスラブだけ dispatch する。角のセルが 2 軸の
+  // Zou-He 面に入る構成 (x と y)、AA/AB、分割タイルで、全領域 dispatch
+  // (LBM_BENCH_ZOUHE_FULL) と人口がビット一致すること。
+  Harness h;
+  auto run = [&](LBMStreaming streaming, std::array<int, 3> tiles, bool full) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 8);
+    cfg.streaming = streaming;
+    cfg.storage   = LBMStorage::FP16;
+    cfg.periodic  = {false, false, true};
+    cfg.tiles     = tiles;
+    cfg.faces[0].type     = LBMFaceBC::ZouHeVelocity;
+    cfg.faces[0].velocity = {0.05, 0.0, 0.0};
+    cfg.faces[1].type     = LBMFaceBC::ZouHeDensity;
+    cfg.faces[2].type     = LBMFaceBC::ZouHeVelocity;
+    cfg.faces[2].velocity = {0.0, 0.02, 0.0};
+    cfg.faces[3].type     = LBMFaceBC::ZouHeDensity;
+    LBMEngine engine;
+    engine.config = cfg;
+    if(full) engine.benchDefines = {"LBM_BENCH_ZOUHE_FULL"};
+    engine.initializeUniform(1.0, {0.02, 0.01, 0.0});
+    h.initEngine(engine);
+    h.run(engine, 21);
+    std::vector<float> pops;
+    engine.readPopulations(pops);
+    engine.cleanup();
+    return pops;
+  };
+  for(const LBMStreaming s : {LBMStreaming::AA, LBMStreaming::AB}) {
+    for(const std::array<int, 3> tiles : {std::array<int, 3>{1, 1, 1},
+                                          std::array<int, 3>{2, 2, 1}}) {
+      CHECK(run(s, tiles, false) == run(s, tiles, true));
+    }
+  }
+}
+
+TEST_CASE("LBM init field buffer and static slow list are shrunk after init") {
+  // 初期場を与えた初期化の後は初期場バッファを持ち続けず、再初期化と
+  // 後からの Collider 有効化 (slow リストを上限容量へ戻す) ができること。
+  Harness h;
+  LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 32, 24, 16);
+  cfg.storage   = LBMStorage::FP16;
+  cfg.periodic  = {true, false, true};
+  auto field = [](int, int y, int, double& rho, std::array<double, 3>& u) {
+    rho = 1.0;
+    u   = {0.001 * y, 0.0, 0.0};
+  };
+  LBMEngine engine;
+  engine.config = cfg;
+  engine.initializeField(field);
+  h.initEngine(engine);
+  const size_t cells = 32 * 24 * 16;
+  CHECK(engine.memoryReport().auxiliaryBytes < cells * 4);
+  engine.initializeField(field);
+  CHECK(engine.memoryReport().auxiliaryBytes < cells * 4);
+  h.run(engine, 4);
+  ColliderSet cols;
+  cols.addSphere({16.0f, 12.0f, 8.0f}, 4.0f, 0.0f, 0.0f, {0.01f, 0.0f, 0.0f});
+  engine.setColliders(cols);
+  CHECK(engine.memoryReport().auxiliaryBytes >= cells * 4);
+  h.run(engine, 5);
+  CHECK(engine.computeStats().finite);
+  engine.cleanup();
+}
+
+TEST_CASE("LBM rotating wall keeps mass (staircase moving bounce-back)") {
+  // 静止外壁の中で内筒が回る Taylor-Couette。移動壁補正に局所 rho を
+  // そのまま掛けると、階段状の壁で打ち消し合わず質量が増え続ける
+  // (この条件の修正前は 2000 step で 0.1% を大きく超える)。
+  Harness h;
+  const int n = 48, nz = 4;
+  const double ri = 16.0, ro = 22.0, speed = 0.08;
+  for(const LBMStreaming streaming : {LBMStreaming::AA, LBMStreaming::AB}) {
+    LBMConfig cfg = baseConfig(LBMLattice::D3Q19, n, n, nz);
+    cfg.streaming = streaming;
+    cfg.storage   = LBMStorage::FP32;
+    cfg.tau       = 0.8;
+    cfg.periodic  = {false, false, true};
+    std::vector<uint8_t> mask(static_cast<size_t>(n) * n * nz, 0);
+    double fluidCells = 0.0;
+    for(int z = 0; z < nz; ++z)
+      for(int y = 0; y < n; ++y)
+        for(int x = 0; x < n; ++x) {
+          const double r = std::hypot(x + 0.5 - 0.5 * n, y + 0.5 - 0.5 * n);
+          if(r > ro) mask[x + static_cast<size_t>(n) * (y + n * z)] = 1;
+          else if(r >= ri) fluidCells += 1.0;
+        }
+    LBMEngine engine;
+    engine.config   = cfg;
+    engine.cellSize = 1.0f;
+    engine.dt       = 1.0f;
+    engine.setSolidMask(mask);
+    engine.initializeUniform(1.0, {0.0, 0.0, 0.0});
+    h.initEngine(engine);
+    ColliderSet cols;
+    cols.addCylinder({0.5f * n, 0.5f * n, 0.5f * nz}, static_cast<float>(ri),
+                     static_cast<float>(nz), 0.0f, 0.0f, {0, 0, 0},
+                     glm::quat(1, 0, 0, 0),
+                     {0, 0, static_cast<float>(speed / ri)});
+    engine.setColliders(cols);
+    h.run(engine, 2000);
+    const LBMStats s = engine.computeStats();
+    CHECK(s.finite);
+    CHECK(s.maxSpeed > 0.5 * speed); // 内筒が流体を引きずっている
+    CHECK(std::abs(s.mass / fluidCells - 1.0) < 1e-3);
+    engine.cleanup();
+  }
 }

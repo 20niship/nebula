@@ -14,14 +14,25 @@ layout(local_size_x = LBM_WORKGROUP) in;
 void main() {
     uint gid = lbmGid();
     if (gid >= pc.totalCells) return;
-    ivec3 cell = lbmCellCoord(gid);
-    if (!lbmCellInDomain(cell)) return;
+    // dispatch は Zou-He 面のスラブだけに限定する (ホスト側)。
+    // pc.nx/ny/nz はスラブ寸法、pc.srcOrigin* はタイル内スラブ原点、
+    // pc.srcIx は対象面 + 1 (0 = 全面・全領域 dispatch の従来動作)。
+    // 角セルが 2 面のスラブに重なっても、対象面以外は処理しないため
+    // 二重補正にならない。
+    ivec3 local = lbmCellCoord(gid);
+    if (!lbmCellInDomain(local)) return; // sparse brick 端のはみ出し
+    // 全領域 dispatch (srcIx = 0) では src* を原点に使わない
+    // (sparse blocks はブロック表の情報を srcOriginX などに置く)
+    ivec3 cell = local;
+    if (pc.srcIx != 0u)
+        cell += ivec3(pc.srcOriginX, pc.srcOriginY, pc.srcOriginZ);
     if (lbmFlag(lbmInternalIndex(cell)) != LBM_FLUID) return;
     ivec3 global = lbmGlobalCoord(cell);
     ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
     const float coeff = 2.0 / LBM_CS2;
 
     for (int face = 0; face < 6; ++face) {
+        if (pc.srcIx != 0u && face != int(pc.srcIx) - 1) continue;
         int axis = face / 2;
         if (axis >= LBM_DIM) continue;
         if ((pc.modeFlags & (1u << (8u + uint(axis)))) != 0u) continue; // 周期軸

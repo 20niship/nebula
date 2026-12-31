@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <shaderc/shaderc.hpp>
 #include <stdexcept>
 #include <vector>
@@ -39,7 +41,41 @@ public:
   }
 };
 
+std::map<VkDevice, VkPipelineCache>& pipelineCaches() {
+  static std::map<VkDevice, VkPipelineCache> caches;
+  return caches;
+}
+std::mutex& pipelineCachesMutex() {
+  static std::mutex m;
+  return m;
+}
+
 } // namespace
+
+VkPipelineCache ComputePipeline::pipelineCacheFor(VkDevice device) {
+  std::lock_guard<std::mutex> lock(pipelineCachesMutex());
+  auto& caches = pipelineCaches();
+  const auto it = caches.find(device);
+  if(it != caches.end()) return it->second;
+  VkPipelineCacheCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+  VkPipelineCache cache = VK_NULL_HANDLE;
+  // 失敗してもキャッシュ無しで従来どおり動く (最適化のみ)
+  if(vkCreatePipelineCache(device, &info, nullptr, &cache) != VK_SUCCESS)
+    cache = VK_NULL_HANDLE;
+  caches[device] = cache;
+  return cache;
+}
+
+void ComputePipeline::releasePipelineCache(VkDevice device) {
+  std::lock_guard<std::mutex> lock(pipelineCachesMutex());
+  auto& caches = pipelineCaches();
+  const auto it = caches.find(device);
+  if(it == caches.end()) return;
+  if(it->second != VK_NULL_HANDLE)
+    vkDestroyPipelineCache(device, it->second, nullptr);
+  caches.erase(it);
+}
 
 std::vector<uint32_t> ComputePipeline::compileShader(const std::string& shaderSourceName, const ShaderDefines& defines, bool isVertexShader) {
   std::string path = std::string(SHADER_SRC_DIR) + "/" + shaderSourceName;
@@ -129,7 +165,7 @@ void ComputePipeline::buildPipeline(VkShaderModule shaderModule) {
   pipeInfo.stage  = stageInfo;
   pipeInfo.layout = pipelineLayout;
 
-  if(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &pipeline) != VK_SUCCESS) throw std::runtime_error("Failed to create compute pipeline");
+  if(vkCreateComputePipelines(device_, pipelineCacheFor(device_), 1, &pipeInfo, nullptr, &pipeline) != VK_SUCCESS) throw std::runtime_error("Failed to create compute pipeline");
 
   vkDestroyShaderModule(device_, shaderModule, nullptr);
 }

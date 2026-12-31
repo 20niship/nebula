@@ -170,7 +170,7 @@ Render with PyVista: `uv run examples/lbm_view.py lbm_cavity2d.vti`.
 
 All run on Vulkan compute only (no CPU solver) and take `--lattice`
 (D2Q5/D2Q9/D2Q13/D2Q17/D2Q21 or D3Q7/D3Q13/D3Q15/D3Q19/D3Q27/D3Q33/D3Q39),
-`--collision bgk|trt|regularized`, `--streaming aa|ab`,
+`--collision bgk|trt|regularized|rr`, `--streaming aa|ab`,
 `--storage fp32|fp16`, `--steps`, `--re`, and more (`--help`).
 
 ---
@@ -261,9 +261,11 @@ equilibrium populations are built by a GPU init kernel.
   carry documented restrictions; invalid combinations (regularized/LES
   without 4th-order isotropy, Zou-He on multi-speed lattices) are rejected
   with explicit reasons.
-- **Collision**: BGK, TRT (magic parameter Lambda = 3/16), and regularized
-  (non-equilibrium part reconstructed from the stress tensor), with an
-  optional Smagorinsky LES eddy viscosity. Equilibrium, Guo forcing, moving
+- **Collision**: BGK, TRT (magic parameter Lambda = 3/16), regularized
+  (non-equilibrium part reconstructed from the stress tensor), and recursive
+  regularized (RR, for high Re, off by default), with an optional
+  Smagorinsky LES eddy viscosity. Measured reachable Re/tau tables are in
+  docs/LBM.md. Equilibrium, Guo forcing, moving
   walls, and Zou-He are generalized to each lattice's cs^2.
 - **Streaming**: AB (two-grid push) or AA (in-place single buffer), fused
   collide-stream, SoA layout in bindless SSBOs via `AttributeBuffer`.
@@ -311,7 +313,7 @@ src/
 shaders/         GLSL compute & graphics shaders (compiled to SPIR-V)
 examples/        Per-scene entry points (18 scenes)
 tests/           doctest unit tests, headless-execution helpers (HeadlessCtx)
-tools/           .sb soft-body generation, STL terrain/cow/sphere generation, Pyro ray-march viewer (Python)
+tools/           .sb soft-body generation, STL terrain/cow/sphere generation (Python)
 (assets are generated into the build directory by tools/gen_assets.py)
 ```
 

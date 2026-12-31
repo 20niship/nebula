@@ -564,7 +564,7 @@ void main() {
 #endif
                 if (owned) {
                     // 内部セル印: 全近傍が流体セルか。周期境界の外の近傍は
-                    // 巻き戻し先が流体なら fast に入れる (halo コピー pass が
+                    // 巻き戻し先が流体なら fast に入れる (step がカーネル内で折り返して
                     // 反対側とつなぐ)。非周期面・固体・ghost が近傍にある
                     // セルは slow path のまま。
                     bool fast = true;

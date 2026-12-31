@@ -109,6 +109,11 @@ void VulkanContext::createInstance() {
   info.pNext               = &debugInfo;
 #endif
 
+#ifdef __APPLE__
+  // Metal の buffer 引数は 31 本まで。bindless 配列 (buffers[]) を使うシェーダー (LBM は 48 本以上) は
+  // argument buffer が無いと pipeline 生成に失敗する。ユーザ指定の環境変数があれば尊重する。
+  setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
+#endif
   if(vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS) throw std::runtime_error("Failed to create Vulkan instance");
 }
 

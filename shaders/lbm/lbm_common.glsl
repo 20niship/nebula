@@ -65,7 +65,6 @@
 //               線形にチャンク化する。pc.*Idx は先頭チャンクの bindless
 //               index。未定義時は従来どおり単一バッファで、アクセス式も
 //               同一になる。チャンク選択は全てこのファイル内に閉じる
-//               (周期 halo コピーの lbmCopyDistRaw もここ)。
 //   Collider  : LBM_COLLIDERS (lbm_step.comp がセルごとの壁速度を読む。
 //               flags 再構築は lbm_collider.comp、Emitter 注入は
 //               lbm_emit.comp + LBM_EMIT_SHAPE。どちらも未使用時は
@@ -76,7 +75,7 @@
 // D3Q19 + AA + FP16 で 19*2 + 1 (flags) = 39 bytes/cell になる
 // (FluidX3D 公称 55 B/cell は rho/u 常駐 16B を含む)。
 //
-// 内部バッファは担当セル (nx,ny,nz) の全周に halo 層 (厚さ pc.halo =
+// 内部バッファは担当セル (nx,ny,nz) の全周に halo 層 (厚さ LBM_HALO =
 // 格子の最大速度成分) を持つ。担当セル (x,y,z) の内部座標は
 // (x+halo, y+halo, z+halo)、全体座標は (originX+x, ...)。
 
@@ -140,6 +139,71 @@ layout(push_constant) uniform PC {
     uint colliderIdx; // 248 ColliderPrimitive 配列 (Collider 用)
 } pc;
 
+// 格子寸法は init 後に変わらないので、ホストは step カーネルへ定数で渡す
+// (単一タイル時)。他のカーネルは push constant のまま (スラブ dispatch が
+// nx/ny/nz を流用するため)。
+#ifndef LBM_TOTAL_CELLS
+#define LBM_TOTAL_CELLS pc.totalCells
+#endif
+#ifndef LBM_FACE_TYPES
+#define LBM_FACE_TYPES pc.faceTypes
+#endif
+#ifndef LBM_DIST_A
+#define LBM_DIST_A pc.distIdxA
+#endif
+#ifndef LBM_FLAGS_IDX
+#define LBM_FLAGS_IDX pc.flagsIdx
+#endif
+#ifndef LBM_GRID_FLAGS
+#define LBM_GRID_FLAGS pc.modeFlags
+#endif
+#ifndef LBM_NX
+#define LBM_NX pc.nx
+#endif
+#ifndef LBM_NY
+#define LBM_NY pc.ny
+#endif
+#ifndef LBM_NZ
+#define LBM_NZ pc.nz
+#endif
+#ifndef LBM_IX
+#define LBM_IX pc.ix
+#endif
+#ifndef LBM_IY
+#define LBM_IY pc.iy
+#endif
+#ifndef LBM_IZ
+#define LBM_IZ pc.iz
+#endif
+#ifndef LBM_HALO
+#define LBM_HALO pc.halo
+#endif
+#ifndef LBM_ORIGIN_X
+#define LBM_ORIGIN_X pc.originX
+#endif
+#ifndef LBM_ORIGIN_Y
+#define LBM_ORIGIN_Y pc.originY
+#endif
+#ifndef LBM_ORIGIN_Z
+#define LBM_ORIGIN_Z pc.originZ
+#endif
+#ifndef LBM_GLOBAL_NX
+#define LBM_GLOBAL_NX pc.globalNx
+#endif
+#ifndef LBM_GLOBAL_NY
+#define LBM_GLOBAL_NY pc.globalNy
+#endif
+#ifndef LBM_GLOBAL_NZ
+#define LBM_GLOBAL_NZ pc.globalNz
+#endif
+
+// AA の偶奇。step / collider はホストがコンパイル時定数 (0u/1u) として別
+// pipeline にする。実行時分岐のままだと Metal (M2) で遅い (step 約 17%、
+// 回転ファンの collider 併用で約 9%)。
+#ifndef LBM_PARITY
+#define LBM_PARITY pc.parity
+#endif
+
 // セル種別 (LBMCellFlag と一致)
 #define LBM_FLUID 0u
 #define LBM_SOLID 1u
@@ -151,8 +215,7 @@ layout(push_constant) uniform PC {
 // 外の近傍は巻き戻し先で判定する)。ホストが flags 構築時に付け、
 // Collider 有効時は lbm_collider.comp が付け直す。lbm_step.comp は
 // この印があるセルで近傍 flag 読み・周期 wrap・座標変換を省略し、
-// 添字オフセットだけで streaming する。周期端セルの halo 層への
-// 読み書きは lbm_periodic_halo.comp が反対側端セルとつなぐ。
+// 添字オフセットだけで streaming する (周期端はカーネル内で折り返す)。
 // セル種別の判定は下位 6bit で行う (lbmFlag がマスクする)。
 #define LBM_FLAG_TYPE_MASK 0x3fu
 #define LBM_FLAG_FAST 0x80u
@@ -164,37 +227,37 @@ layout(push_constant) uniform PC {
 // 再構築範囲内では印が消えて通常 slow path に戻る (結果は同じ)。
 #define LBM_FLAG_WALL_ONLY 0x40u
 
-uint lbmInternalCells() { return pc.ix * pc.iy * pc.iz; }
+uint lbmInternalCells() { return LBM_IX * LBM_IY * LBM_IZ; }
 
 // 2D 格子では z 方向 halo を持たない (iz=1)。多速度 2D 格子で確保量が
 // z 方向にも膨らむのを防ぐ。
 ivec3 lbmHaloVec() {
-    return ivec3(int(pc.halo), int(pc.halo), (LBM_DIM == 3) ? int(pc.halo) : 0);
+    return ivec3(int(LBM_HALO), int(LBM_HALO), (LBM_DIM == 3) ? int(LBM_HALO) : 0);
 }
 
 // 担当セル座標 (halo 位置を含む) から内部添字へ
 uint lbmInternalIndex(ivec3 c) {
     ivec3 i = c + lbmHaloVec();
-    return uint(i.x) + pc.ix * (uint(i.y) + pc.iy * uint(i.z));
+    return uint(i.x) + LBM_IX * (uint(i.y) + LBM_IY * uint(i.z));
 }
 
 // 周期軸の巻き戻し (全体座標)。domain decomposition 時は halo exchange が
 // 周期接続を担うため巻き戻さない (halo セルがそのまま接続先になる)。
 ivec3 lbmWrapGlobal(ivec3 g) {
-    if ((pc.modeFlags & 2u) != 0u) return g; // decomposition 有効
-    ivec3 n = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    if ((LBM_GRID_FLAGS & 2u) != 0u) return g; // decomposition 有効
+    ivec3 n = ivec3(int(LBM_GLOBAL_NX), int(LBM_GLOBAL_NY), int(LBM_GLOBAL_NZ));
     // 対象座標はドメイン外へ最大でも LBM_MAX_SPEED しか出ないため、
     // 剰余演算ではなく条件付き加減算 1 回で巻き戻せる (ドメインが
     // 最大速度以下の極小ケースだけ剰余にフォールバック。剰余の
     // 被除数は g + LBM_MAX_SPEED*n >= 0 で、GLSL で未定義の負の %
     // にはならない。全 LBM シェーダーの % は被除数が非負であること)
-    if ((pc.modeFlags & (1u << 8)) != 0u)
+    if ((LBM_GRID_FLAGS & (1u << 8)) != 0u)
         g.x = (n.x > LBM_MAX_SPEED) ? (g.x < 0 ? g.x + n.x : (g.x >= n.x ? g.x - n.x : g.x))
                                     : (g.x + LBM_MAX_SPEED * n.x) % n.x;
-    if ((pc.modeFlags & (1u << 9)) != 0u)
+    if ((LBM_GRID_FLAGS & (1u << 9)) != 0u)
         g.y = (n.y > LBM_MAX_SPEED) ? (g.y < 0 ? g.y + n.y : (g.y >= n.y ? g.y - n.y : g.y))
                                     : (g.y + LBM_MAX_SPEED * n.y) % n.y;
-    if ((pc.modeFlags & (1u << 10)) != 0u)
+    if ((LBM_GRID_FLAGS & (1u << 10)) != 0u)
         g.z = (n.z > LBM_MAX_SPEED) ? (g.z < 0 ? g.z + n.z : (g.z >= n.z ? g.z - n.z : g.z))
                                     : (g.z + LBM_MAX_SPEED * n.z) % n.z;
     return g;
@@ -300,8 +363,8 @@ void lbmAtomicWriteFlagByte(uint bufIdx, uint internalIdx, uint byteVal) {
     atomicOr(buffers[buf].data[within >> 2], (byteVal & 0xffu) << shift);
 #endif
 }
-uint lbmFlag(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx) & LBM_FLAG_TYPE_MASK; }
-uint lbmFlagRaw(uint internalIdx) { return lbmFlagFrom(pc.flagsIdx, internalIdx); }
+uint lbmFlag(uint internalIdx) { return lbmFlagFrom(LBM_FLAGS_IDX, internalIdx) & LBM_FLAG_TYPE_MASK; }
+uint lbmFlagRaw(uint internalIdx) { return lbmFlagFrom(LBM_FLAGS_IDX, internalIdx); }
 
 // セルごとの壁速度 (格子単位)。lbm_collider.comp が内部セルごとに書く。
 vec3 lbmWallVel(uint internalIdx) {
@@ -329,7 +392,7 @@ void lbmWriteWallVel(uint internalIdx, vec3 v) {
 // 変換し、plane stride は圧縮セル数 pc.srcIz になる (引数
 // internalCells は使わない)。戻り値 false は非活性ブロックで、
 // 呼び出し側は読みを静止平衡 w_i、書きを省略として扱う。
-// 内部 x 寸法 pc.ix はブロック一辺 bs = 2^pc.srcOriginX の倍数へ
+// 内部 x 寸法 LBM_IX はブロック一辺 bs = 2^pc.srcOriginX の倍数へ
 // パディングされているため、internalIdx = bs * k + lx (lx < bs) と
 // 分解でき、k が (ブロック x 添字, y, z) を一意に決める。行テーブル
 // table[k] は圧縮添字から lx を引いた値 (非活性は 0xffffffff) を持ち、
@@ -433,35 +496,6 @@ float lbmReadDist(uint bufIdx, int dir, uint internalIdx) {
 void lbmWriteDist(uint bufIdx, int dir, uint internalIdx, float v) {
     lbmWriteDistCells(bufIdx, dir, internalIdx, v, lbmInternalCells());
 }
-// 分布関数の格納ビット列のままのコピー (lbm_periodic_halo.comp 用)。
-// FP16 の偏差形変換を挟まないため結果はビット一致する。アドレス計算は
-// lbmDistAddr 経由なので分割バッファ時もチャンク選択が効き、非分割時は
-// 従来の plane * internalCells + internalIdx と同一式になる。
-void lbmCopyDistRaw(uint bufIdx, int dir, uint srcIdx, uint dstIdx) {
-    uint icells = lbmInternalCells();
-    uint srcBuf, srcOff, dstBuf, dstOff;
-    bool srcActive = lbmDistAddr(bufIdx, dir, srcIdx, icells, srcBuf, srcOff);
-    bool dstActive = lbmDistAddr(bufIdx, dir, dstIdx, icells, dstBuf, dstOff);
-    if (!dstActive) return; // 非活性ブロックへのコピーは省略
-    if (!srcActive) {       // 暗黙値 w_i を書く (通常は到達しない)
-        lbmWriteDist(bufIdx, dir, dstIdx, LBM_W[dir]);
-        return;
-    }
-#if defined(LBM_STORAGE_FP16) && !defined(LBM_FP16_NATIVE)
-    // 方向ペア詰め: 自分の half だけ atomic で差し替える
-    uint srcWord = buffers[srcBuf].data[srcOff];
-    uint h = (dir & 1) == 0 ? (srcWord & 0xffffu) : (srcWord >> 16u);
-    if ((dir & 1) == 0) {
-        atomicAnd(buffers[dstBuf].data[dstOff], 0xffff0000u);
-        atomicOr(buffers[dstBuf].data[dstOff], h);
-    } else {
-        atomicAnd(buffers[dstBuf].data[dstOff], 0x0000ffffu);
-        atomicOr(buffers[dstBuf].data[dstOff], h << 16u);
-    }
-#else
-    buffers[dstBuf].data[dstOff] = buffers[srcBuf].data[srcOff];
-#endif
-}
 
 // dispatch 添字 (2D dispatch で 65535 グループ上限を回避する)
 uint lbmGid() {
@@ -482,55 +516,47 @@ ivec3 lbmCellCoord(uint gid) {
     return origin + ivec3(int(lx), int(t % bs),
                           (LBM_DIM == 2) ? 0 : int(t / bs));
 #else
-    uint x = gid % pc.nx;
-    uint t = gid / pc.nx;
-    return ivec3(int(x), int(t % pc.ny), int(t / pc.ny));
+    uint x = gid % LBM_NX;
+    uint t = gid / LBM_NX;
+    return ivec3(int(x), int(t % LBM_NY), int(t / LBM_NY));
 #endif
 }
 bool lbmCellInDomain(ivec3 cell) {
     return cell.x >= 0 && cell.y >= 0 && cell.z >= 0 &&
-           cell.x < int(pc.nx) && cell.y < int(pc.ny) && cell.z < int(pc.nz);
+           cell.x < int(LBM_NX) && cell.y < int(LBM_NY) && cell.z < int(LBM_NZ);
 }
 // 担当セル座標 → 全体座標
 ivec3 lbmGlobalCoord(ivec3 cell) {
-    return ivec3(pc.originX, pc.originY, pc.originZ) + cell;
+    return ivec3(LBM_ORIGIN_X, LBM_ORIGIN_Y, LBM_ORIGIN_Z) + cell;
 }
 // 全体座標 → 全体線形添字 (macro / 力スクラッチ用)
 uint lbmGlobalIndex(ivec3 g) {
-    return uint(g.x) + pc.globalNx * (uint(g.y) + pc.globalNy * uint(g.z));
+    return uint(g.x) + LBM_GLOBAL_NX * (uint(g.y) + LBM_GLOBAL_NY * uint(g.z));
 }
 
 // 現在の相における人口アクセサ (AA 奇相では g_i(x) は近傍 x-e_i の
 // opp(i) スロットにある)。cell は担当セル座標。
 float lbmGetPop(ivec3 cell, int i) {
 #if defined(LBM_STREAMING_AA)
-    if (pc.parity == 1u) {
+    if (LBM_PARITY == 1u) {
         ivec3 srcGlobal = lbmWrapGlobal(lbmGlobalCoord(cell) - LBM_E[i]);
-        ivec3 src = srcGlobal - ivec3(pc.originX, pc.originY, pc.originZ);
+        ivec3 src = srcGlobal - ivec3(LBM_ORIGIN_X, LBM_ORIGIN_Y, LBM_ORIGIN_Z);
         uint srcIdx = lbmInternalIndex(src);
-#ifdef LBM_IMPLICIT_WALLS
-        // 内部セルが周期面の向こうの固体から反射を受けるときは、fast path
-        // が使う halo 側のスロットに値がある (巻き戻し先の固体セルではない)
-        ivec3 raw = lbmGlobalCoord(cell) - LBM_E[i];
-        if (raw != srcGlobal && lbmFlag(srcIdx) != LBM_FLUID &&
-            (lbmFlagRaw(lbmInternalIndex(cell)) & LBM_FLAG_FAST) != 0u)
-            srcIdx = lbmInternalIndex(raw - ivec3(pc.originX, pc.originY, pc.originZ));
-#endif
-        return lbmReadDist(pc.distIdxA, LBM_OPP[i], srcIdx);
+        return lbmReadDist(LBM_DIST_A, LBM_OPP[i], srcIdx);
     }
 #endif
-    return lbmReadDist(pc.distIdxA, i, lbmInternalIndex(cell));
+    return lbmReadDist(LBM_DIST_A, i, lbmInternalIndex(cell));
 }
 void lbmSetPop(ivec3 cell, int i, float v) {
 #if defined(LBM_STREAMING_AA)
-    if (pc.parity == 1u) {
+    if (LBM_PARITY == 1u) {
         ivec3 srcGlobal = lbmWrapGlobal(lbmGlobalCoord(cell) - LBM_E[i]);
-        ivec3 src = srcGlobal - ivec3(pc.originX, pc.originY, pc.originZ);
-        lbmWriteDist(pc.distIdxA, LBM_OPP[i], lbmInternalIndex(src), v);
+        ivec3 src = srcGlobal - ivec3(LBM_ORIGIN_X, LBM_ORIGIN_Y, LBM_ORIGIN_Z);
+        lbmWriteDist(LBM_DIST_A, LBM_OPP[i], lbmInternalIndex(src), v);
         return;
     }
 #endif
-    lbmWriteDist(pc.distIdxA, i, lbmInternalIndex(cell), v);
+    lbmWriteDist(LBM_DIST_A, i, lbmInternalIndex(cell), v);
 }
 
 // 平衡分布 (2 次 Hermite 展開。一般の cs^2 に対応)
@@ -588,7 +614,7 @@ void lbmSpongeDamp(ivec3 global, float f[LBM_Q], inout float fs[LBM_Q]) {
         float(LBM_SPONGE_FACE0_STRENGTH), float(LBM_SPONGE_FACE1_STRENGTH),
         float(LBM_SPONGE_FACE2_STRENGTH), float(LBM_SPONGE_FACE3_STRENGTH),
         float(LBM_SPONGE_FACE4_STRENGTH), float(LBM_SPONGE_FACE5_STRENGTH));
-    ivec3 globalN = ivec3(int(pc.globalNx), int(pc.globalNy), int(pc.globalNz));
+    ivec3 globalN = ivec3(int(LBM_GLOBAL_NX), int(LBM_GLOBAL_NY), int(LBM_GLOBAL_NZ));
     float rho = 0.0;
     vec3 m = vec3(0.0);
     for (int i = 0; i < LBM_Q; ++i) {
@@ -609,7 +635,7 @@ void lbmSpongeDamp(ivec3 global, float f[LBM_Q], inout float fs[LBM_Q]) {
         float sigma = strengths[face] * s * s;
         if (sigma <= 0.0) continue;
         vec3 uRef = pc.faceParam[face].xyz;
-        uint faceType = (pc.faceTypes >> (uint(face) * 3u)) & 7u;
+        uint faceType = (LBM_FACE_TYPES >> (uint(face) * 3u)) & 7u;
         if (faceType == 2u) { // Zou-He 密度出口: 法線成分は局所速度を保つ
             if (axis == 0) uRef.x = u.x;
             else if (axis == 1) uRef.y = u.y;

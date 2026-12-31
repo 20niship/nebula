@@ -1157,6 +1157,7 @@ TEST_CASE("LBM FP16 storage (native and packed) vs FP32, memory report") {
   // AA + FP16 既定で slow_list 有効。Collider が無ければリストは
   // 実際の slow セル数まで縮小される)
   LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 64, 64, 64);
+  cfg.singleDispatch = false; // slow_list 経路を検証する
   cfg.storage = LBMStorage::FP16;
   LBMEngine engine;
   engine.config = cfg;
@@ -2053,11 +2054,13 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
   };
   {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 16, 16, 16);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
     cfg.periodic  = {false, false, false}; // 壁あり (slow セルが存在する)
     cfg.streaming = LBMStreaming::AA;
     cfg.storage   = LBMStorage::FP16;
     checkActive(cfg, {}, false, true); // AA + FP16: 既定有効
     checkActive(cfg, {"LBM_BENCH_NO_SLOW_LIST"}, false, false);
+    { LBMConfig c = cfg; c.singleDispatch = true; checkActive(c, {}, false, false); }
     checkActive(cfg, {}, true, true); // Collider: GPU リスト構築で有効
     LBMConfig c = cfg;
     c.storage   = LBMStorage::FP32;
@@ -2078,6 +2081,7 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
   // 強制有効化とフォールバック条件の併用・矛盾する bench define は弾く
   {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 16, 16, 16);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
     cfg.brickSize = 8;
     LBMEngine engine;
     engine.config       = cfg;
@@ -2106,6 +2110,7 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
   };
   auto runCase = [&](int kind, int steps, bool noSlowList) {
     LBMConfig cfg  = baseConfig(LBMLattice::D3Q19, 32, 24, 24);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
     cfg.streaming  = LBMStreaming::AA;
     cfg.storage    = LBMStorage::FP16;
     std::vector<uint8_t> mask(static_cast<size_t>(32) * 24 * 24, 0);
@@ -2174,6 +2179,7 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
   // 一致すること。
   auto runCollider = [&](bool colliderBeforeInit, bool noSlowList) {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 24, 24, 24);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
     cfg.periodic  = {false, false, false};
     cfg.streaming = LBMStreaming::AA;
     cfg.storage   = LBMStorage::FP16;
@@ -2209,6 +2215,7 @@ TEST_CASE("LBM slow list default: AA+FP16 only, fallback, matches legacy") {
   {
     auto runSplit = [&](bool noSlowList) {
       LBMConfig cfg  = baseConfig(LBMLattice::D3Q19, 20, 20, 20);
+      cfg.singleDispatch = false; // slow_list 経路を検証する
       cfg.periodic   = {false, false, false};
       cfg.streaming  = LBMStreaming::AA;
       cfg.storage    = LBMStorage::FP16;
@@ -3255,6 +3262,7 @@ TEST_CASE("LBM slow list with colliders matches single dispatch") {
   auto runFan = [&](LBMStreaming streaming, LBMStorage storage, bool noSlowList,
                     bool colliderAfterInit) {
     LBMConfig cfg = baseConfig(LBMLattice::D3Q19, 48, 48, 20);
+    cfg.singleDispatch = false; // slow_list 経路を検証する
     cfg.streaming = streaming;
     cfg.storage   = storage;
     cfg.periodic  = {false, false, false};

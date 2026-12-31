@@ -1039,10 +1039,42 @@ RTX 3060、D3Q19 FP16 256^3、全面壁 (memoryReport の確保量):
   u_theta/U 半径プロファイルを表示する検証用 (`--mass-correction` /
   `--preset fast` 切り替え)。
 
+## macOS (Apple M2、MoltenVK)
+
+- bindless 配列が Metal の buffer 上限 (31) を超えるため、
+  `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1` が要る (`VulkanContext` /
+  `HeadlessCtx` が設定する)。
+- **計測は電源の状態を揃える。** バッテリー駆動で低電力モードが有効だと、
+  MLUPS が約半分になる。変更前後も FluidX3D も同じ状態で測ること。
+- D3Q19 / FP16 / AA / BGK の MLUPS。FluidX3D (60db47c、OpenCL) は同じ機体。
+  電源接続は 3 回の中央値、バッテリー (低電力モード) は 1 回。
+
+| 条件 (電源接続) | 変更前 | 変更後 (1 dispatch、Mac の既定) | 2 dispatch | FluidX3D |
+|---|---:|---:|---:|---:|
+| 256^3 全面周期 (`lbm_cavity3d --periodic`) | 799 | 1022 | 1011 | 861 |
+| 256^3 壁あり (`lbm_cavity3d`) | 764 | 1022 | 862 | 未測定 |
+| Taylor-Couette 96x96x192 (`lbm_tc_verify`) | 600 | 738 | 689 | 478 (388〜526、ばらつき大) |
+| 回転ファン 218x218x73、毎 step 姿勢更新 | 221 | 334 | 279 | 未測定 |
+
+| 条件 (バッテリー、低電力) | 変更前 | 変更後 | FluidX3D |
+|---|---:|---:|---:|
+| 256^3 全面周期 | 422 | 569 | 565 |
+| 256^3 壁あり | 408 | 527 | 未測定 |
+| Taylor-Couette | 347 | 446 | 618 |
+| 回転ファン | 195 | 264 | 未測定 |
+
+- 効いた変更: AA の偶奇を別 pipeline にする、周期境界を step 内で折り返して
+  halo コピー pass を無くす、寸法・周期・面の種類をコンパイル時定数にする。
+- `LBMConfig::singleDispatch` は macOS で true、他は false (slow_list を使う)。
+  `tau`・`lesCs`・体積力は実行中に変えられるよう push constant のまま
+  (定数化しても速度差は出なかった)。
+- fast math (MoltenVK 既定) では丸めが変わり、LBM の一致テスト 3 件が落ちる。
+  `MVK_CONFIG_FAST_MATH_ENABLED=0` では LBM の 43 テストが全て通る。
+
 ## 未実装・未検証
 
-- 実 GPU は RTX 3060 (Linux) でのみ確認している。Windows / macOS (MoltenVK)
-  と、FP16 packed フォールバックの実 GPU 性能は未検証。
+- 実 GPU は RTX 3060 (Linux) と Apple M2 (macOS、下記) で確認している。
+  Windows と FP16 packed フォールバックの実 GPU 性能は未検証。
 - multi-GPU domain decomposition は未実装 (単一 GPU タイル分割のみ)。
 - 熱・多相・自由表面、AMR/grid refinement、曲面補間 bounce-back
   (Bouzidi 等)、immersed boundary、checkpoint 保存/再開は未実装。

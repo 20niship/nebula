@@ -139,12 +139,15 @@ int main(int argc, char* argv[]) {
       const int chunk =
           std::min(args.stats_every > 0 ? args.stats_every : args.steps,
                    args.steps - done);
-      for(int i = 0; i < chunk; ++i) {
+      // 姿勢を更新しない区間はまとめて submit する (毎 step の submit は速度計測を歪める)
+      for(int i = 0; i < chunk;) {
         if(!args.no_colliders && (done + i) % args.pose_every == 0)
           engine.setColliders(collidersAt(omega * (done + i)));
+        const int n = std::min({chunk - i, 100, args.pose_every - (done + i) % args.pose_every});
         VkCommandBuffer cmd = ctx.beginCmd();
-        engine.step(cmd, 1);
+        engine.step(cmd, n);
         ctx.submitCmd(cmd);
+        i += n;
       }
       done += chunk;
       st = engine.computeStats();

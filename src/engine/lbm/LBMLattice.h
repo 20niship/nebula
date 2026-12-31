@@ -135,6 +135,14 @@ enum class LBMPreset { Accurate, Fast };
 
 struct LBMConfig {
   LBMPreset preset = LBMPreset::Accurate;
+  // true: step を 1 dispatch にする (slow_list を使わない)。M2 では全条件で
+  // 2 dispatch 以上の速度だった。RTX 3060 では slow_list が大きく効いた記録が
+  // あり未再測定のため、macOS 以外の既定は false。
+#ifdef __APPLE__
+  bool singleDispatch = true;
+#else
+  bool singleDispatch = false;
+#endif
   LBMLattice lattice = LBMLattice::D3Q19;
   int nx = 64, ny = 64, nz = 64; // 2D 格子では nz=1 に正規化される
 

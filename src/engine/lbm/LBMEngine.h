@@ -413,9 +413,10 @@ private:
     size_t wallVelBytes = 0;
   };
   struct PipelineSet {
-    ComputePipeline step;
-    ComputePipeline stepFast; // slow_list 既定 / split_pipeline 時のみ
-    ComputePipeline stepSlow; // 同上 (slow_list 時はリスト dispatch)
+    // step 系は AA では偶奇ごとに別 pipeline (添字 = parity)。AB は [0] のみ
+    ComputePipeline step[2];
+    ComputePipeline stepFast[2]; // slow_list 既定 / split_pipeline 時のみ
+    ComputePipeline stepSlow[2]; // 同上 (slow_list 時はリスト dispatch)
     ComputePipeline zouHe;
     ComputePipeline macro;
     ComputePipeline macroSlab; // 区間ごとの巨視量計算 (遅延生成)
@@ -423,11 +424,9 @@ private:
     ComputePipeline init;
     ComputePipeline halo;    // post-exchange (AB 毎ステップ / AA 奇相後)
     ComputePipeline haloPre; // AA 偶相後の pre-exchange (LBM_HALO_AA_PRE)
-    ComputePipeline periodicHaloPre;  // 周期端 fast path 用 (AA 奇相の前)
-    ComputePipeline periodicHaloPost; // 周期端 fast path 用 (step の後)
     ComputePipeline reduce;
-    ComputePipeline collider;   // LBM_COLLIDERS variant のみ
-    ComputePipeline colliderAABB; // 物体 AABB dispatch 版 (既定)
+    ComputePipeline collider[2];   // LBM_COLLIDERS variant のみ
+    ComputePipeline colliderAABB[2]; // 物体 AABB dispatch 版 (既定)
     ComputePipeline colliderMarks;     // 印確定 pass (全領域版)
     ComputePipeline colliderMarksAABB; // 印確定 pass (AABB 版)
     ComputePipeline flagStats;  // flags 種別集計 (遅延生成、計測専用)
@@ -618,14 +617,12 @@ private:
                       uint32_t groups);
   void computeBarrier(VkCommandBuffer cmd);
   void recordHaloExchange(VkCommandBuffer cmd, bool aaPre);
-  // 周期境界の端セルを fast path で処理するための halo コピー
-  // (単一タイルのみ。decomposition 時は halo exchange が担う)
+  // 周期端セルを fast path に入れ、step カーネルで折り返してよい軸か
   bool periodicFastAxis(int axis) const;
   bool wallLeanEnabled() const; // lean slow path を使うか (既定 on)
   bool implicitWallsEnabled() const; // LBMPreset::Fast の陰的 bounce-back が効くか
   uint32_t staticFaceMask() const;   // 速度 0 の Wall 面 (bit = 面番号)
   uint32_t flagStaticFaces_ = 0;     // flags を作ったときの staticFaceMask()
-  void recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre);
   void uploadFlagsAndInitial();
   // 現在の固体・非活性マスクから sparse blocks のブロック表を構築する
   // (流体セルの近傍ボックスと交わるブロック。周期軸は巻き戻し先の

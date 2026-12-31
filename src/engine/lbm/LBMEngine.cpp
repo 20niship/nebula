@@ -710,12 +710,13 @@ bool LBMEngine::slowListActive() const {
   // LBM_BENCH_SLOW_LIST は他構成の再計測用に強制有効化する
   // (上記フォールバック条件との併用は init() で理由付きエラー)。
   if(hasBenchDefine("LBM_BENCH_SLOW_LIST")) return true;
+  if(config.singleDispatch) return false;
   return slowListEligible(config);
 }
 
 LBMEngine::PipelineSet& LBMEngine::pipelines() { return pipelineCache_.at(variantKey_); }
 
-ComputePipeline& LBMEngine::forceTargetPipeline() { return pipelines().step; }
+ComputePipeline& LBMEngine::forceTargetPipeline() { return pipelines().step[0]; }
 
 void LBMEngine::createPipelines() {
   const ShaderDefines base = baseDefines();
@@ -724,6 +725,45 @@ void LBMEngine::createPipelines() {
   if(config.brickSize > 0) stepDefines.push_back({"LBM_SPARSE", "1"});
   if(config.computeSolidForce) stepDefines.push_back({"LBM_SOLID_FORCE", "1"});
   if(collidersEnabled_) stepDefines.push_back({"LBM_COLLIDERS", "1"});
+
+  // 単一タイルなら寸法と周期軸を step カーネルへ定数で渡す
+  if(!decomposed_ && tiles_.size() == 1) {
+    const Tile& t = tiles_[0];
+    auto u = [&](const char* name, uint32_t v) {
+      stepDefines.push_back({name, std::to_string(v) + "u"});
+    };
+    u("LBM_NX", t.size[0]);
+    u("LBM_NY", t.size[1]);
+    u("LBM_NZ", t.size[2]);
+    u("LBM_IX", t.internal[0]);
+    u("LBM_IY", t.internal[1]);
+    u("LBM_IZ", t.internal[2]);
+    u("LBM_HALO", lbmLatticeInfo(config.lattice).maxSpeed);
+    u("LBM_GLOBAL_NX", config.nx);
+    u("LBM_GLOBAL_NY", config.ny);
+    u("LBM_GLOBAL_NZ", config.nz);
+    for(const char* name : {"LBM_ORIGIN_X", "LBM_ORIGIN_Y", "LBM_ORIGIN_Z"})
+      stepDefines.push_back({name, "0"});
+    const char* wrap[3] = {"LBM_WRAP_X", "LBM_WRAP_Y", "LBM_WRAP_Z"};
+    for(int axis = 0; axis < 3; ++axis)
+      if(periodicFastAxis(axis)) stepDefines.push_back({wrap[axis], "1"});
+    // 周期・面の種類・バッファ番号・セル総数も init 後に変わらない。tau や
+    // 体積力は実行中に変えられるので push constant のまま (定数化しても
+    // M2 で速度差は出なかった)。
+    uint32_t grid = 0, faces = 0;
+    for(int axis = 0; axis < 3; ++axis)
+      if(config.periodic[axis]) grid |= 1u << (8 + axis);
+    for(int face = 0; face < 6; ++face) {
+      if(config.faces[face].type == LBMFaceBC::ZouHeVelocity) faces |= 1u << (face * 3);
+      if(config.faces[face].type == LBMFaceBC::ZouHeDensity) faces |= 2u << (face * 3);
+    }
+    u("LBM_GRID_FLAGS", grid);
+    u("LBM_FACE_TYPES", faces);
+    u("LBM_FLAGS_IDX", t.flagsIdx);
+    if(config.streaming == LBMStreaming::AA) u("LBM_DIST_A", t.distIdx[0]);
+    if(config.brickSize == 0 && !slowListEligible(config))
+      u("LBM_TOTAL_CELLS", t.size[0] * t.size[1] * t.size[2]);
+  }
 
   std::string key;
   for(const auto& d : stepDefines) key += d.first + "=" + d.second + ";";
@@ -737,14 +777,28 @@ void LBMEngine::createPipelines() {
   auto load = [&](ComputePipeline& k, const char* file, const ShaderDefines& defines) {
     k.init(device_, attrBuf_.descriptorSetLayout, shaderDir_ + "/" + file + ".spv", defines);
   };
-  load(set.step, "lbm/lbm_step.comp", stepDefines);
+  auto loadParity = [&](ComputePipeline (&k)[2], const char* file, const ShaderDefines& defines) {
+    if(config.streaming != LBMStreaming::AA) {
+      load(k[0], file, defines);
+      return;
+    }
+    for(int parity = 0; parity < 2; ++parity) {
+      ShaderDefines d = defines;
+      d.push_back({"LBM_PARITY", parity ? "1u" : "0u"});
+      load(k[parity], file, d);
+    }
+  };
+  auto loadStep = [&](ComputePipeline (&k)[2], const ShaderDefines& defines) {
+    loadParity(k, "lbm/lbm_step.comp", defines);
+  };
+  loadStep(set.step, stepDefines);
   if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE") || slowListActive()) {
     // fast/slow を別 pipeline・別 dispatch に分ける。slow_list 既定
     // (AA + FP16) では fast は全領域、slow はリスト分だけ dispatch
     // する。split_pipeline ベンチでは両方とも全領域 dispatch する。
     ShaderDefines fastDefines = stepDefines;
     fastDefines.push_back({"LBM_STEP_FAST_ONLY", "1"});
-    load(set.stepFast, "lbm/lbm_step.comp", fastDefines);
+    loadStep(set.stepFast, fastDefines);
     ShaderDefines slowDefines = stepDefines;
     slowDefines.push_back({"LBM_STEP_SLOW_ONLY", "1"});
     if(slowListActive()) {
@@ -753,7 +807,7 @@ void LBMEngine::createPipelines() {
       if(collidersEnabled_)
         slowDefines.push_back({"LBM_SLOW_LIST_GPU_COUNT", "1"});
     }
-    load(set.stepSlow, "lbm/lbm_step.comp", slowDefines);
+    loadStep(set.stepSlow, slowDefines);
   }
   if(hasZouHe_) load(set.zouHe, "lbm/lbm_zouhe.comp", aux);
   ShaderDefines macroDefines = aux;
@@ -770,23 +824,15 @@ void LBMEngine::createPipelines() {
       load(set.haloPre, "lbm/lbm_halo.comp", preDefines);
     }
   }
-  if(!decomposed_) {
-    ShaderDefines preDefines = aux;
-    preDefines.push_back({"LBM_PERIODIC_HALO_PRE", "1"});
-    load(set.periodicHaloPre, "lbm/lbm_periodic_halo.comp", preDefines);
-    ShaderDefines postDefines = aux;
-    postDefines.push_back({"LBM_PERIODIC_HALO_POST", "1"});
-    load(set.periodicHaloPost, "lbm/lbm_periodic_halo.comp", postDefines);
-  }
   if(config.computeSolidForce) load(set.reduce, "lbm/lbm_reduce.comp", aux);
   if(collidersEnabled_) {
     // 既定は物体 AABB だけ dispatch する版 (Phase 1 実測で速度が戻り、
     // 結果は全領域版と一致)。全領域版はフォールバック用に併せて持つ
     // (AABB 版は箱 dispatch 前提のため、フォールバック時に使えない)。
-    load(set.collider, "lbm/lbm_collider.comp", aux);
+    loadParity(set.collider, "lbm/lbm_collider.comp", aux);
     ShaderDefines aabbDefines = aux;
     aabbDefines.push_back({"LBM_COLLIDER_AABB", "1"});
-    load(set.colliderAABB, "lbm/lbm_collider.comp", aabbDefines);
+    loadParity(set.colliderAABB, "lbm/lbm_collider.comp", aabbDefines);
     // 印確定 pass (種別書き込みの後に近傍 flag で内部セル印 / 壁面のみ
     // 印を確定する。lbm_collider.comp の LBM_COLLIDER_MARKS 参照)
     ShaderDefines marksDefines = aux;
@@ -1316,11 +1362,11 @@ void LBMEngine::init(VkDevice device, VmaAllocator allocator, VkDescriptorPool d
 
 void LBMEngine::cleanup() {
   for(auto& kv : pipelineCache_) {
-    kv.second.step.cleanup();
-    kv.second.stepFast.cleanup();
-    kv.second.stepSlow.cleanup();
+    for(auto& k : kv.second.step) k.cleanup();
+    for(auto& k : kv.second.stepFast) k.cleanup();
+    for(auto& k : kv.second.stepSlow) k.cleanup();
     for(auto& k : kv.second.mass) k.cleanup();
-    kv.second.colliderAABB.cleanup();
+    for(auto& k : kv.second.colliderAABB) k.cleanup();
     kv.second.colliderMarks.cleanup();
     kv.second.colliderMarksAABB.cleanup();
     kv.second.zouHe.cleanup();
@@ -1329,10 +1375,8 @@ void LBMEngine::cleanup() {
     kv.second.init.cleanup();
     kv.second.halo.cleanup();
     kv.second.haloPre.cleanup();
-    kv.second.periodicHaloPre.cleanup();
-    kv.second.periodicHaloPost.cleanup();
     kv.second.reduce.cleanup();
-    kv.second.collider.cleanup();
+    for(auto& k : kv.second.collider) k.cleanup();
     kv.second.flagStats.cleanup();
     for(auto& k : kv.second.slowList) k.cleanup();
     for(auto& bySolids : kv.second.render)
@@ -2444,45 +2488,6 @@ bool LBMEngine::periodicFastAxis(int axis) const {
   return dims[axis] > 2 * info.maxSpeed;
 }
 
-void LBMEngine::recordPeriodicHalo(VkCommandBuffer cmd, uint32_t parity, bool pre) {
-  if(decomposed_ || tiles_.size() != 1) return; // decomposition は halo exchange が担う
-  if(hasBenchDefine("LBM_BENCH_NO_FASTPATH")) return; // 全セル slow は直接書く
-  const LBMLatticeInfo& info = lbmLatticeInfo(config.lattice);
-  const int ms = info.maxSpeed;
-  const int dims[3] = {config.nx, config.ny, config.nz};
-  bool any = false;
-  for(int axis = 0; axis < info.dim; ++axis) any = any || periodicFastAxis(axis);
-  if(!any) return;
-  const Tile& tile = tiles_[0];
-  const bool aa = (config.streaming == LBMStreaming::AA);
-  for(int axis = 0; axis < info.dim; ++axis) {
-    if(!periodicFastAxis(axis)) continue;
-    for(int side = 0; side < 2; ++side) {
-      int slabOrigin[3] = {0, 0, 0};
-      int slabSize[3] = {dims[0], dims[1], dims[2]};
-      slabSize[axis] = ms;
-      slabOrigin[axis] = (side == 0) ? 0 : dims[axis] - ms;
-      const uint32_t count = static_cast<uint32_t>(slabSize[0]) *
-                             static_cast<uint32_t>(slabSize[1]) *
-                             static_cast<uint32_t>(slabSize[2]);
-      detail::LBMSimPC pc = buildPC(tile, count, parity);
-      // AB の post コピーは step が書いた側 (swap 前の distIdxB) を読む
-      pc.distIdxA = aa ? tile.distIdx[0] : tile.distIdx[1 - cur_];
-      pc.nx = static_cast<uint32_t>(slabSize[0]);
-      pc.ny = static_cast<uint32_t>(slabSize[1]);
-      pc.nz = static_cast<uint32_t>(slabSize[2]);
-      pc.faceParam[0] = static_cast<float>(slabOrigin[0]);
-      pc.faceParam[1] = static_cast<float>(slabOrigin[1]);
-      pc.faceParam[2] = static_cast<float>(slabOrigin[2]);
-      pc.faceParam[4] = static_cast<float>(axis);
-      pc.faceParam[5] = static_cast<float>(side);
-      dispatch(cmd, pre ? pipelines().periodicHaloPre : pipelines().periodicHaloPost,
-               pc, count);
-    }
-  }
-  computeBarrier(cmd);
-}
-
 // ── 単位 ────────────────────────────────────────────────────────────────────
 
 void LBMEngine::validateUnits() const {
@@ -3037,7 +3042,7 @@ void LBMEngine::recordColliders(VkCommandBuffer cmd, uint32_t parity) {
   }
   for(size_t i = 0; i < colliderDispatches.size(); ++i) {
     if(i > 0) computeBarrier(cmd); // 箱の重なりでの書き込み競合回避
-    dispatch(cmd, useAABB ? pipelines().colliderAABB : pipelines().collider,
+    dispatch(cmd, useAABB ? pipelines().colliderAABB[parity] : pipelines().collider[parity],
              colliderDispatches[i].first, colliderDispatches[i].second);
   }
   // 印確定 pass: 種別書き込み完了後に近傍 flag で印を確定する。
@@ -3145,9 +3150,6 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
     }
     if(!benchSkipEmitterPass) recordEmitters(cmd, parity);
     recordPassStamp(cmd); // Emitter 後
-    // AA 奇相は周期端の fast セルが halo 層の opp スロットを読むため、
-    // step 直前に反対側端セルからコピーしておく (AB / AA 偶相は不要)
-    if(aa && parity == 1u) recordPeriodicHalo(cmd, parity, true);
     for(const Tile& tile : tiles_) {
       uint32_t count;
       if(config.brickSize > 0) {
@@ -3165,7 +3167,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
         // fast は全領域、slow はリスト分だけ dispatch (AA + FP16 既定)。
         // 書き込み先スロットは担当セルで一意に決まるため barrier 不要。
         // slow セルが無い場合 (周期空箱等) は fast dispatch のみ。
-        dispatch(cmd, pipelines().stepFast, pc, count);
+        dispatch(cmd, pipelines().stepFast[parity], pc, count);
         if(collidersEnabled_) {
           // flags は Collider pass で変わるためリストは GPU で構築し、
           // indirect dispatch する (総数は補助バッファ word 3)。
@@ -3178,7 +3180,7 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
           slowPc.totalCells       = count;
           slowPc.auxIdx           = slowListIdx_;
           slowPc.srcIx            = static_cast<int>(slowAuxIdx_);
-          ComputePipeline& k      = pipelines().stepSlow;
+          ComputePipeline& k      = pipelines().stepSlow[parity];
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                   k.pipelineLayout, 0, 1,
@@ -3191,24 +3193,21 @@ void LBMEngine::step(VkCommandBuffer cmd, int nSteps) {
           detail::LBMSimPC slowPc   = pc;
           slowPc.totalCells = slowListCount_;
           slowPc.auxIdx     = slowListIdx_;
-          dispatch(cmd, pipelines().stepSlow, slowPc, slowListCount_);
+          dispatch(cmd, pipelines().stepSlow[parity], slowPc, slowListCount_);
         }
       } else if(hasBenchDefine("LBM_BENCH_SPLIT_PIPELINE")) {
         // fast/slow 別 dispatch (試作)。書き込み先スロットは担当セルで
         // 一意に決まるため 2 dispatch 間に barrier は要らない。
-        dispatch(cmd, pipelines().stepFast, pc, count);
-        dispatch(cmd, pipelines().stepSlow, pc, count);
+        dispatch(cmd, pipelines().stepFast[parity], pc, count);
+        dispatch(cmd, pipelines().stepSlow[parity], pc, count);
       } else {
-        dispatch(cmd, pipelines().step, pc, count);
+        dispatch(cmd, pipelines().step[parity], pc, count);
       }
     }
     computeBarrier(cmd);
-    // 周期端の fast セルが halo 層へ書いた人口を受け側端セルへ戻す
-    // (AB は毎ステップ、AA は奇相のみ。偶相は自セル書きで完結する)
-    if(!aa || parity == 1u) recordPeriodicHalo(cmd, parity, false);
     if(!aa) cur_ = 1 - cur_;
     ++step_;
-    recordPassStamp(cmd); // step 本体 (+ 周期 halo コピー) 後
+    recordPassStamp(cmd); // step 本体後
     // halo exchange は Zou-He の前に行う。Zou-He は境界セルの既知人口を
     // 読むため、タイル境界を跨いで halo へ書かれた既知人口 (接線方向の
     // タイル境界を跨ぐ斜め方向など) が担当セルへ戻っている必要がある。

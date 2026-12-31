@@ -33,6 +33,7 @@ struct Args : public argparse::Args {
   int& steps = kwarg("steps", "timed steps").set_default(200);
   int& warmup = kwarg("warmup", "warmup steps").set_default(20);
   double& omega = kwarg("omega", "rotation speed [rad/step] (0 = auto: tip speed 0.08)").set_default(0.0);
+  int& pose_every = kwarg("pose-every", "collider pose update interval [steps]").set_default(1);
   bool& no_colliders = flag("no-colliders", "run without colliders");
   bool& skip_collider_pass = flag("skip-collider-pass", "benchSkipColliderPass (wrong physics)");
   bool& static_pose = flag("static-pose", "keep collider pose fixed (omega only)");
@@ -172,7 +173,7 @@ int main(int argc, char* argv[]) {
     auto runSteps = [&](int n, double angle0, bool accumulate) {
       // 姿勢はステップごとに更新する (実測条件と同じ使い方)
       for(int i = 0; i < n; ++i) {
-        if(!args.no_colliders)
+        if(!args.no_colliders && i % args.pose_every == 0)
           engine.setColliders(collidersAt(args.case_name, d,
                                           angle0 + omega * i, omega,
                                           args.static_pose));

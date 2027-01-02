@@ -126,6 +126,7 @@ set(SHADER_SOURCES
     ${SHADER_SRC_DIR}/pyro/pyro_mg_fused.comp
     ${SHADER_SRC_DIR}/pyro/pyro_solid_mask.comp
     ${SHADER_SRC_DIR}/pyro/pyro_upres.comp
+    ${SHADER_SRC_DIR}/pyro/pyro_sparse_upres.comp
     # ── LBM (格子ボルツマン法) シェーダー ──────────────────────────────────
     ${SHADER_SRC_DIR}/lbm/lbm_step.comp
     ${SHADER_SRC_DIR}/lbm/lbm_zouhe.comp
@@ -314,6 +315,7 @@ add_pyro_example(lbm_cavity3d   examples/lbm_cavity3d.cpp)
 add_pyro_example(lbm_moving_body examples/lbm_moving_body.cpp)
 add_pyro_example(pyro_cow_blast   examples/pyro_cow_blast.cpp)
 add_pyro_example(pyro_explosion   examples/pyro_explosion.cpp)
+add_pyro_example(pyro_sparse_bench examples/pyro_sparse_bench.cpp)
 
 # ── benchmarks/warp: NVIDIA Warp との比較ベンチ (既定 OFF, CI 非対象) ────────
 option(NEBULA_BUILD_DEMOS "Build examples/demo (headless high-quality demos for Blender rendering)" OFF)

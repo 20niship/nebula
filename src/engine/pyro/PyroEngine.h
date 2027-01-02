@@ -87,11 +87,48 @@ public:
   VkBuffer getFuelBuffer() const { return scalarBuffer(fuelName_[cur_]); }
   VkBuffer getFlameBuffer() const { return scalarBuffer("flame"); }
   VkBuffer getVelocityBuffer() const { return attrBuf_.getBuffer(velName_[cur_]); }
-  // 描画・出力用のスカラー場。config.upres=2 のときは 2 倍解像度 (配置は gridRes()*2 の線形順)、それ以外は上の場そのもの
+  // 描画・出力用のスカラー場。config.upres=2 のときは 2 倍解像度 (配置は gridRes()*2 の線形順)、それ以外は上の場そのもの。
+  // sparseUpres on のとき高解像度場は疎表現 (brick pool) しか無いので、これらは例外を投げる。
+  // 密場が要る場合は materializeOutput()、疎表現を直接読む場合は sparseUpresInfo() を使うこと。
   uint32_t outputScale() const { return locked_.upres == 2 ? 2u : 1u; }
-  VkBuffer getOutputDensityBuffer() const { return locked_.upres == 2 ? attrBuf_.getBuffer("hiDensA") : getDensityBuffer(); }
-  VkBuffer getOutputTemperatureBuffer() const { return locked_.upres == 2 ? attrBuf_.getBuffer("hiTempA") : getTemperatureBuffer(); }
-  VkBuffer getOutputFlameBuffer() const { return locked_.upres == 2 ? attrBuf_.getBuffer("hiFlameA") : getFlameBuffer(); }
+  VkBuffer getOutputDensityBuffer() const;
+  VkBuffer getOutputTemperatureBuffer() const;
+  VkBuffer getOutputFlameBuffer() const;
+
+  // ── 疎 upres (config.sparseUpres) ─────────────────────────────────────
+  // brick は高解像度格子で 8^3 セル (粗格子 4^3)。pool の配置は
+  // slot*512 + (x&7) + 8*((y&7) + 8*(z&7))。brickMap は brickRes の線形順で
+  // 値は slot、未確保は 0xFFFFFFFF。brickList は slot -> brick 添字。
+  // 現在の高解像度場 (密度・温度・炎) は pool* の A 側に入っている。
+  struct SparseUpresInfo {
+    bool enabled = false;
+    glm::uvec3 brickRes{0};     // brick 格子の解像度 (= ceil(gridRes()/4))
+    uint32_t brickSize = 8;     // 高解像度セル単位
+    uint32_t totalBricks = 0;
+    uint32_t capacityBricks = 0; // 確保した slot 数
+    VkBuffer brickMap = VK_NULL_HANDLE;
+    VkBuffer brickList = VK_NULL_HANDLE;
+    VkBuffer stats = VK_NULL_HANDLE; // uint32 x12: needed, active, overflow, prevActive, freeSlots, capacity, total, 使用中 slot の上端, indirect 引数 x3, 0
+    VkBuffer poolDensity = VK_NULL_HANDLE, poolTemperature = VK_NULL_HANDLE, poolFlame = VK_NULL_HANDLE;
+    uint64_t allocatedBytes = 0;       // 疎表現の実確保量 (pool 6 本 + map/list/scan 等)
+    uint64_t materializeBytes = 0;     // materializeOutput() の密バッファ確保量 (未確保なら 0)
+  };
+  SparseUpresInfo sparseUpresInfo() const;
+  struct SparseUpresStats {
+    uint32_t neededBricks = 0;   // 直近の upres で必要だった brick 数
+    uint32_t activeBricks = 0;   // 実際に確保された brick 数
+    uint32_t overflowBricks = 0; // 容量超過で落とした brick 数 (0 でなければ結果は密と異なる)
+  };
+  // GPU から stats を同期読み戻しする。step() を submit して完了を待った後に呼ぶこと。
+  SparseUpresStats sparseUpresStats() const;
+  struct OutputBuffers {
+    VkBuffer density = VK_NULL_HANDLE, temperature = VK_NULL_HANDLE, flame = VK_NULL_HANDLE;
+  };
+  // 高解像度場を密バッファ (gridRes()*2 の線形順、欠落 brick は 0) へ展開する dispatch を積む。
+  // sparse off では従来の密場そのものを返し dispatch は積まない。
+  // sparse on では密バッファを初回に遅延確保して保持する (192 B/cell ぶん増えるので、
+  // メモリ削減が目的の場合は疎表現を直接読むこと)。cmd の submit 完了後に読める。
+  OutputBuffers materializeOutput(VkCommandBuffer cmd);
   // 圧力・発散 (色優先レイアウト: shaders/pyro/pyro_common.glsl の pyroRBIndex。テスト・デバッグ用)
   VkBuffer getPressureBuffer() const { return attrBuf_.getBuffer("pres"); }
   VkBuffer getDivergenceBuffer() const { return attrBuf_.getBuffer("div"); }
@@ -128,6 +165,14 @@ private:
   uint32_t flameIdx_ = 0, pressureIdx_ = 0, divergenceIdx_ = 0, curlIdx_ = 0, expIdx_ = 0, noiseIdx_ = 0;
   uint32_t mgPIdx_ = 0, mgRhsIdx_ = 0, mgSolidIdx_ = 0;
   uint32_t hiDens_[2] = {}, hiTemp_[2] = {}, hiFlame_[2] = {}, lowD_ = 0, lowT_ = 0, lowF_ = 0, upresMask_ = 0;
+  // 疎 upres: brickMap は 2 面 (前回 A の配置 / 今回確保する配置) を交互に使う。
+  // 保持される brick は slot が変わらないので A のコピーは要らない。
+  uint32_t hiBrickMap_[2] = {}, hiBrickList_ = 0, hiBrickNeeded_ = 0, hiBrickScan_ = 0;
+  uint32_t hiBrickFreeScan_ = 0, hiBrickFreeList_ = 0, hiBrickStats_ = 0, hiBrickBlockSums_ = 0;
+  uint32_t hiDense_[3] = {}; // materializeOutput() の遅延確保 (密度・温度・炎)
+  glm::uvec3 brickRes_{0};
+  uint32_t brickCount_ = 0, brickCapacity_ = 0, blockSumsCount_ = 0;
+  int hiMapPrev_ = 0; // hiBrickMap_ のうち現在の A の配置を持つ側
   std::vector<MGLevel> mgLevels_; // [0] は fine (offset 未使用)
 
   // 障害物
@@ -161,8 +206,11 @@ private:
   void solvePressure(VkCommandBuffer cmd, const detail::PyroSimPC& pc);
   void post(VkCommandBuffer cmd, const detail::PyroSimPC& pc);
   void upres(VkCommandBuffer cmd, float dt);
+  void allocateSparseBricks(VkCommandBuffer cmd); // hiMask から brick を決定的に確保する
+  void dispatchScan(VkCommandBuffer cmd, uint32_t bufIdx, uint32_t n, const char* label); // inclusive prefix sum
   detail::PyroSimPC buildPC(float dt) const;
-  void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, glm::uvec3 groups, const char* label);
+  void dispatch(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, glm::uvec3 groups, const char* label,
+                VkBuffer indirect = VK_NULL_HANDLE, VkDeviceSize indirectOffset = 0);
   void dispatchGrid(VkCommandBuffer cmd, ComputePipeline& k, const detail::PyroSimPC& pc, const char* label);
   void dispatchGrid3D(VkCommandBuffer cmd, ComputePipeline& k, const void* pc, uint32_t pcSize, const char* label); // local (32,2,4) の 3D dispatch 用
   // step() 内の冗長 bind 省略用 (step() の先頭でリセットする。全 pipeline が同じ bindless layout)

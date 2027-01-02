@@ -925,3 +925,144 @@ TEST_CASE("Pyro GPU - determinism: explosion (radEscape) and fire (mixing) scena
   }
   ctx.cleanup();
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 疎 upres (sparseUpres): 容量十分で密 upres とビット一致、決定性、
+// 容量超過の検出、確保量の照合。既定 off では従来どおり密場が返る。
+// ═══════════════════════════════════════════════════════════════════════════
+namespace {
+
+struct SparseRun {
+  std::vector<std::vector<float>> out; // 密度・温度・炎 (密展開)
+  PyroEngine::SparseUpresInfo info;
+  PyroEngine::SparseUpresStats stats;
+  bool outputThrew = false;
+};
+
+SparseRun runSparseScenario(HeadlessCtx& ctx, bool sparse, float capacity, glm::uvec3 grid = {40, 40, 48}, int steps = 8) {
+  PyroEngine engine;
+  const float cell  = 0.2f;
+  engine.domainSize = glm::vec3(grid) * cell * (1.0f - 1e-6f);
+  engine.cellSize   = cell;
+  PyroConfig& c     = engine.config;
+  c.upres           = 2;
+  c.sparseUpres     = sparse;
+  c.sparseUpresCapacity = capacity;
+  c.upresExact      = true; // 密と疎をビット一致で比べるため丸めをそろえる
+  c.radEscape       = true;
+  c.radOpacity      = 14.0f;
+  c.radLength       = 0.35f;
+  c.upresShell      = 2.0f; // 表面放射冷却の近傍読みも疎経路を通す
+  engine.init(ctx.device, ctx.allocator, ctx.descriptorPool, ctx.commandPool, ctx.computeQueue, SHADERS);
+  for(int i = 0; i < 2; i++) {
+    auto e              = std::make_shared<SphereEmitter>();
+    e->step_count       = 0;
+    e->center           = engine.domainSize * glm::vec3(0.4f + 0.2f * float(i), 0.5f, 0.15f);
+    e->radius           = 0.5f + 0.2f * float(i);
+    e->inflowVelocity   = {0.0f, 0.0f, 4.0f};
+    e->radialSpeed      = 2.0f;
+    e->velRate          = 6.0f;
+    e->densityRate      = 1.2f;
+    e->fuelRate         = 1.5f;
+    e->temperature      = 1200.0f;
+    e->noise            = 0.35f;
+    e->breakup          = 0.7f;
+    e->expansion        = 0.4f;
+    engine.addEmitter(e);
+  }
+  for(int i = 0; i < steps; i++) {
+    VkCommandBuffer cmd = ctx.beginCmd();
+    engine.step(cmd, 1.0f / 60.0f);
+    ctx.submitCmd(cmd);
+  }
+  SparseRun run;
+  run.info  = engine.sparseUpresInfo();
+  run.stats = engine.sparseUpresStats();
+  try {
+    (void)engine.getOutputDensityBuffer();
+  } catch(const std::runtime_error&) {
+    run.outputThrew = true;
+  }
+  VkCommandBuffer cmd                 = ctx.beginCmd();
+  const PyroEngine::OutputBuffers buf = engine.materializeOutput(cmd);
+  ctx.submitCmd(cmd);
+  const size_t NH = size_t(engine.totalCells()) * 8;
+  for(VkBuffer b : {buf.density, buf.temperature, buf.flame}) {
+    std::vector<float> v(NH);
+    ctx.readBuffer(b, 0, v.data(), NH * sizeof(float));
+    run.out.push_back(std::move(v));
+  }
+  engine.cleanup();
+  return run;
+}
+
+} // namespace
+
+TEST_CASE("Pyro GPU - sparse upres: bit-identical to dense at full capacity, deterministic, overflow detected") {
+  HeadlessCtx ctx;
+  ctx.init();
+
+  // 既定 off: 疎表現は無く、密場がそのまま返る
+  const SparseRun dense = runSparseScenario(ctx, false, 0.35f);
+  CHECK(!dense.info.enabled);
+  CHECK(!dense.outputThrew);
+  CHECK(dense.stats.overflowBricks == 0);
+
+  // 容量 1.0 (全 brick 確保): 密 upres とビット一致
+  const SparseRun full = runSparseScenario(ctx, true, 1.0f);
+  CHECK(full.info.enabled);
+  CHECK(full.outputThrew); // sparse on で getOutput* は例外 (materialize 必須)
+  CHECK(full.info.capacityBricks == full.info.totalBricks);
+  CHECK(full.stats.overflowBricks == 0);
+  CHECK(full.stats.activeBricks == full.stats.neededBricks);
+  REQUIRE(full.out.size() == dense.out.size());
+  for(size_t i = 0; i < dense.out.size(); i++) {
+    CHECK(full.out[i].size() == dense.out[i].size());
+    CHECK(std::memcmp(full.out[i].data(), dense.out[i].data(), dense.out[i].size() * sizeof(float)) == 0);
+  }
+
+  // 既定容量 0.35 を 2 回: materialize した出力の checksum が一致 (決定性)
+  const SparseRun sparse1 = runSparseScenario(ctx, true, 0.35f);
+  const SparseRun sparse2 = runSparseScenario(ctx, true, 0.35f);
+  CHECK(sparse1.stats.neededBricks == sparse2.stats.neededBricks);
+  CHECK(sparse1.stats.activeBricks == sparse2.stats.activeBricks);
+  CHECK(sparse1.stats.overflowBricks == sparse2.stats.overflowBricks);
+  for(size_t i = 0; i < sparse1.out.size(); i++) {
+    CHECK(fnv1aBytes(sparse1.out[i].data(), sparse1.out[i].size() * sizeof(float)) ==
+          fnv1aBytes(sparse2.out[i].data(), sparse2.out[i].size() * sizeof(float)));
+    CHECK(std::memcmp(sparse1.out[i].data(), sparse2.out[i].data(), sparse1.out[i].size() * sizeof(float)) == 0);
+  }
+  // 容量が足りていれば密ともビット一致する
+  if(sparse1.stats.overflowBricks == 0) {
+    for(size_t i = 0; i < dense.out.size(); i++)
+      CHECK(std::memcmp(sparse1.out[i].data(), dense.out[i].data(), dense.out[i].size() * sizeof(float)) == 0);
+  }
+
+  // 確保量の照合: pool 6 本 + map/list/scan 等の式どおりで、密 192 B/cell より小さい
+  const uint64_t cap = sparse1.info.capacityBricks, nb = sparse1.info.totalBricks;
+  CHECK(cap == uint32_t(std::ceil(0.35 * double(nb))));
+  uint32_t blockSums = 16;
+  for(uint32_t n = uint32_t(nb); n > 256u; n = (n + 255u) / 256u) blockSums += (n + 255u) / 256u;
+  const uint64_t expected = 6 * cap * 512 * 4 + 2 * nb * 4 + nb * 4 * 2 + cap * 4 * 3 + uint64_t(blockSums) * 4 + 12 * 4;
+  CHECK(sparse1.info.allocatedBytes == expected);
+  const double sparseBpc = double(sparse1.info.allocatedBytes) / double(40 * 40 * 48);
+  CHECK(sparseBpc < 192.0);
+  MESSAGE("sparse upres: bricks needed/active/total = " << sparse1.stats.neededBricks << "/" << sparse1.stats.activeBricks << "/" << nb
+          << " overflow=" << sparse1.stats.overflowBricks << " allocated=" << sparseBpc << " B/cell (dense hi fields 192)");
+
+  // 奇数格子 (部分 brick) + brick の解放/再利用が起きる長さでもビット一致
+  // (保持 brick の slot は不変なので active slot は先頭に詰まらない)
+  const SparseRun denseOdd  = runSparseScenario(ctx, false, 1.0f, {45, 45, 56}, 10);
+  const SparseRun sparseOdd = runSparseScenario(ctx, true, 1.0f, {45, 45, 56}, 10);
+  CHECK(sparseOdd.stats.overflowBricks == 0);
+  for(size_t i = 0; i < denseOdd.out.size(); i++)
+    CHECK(std::memcmp(sparseOdd.out[i].data(), denseOdd.out[i].data(), denseOdd.out[i].size() * sizeof(float)) == 0);
+
+  // 容量超過: 小さい容量では overflow が検出でき、active は容量に張り付く
+  const SparseRun tiny = runSparseScenario(ctx, true, 0.01f);
+  CHECK(tiny.stats.overflowBricks > 0);
+  CHECK(tiny.stats.activeBricks == tiny.info.capacityBricks);
+  CHECK(tiny.stats.neededBricks == tiny.stats.activeBricks + tiny.stats.overflowBricks);
+
+  ctx.cleanup();
+}
